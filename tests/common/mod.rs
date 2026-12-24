@@ -49,6 +49,14 @@ impl Sandbox {
         assert!(output.status.success(), "git {args:?}: {output:?}");
     }
 
+    /// Commits everything in a repository.
+    pub fn commit(&self, repo: &Path) {
+        self.git(repo, &["add", "."]);
+        let identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+        let commit = ["commit", "--quiet", "--message=Test"];
+        self.git(repo, &[&identity[..], &commit[..]].concat());
+    }
+
     /// Loadline, ready to run in a folder. Add to it to change its environment.
     pub fn loadline(&self, folder: &Path, args: &[&str]) -> Command {
         let mut command = self.command(env!("CARGO_BIN_EXE_loadline"), folder);

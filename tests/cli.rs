@@ -24,3 +24,14 @@ fn wrong_usage_exits_with_2() {
     let output = loadline(&["--no-such-option"]);
     assert_eq!(output.status.code(), Some(2));
 }
+
+#[test]
+fn no_command_shows_the_help_and_exits_with_2() {
+    let output = loadline(&[]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let help = String::from_utf8_lossy(&output.stderr);
+    assert!(help.contains("Usage:"), "{help}");
+    let lists_check = |line: &str| line.trim_start().starts_with("check ");
+    assert!(help.lines().any(lists_check), "{help}");
+}

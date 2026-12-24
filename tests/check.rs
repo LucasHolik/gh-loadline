@@ -166,10 +166,7 @@ fn a_repository_with_commits_is_checked_as_it_is_on_disk() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo("repo");
     fs::write(repo.join("AGENTS.md"), "x".repeat(20_000)).unwrap();
-    sandbox.git(&repo, &["add", "."]);
-    let identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
-    let commit = ["commit", "--quiet", "--message=Test"];
-    sandbox.git(&repo, &[&identity[..], &commit[..]].concat());
+    sandbox.commit(&repo);
     fs::write(repo.join("AGENTS.md"), "short").unwrap();
     assert_ok(
         &check(&sandbox, &repo),
@@ -189,6 +186,45 @@ fn a_repository_without_a_working_tree_is_an_error() {
             &["bare repository", "git worktree add"],
         );
     }
+}
+
+/// E-014.
+#[test]
+fn a_linked_worktree_is_checked_instead_of_the_main_one() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    fs::write(repo.join("AGENTS.md"), "text").unwrap();
+    sandbox.commit(&repo);
+    let add = ["worktree", "add", "--quiet", "--detach", "../linked"];
+    sandbox.git(&repo, &add);
+    fs::write(repo.join("AGENTS.md"), "x".repeat(20_000)).unwrap();
+    assert_ok(
+        &check(&sandbox, &sandbox.path("linked")),
+        "ok: AGENTS.md 1 token (limit 4,000, estimated)",
+    );
+}
+
+/// E-014.
+#[test]
+fn a_submodule_is_checked_separately_from_its_parent() {
+    let sandbox = Sandbox::new();
+    let library = sandbox.repo("library");
+    fs::write(library.join("AGENTS.md"), "x".repeat(400)).unwrap();
+    sandbox.commit(&library);
+    let parent = sandbox.repo("parent");
+    fs::write(parent.join("CLAUDE.md"), "text").unwrap();
+    // By default, Git does not clone submodules from a local path.
+    let allow = ["-c", "protocol.file.allow=always"];
+    let add = ["submodule", "--quiet", "add", "../library", "module"];
+    sandbox.git(&parent, &[&allow[..], &add[..]].concat());
+    assert_ok(
+        &check(&sandbox, &parent.join("module")),
+        "ok: AGENTS.md 100 tokens (limit 4,000, estimated)",
+    );
+    assert_ok(
+        &check(&sandbox, &parent),
+        "ok: CLAUDE.md 1 token (limit 4,000, estimated)",
+    );
 }
 
 /// E-017.
@@ -292,7 +328,8 @@ fn messages_from_git_are_kept_but_made_safe_to_print() {
     assert!(!run.stderr.contains(unsafe_character), "{run:?}");
 }
 
-/// Git's words matter here, because the folder looks like a repository.
+/// Git's words matter here, because the folder looks like a repository. They
+/// differ between versions of Git, so only the start of its message is expected.
 #[test]
 fn a_damaged_repository_is_not_reported_as_no_repository() {
     let sandbox = Sandbox::new();
@@ -300,8 +337,38 @@ fn a_damaged_repository_is_not_reported_as_no_repository() {
     fs::create_dir(&folder).unwrap();
     fs::write(folder.join(".git"), "gitdir: gone\x1b[31m\n").unwrap();
     let run = check(&sandbox, &folder);
-    assert_failure(&run, &["Git could not open", "gone"]);
+    assert_failure(&run, &["Git could not open", "fatal:"]);
+    assert!(!run.stderr.contains("not in a Git repository"), "{run:?}");
     assert!(!run.stderr.contains('\x1b'), "{run:?}");
+}
+
+/// Loadline recognises Git's messages by their English text.
+///
+/// Unix only, because the fake Git is a shell script, and Windows would only
+/// run a `git.exe`.
+#[cfg(unix)]
+#[test]
+fn git_runs_in_english_whatever_the_locale() {
+    let sandbox = Sandbox::new();
+    let bin = sandbox.path("bin");
+    fs::create_dir(&bin).unwrap();
+    // Another process writes the script. If this one did, a process started by
+    // another test at that moment could inherit the file while it is open for
+    // writing, and running the script would fail with "text file busy".
+    let write = r#"printf '%s\n' '#!/bin/sh' 'echo "fatal: LC_ALL is <$LC_ALL>" >&2' 'exit 128' >git
+        chmod +x git"#;
+    let status = std::process::Command::new("sh")
+        .args(["-e", "-c", write])
+        .current_dir(&bin)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let run = run(sandbox
+        .loadline(&bin, &["check"])
+        .env("PATH", &bin)
+        .env("LANG", "fr_FR.UTF-8")
+        .env("LC_ALL", "fr_FR.UTF-8"));
+    assert_failure(&run, &["fatal: LC_ALL is <C>"]);
 }
 
 #[test]
