@@ -133,3 +133,5 @@ Numbers in brackets are parts of phase 2 in `docs/plan.md`.
 - **E-106. A superseded record that applies only by its pattern.** Counted as retired. Its replacement is found only by its own `paths` or a citation. Not handled, low priority.
 - **E-107. A folder of records that is itself a submodule.** `context` says that it found none there. Not handled, low priority.
 - **E-108. Hundreds of records with hundreds of patterns each that start with `**/`.** `check` and `context` take minutes. Not handled, low priority.
+- **E-109. A file marked `--skip-worktree` by hand and then deleted.** `context` says that a sparse checkout left it out, and the advice does not bring it back. Not handled, low priority.
+- **E-110. A folder of records that is a symlink.** Its files are not listed by Git under that path, so `context` says that it found none. Not handled, low priority.

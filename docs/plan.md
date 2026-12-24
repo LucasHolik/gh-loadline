@@ -63,7 +63,7 @@ Tests with a time bound must leave room for the Intel macOS runner, where file s
 
 ## Part 3: `context`
 
-**Status**: in progress
+**Status**: done
 
 **Goal**: one lookup from a path to every record that applies. This is the centre of Loadline, so give it the most care.
 
@@ -93,6 +93,9 @@ Tests with a time bound must leave room for the Intel macOS runner, where file s
 
 - `loadline show <id>...` prints records whole, in the order asked. An unknown ID is named with the nearest, the others are still printed, and the exit code is 1.
 - `loadline status`: open records by ID and title, counts by type and status, and the files nearest or over their limits. Long lists are cut with a count.
+- `status` also counts records with no `paths` that nothing cites, because `context` never finds them (E-094).
+- `Records` has 17 methods. Look for ways to join some before adding more, for example `may_replace` with `successors`.
+- Fix B-003, and test that `context` does not say "Git lists no files" of a folder that a sparse checkout left out (`left_out == 0` in `look_at`).
 - Both take `--json`. An invalid record does not stop either, and the output says to run `check`.
 
 **Tests**: several IDs, unknown and duplicate IDs, no records, and many.
@@ -130,7 +133,9 @@ Tests with a time bound must leave room for the Intel macOS runner, where file s
 
 **Changes**
 
-- Try `context` on this repository's own logs, converted by hand in a temporary copy, and adjust the order and the limit. Record what that shows.
+- Try `context` on this repository's own logs, converted by hand in a temporary copy, and adjust the order and the limit. Record what that shows. A first try read well, but open edge cases marked "no plan to" came before decisions that the file cites.
+- Settle the names in the JSON of `context`, because they become public here. Until then they may change.
+- The README says in two places that records and `context` are not released yet. Remove that.
 - Measure every command on 5,000 files with 500 records.
 - Release notes for people. GitHub's generated ones only list pull requests, and cloud sessions may not edit a release. Keep the notes of the next version in a file that `release.yml` passes to `gh release create`, and stop in the `plan` job if they are missing.
 - README, ARCHITECTURE.md and the summary in `docs/completed_plan.md`. Set the version to 0.2.0.

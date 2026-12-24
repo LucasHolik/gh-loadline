@@ -2,7 +2,12 @@
 
 ## Open
 
-None.
+### B-003. `context` calls a replacement unknown although one is known
+
+- **Steps**: D-002 supersedes D-001. D-003 mentions D-001 in a `supersedes` that cannot be read. A file cites D-001. D-002 is printed, and then a line says "Superseded by a record that is not known: D-001", with D-003 as a possible one. "Perhaps also superseded by" would be true.
+- **Severity**: low.
+- **Location**: `src/context/report.rs`.
+- **Status**: open.
 
 ## Fixed
 
