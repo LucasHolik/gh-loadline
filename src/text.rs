@@ -40,10 +40,15 @@ pub fn count(number: usize, unit: &str) -> String {
 
 /// Names the first few items, and counts the rest.
 pub fn list<T>(items: &[T], describe: impl Fn(&T) -> String) -> String {
-    let named: Vec<_> = items.iter().take(MOST_NAMED).map(describe).collect();
+    list_at_most(MOST_NAMED, items, describe)
+}
+
+/// Names up to this many items, and counts the rest.
+pub fn list_at_most<T>(most: usize, items: &[T], describe: impl Fn(&T) -> String) -> String {
+    let named: Vec<_> = items.iter().take(most).map(describe).collect();
     let mut list = named.join(", ");
-    if items.len() > MOST_NAMED {
-        let more = items.len() - MOST_NAMED;
+    if items.len() > most {
+        let more = items.len() - most;
         list.push_str(&format!(" and {} more", thousands(more)));
     }
     list
@@ -61,6 +66,56 @@ pub fn list_in_words<T>(items: &[T], describe: impl Fn(&T) -> String) -> String 
     } else {
         format!("{} and {last}", named.join(", "))
     }
+}
+
+/// The most characters of a value that a message repeats.
+const LONGEST_EXCERPT: usize = 80;
+
+/// Text from a file, for use inside a sentence. It is safe to print, and cut
+/// short if it is long.
+pub fn excerpt(text: &str) -> String {
+    let mut characters = text.chars();
+    let mut start: String = characters.by_ref().take(LONGEST_EXCERPT).collect();
+    if characters.next().is_some() {
+        start.push('…');
+    }
+    printable(&start)
+}
+
+/// The choice that an unknown word was probably meant to be: the same in other
+/// letter case, or with one or two mistakes.
+pub fn nearest<'a>(unknown: &str, choices: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    const MOST_MISTAKES: usize = 2;
+    let length = unknown.chars().count();
+    let nearest = choices
+        .into_iter()
+        // Comparing takes long if the word does, and is of no use here.
+        .filter(|choice| choice.chars().count().abs_diff(length) <= MOST_MISTAKES)
+        .map(|choice| {
+            (
+                distance(&unknown.to_lowercase(), &choice.to_lowercase()),
+                choice,
+            )
+        })
+        .min();
+    nearest
+        .filter(|&(distance, _)| distance <= MOST_MISTAKES)
+        .map(|(_, choice)| choice)
+}
+
+/// How many characters to add, remove or replace to turn one text into another.
+fn distance(from: &str, to: &str) -> usize {
+    let mut row: Vec<usize> = (0..=to.chars().count()).collect();
+    for (above, from) in from.chars().enumerate() {
+        let mut diagonal = above;
+        row[0] = above + 1;
+        for (left, to) in to.chars().enumerate() {
+            let replaced = diagonal + usize::from(from != to);
+            diagonal = row[left + 1];
+            row[left + 1] = replaced.min(diagonal + 1).min(row[left] + 1);
+        }
+    }
+    row[row.len() - 1]
 }
 
 /// Formats a size in bytes as `12.3 MiB`, rounded up so that a file just over a
@@ -85,7 +140,7 @@ pub fn thousands(number: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{list_in_words, mebibytes, printable, thousands};
+    use super::{excerpt, list_in_words, mebibytes, nearest, printable, thousands};
 
     #[test]
     fn printable_leaves_ordinary_text_alone() {
@@ -124,6 +179,23 @@ mod tests {
         assert_eq!(words(&["a", "b"]), "a and b");
         assert_eq!(words(&["a", "b", "c"]), "a, b and c");
         assert_eq!(words(&["a", "b", "c", "d", "e"]), "a, b, c and 2 more");
+    }
+
+    #[test]
+    fn an_excerpt_is_short_and_safe() {
+        assert_eq!(excerpt("a\x1b"), r"a\u{1b}");
+        assert_eq!(excerpt(&"é".repeat(80)), "é".repeat(80));
+        assert_eq!(excerpt(&"é".repeat(81)), "é".repeat(80) + "…");
+    }
+
+    #[test]
+    fn only_a_similar_word_is_the_nearest() {
+        let choices = ["open", "Accepted", "fixed"];
+        assert_eq!(nearest("OPEN", choices), Some("open"));
+        assert_eq!(nearest("acepted", choices), Some("Accepted"));
+        assert_eq!(nearest("fix", choices), Some("fixed"));
+        assert_eq!(nearest("done", choices), None);
+        assert_eq!(nearest(&"open".repeat(1_000_000), choices), None);
     }
 
     #[test]

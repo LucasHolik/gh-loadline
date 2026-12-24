@@ -91,13 +91,13 @@ Entries that are not handled say in which phase that is expected, if any.
 
 Numbers in brackets are parts of phase 2 in `docs/plan.md`.
 
-- **E-070. A title with a colon, such as `title: Use a: b`.** Not valid YAML. The error should say to put quotes around it. Not handled (1, 5).
-- **E-071. A title with a hash, such as `title: Fix #12`.** YAML silently reads only `Fix`. Name what was lost. Not handled (1, 5).
-- **E-072. A pattern without quotes that starts with `*`.** YAML reads `- **/x.md` as an alias and fails. The error should say to put quotes around it. Not handled (1).
-- **E-073. A field given twice.** The parser does not notice, so Loadline must. Not handled (1).
-- **E-074. Frontmatter that never ends, or a rule (`---`) in the body.** Only a first line of `---` starts it. Not handled (1).
-- **E-075. A `docs/decisions` folder in another format, or another tool's records with the same kind of ID.** `check` never fails because of either without a `[records]` table (D-027). Not handled (1).
-- **E-076. Hostile YAML, such as deep nesting, aliases and tags.** An error, quickly and in little memory. Not handled (1).
+- **E-070. A title with a colon, such as `title: Use a: b`.** Not valid YAML. The error says to put quotes around it. Handled in `check`: `frontmatter_that_is_not_valid_names_the_line`. Not yet when writing (5).
+- **E-071. A title with a hash, such as `title: Fix #12`.** YAML silently reads only `Fix`. A warning names what was lost. Handled in `check`: `a_title_cut_at_a_hash_is_a_warning`. Not yet when writing (5).
+- **E-072. A pattern without quotes that starts with `*`.** YAML reads `- **/x.md` as an alias and fails. The error says to put quotes around it. Handled: `frontmatter_that_is_not_valid_names_the_line`.
+- **E-073. A field given twice.** The parser does not notice, so Loadline must. Handled: tested in `tests/records.rs`.
+- **E-074. Frontmatter that never ends, or a rule (`---`) in the body.** Only a first line of `---` starts it. Handled: `frontmatter_that_is_not_valid_names_the_line`.
+- **E-075. A `docs/decisions` folder in another format, or another tool's records with the same kind of ID.** `check` never fails because of either without a `[records]` table (D-027). Handled: `without_the_table_there_is_one_note_and_nothing_else`, `decisions_in_another_format_are_left_alone`.
+- **E-076. Hostile YAML, such as deep nesting, aliases and tags.** An error, quickly and in little memory. Handled: `hostile_yaml_is_read_quickly`.
 - **E-077. Text that looks like an ID, such as `COVID-019` or `RFD-0123`.** Not a citation, because the prefix is part of a longer word. `B-737` in code is why a missing record is only a warning there. Not handled (2).
 - **E-078. IDs in records and documents that are examples, as in this project's own specification.** An ID in a code span or block is not checked in Markdown. Not handled (2).
 - **E-079. Generated and vendored files full of text like IDs, such as `B-737`.** At most a warning, because they are not managed documents, and only if that type has a record. Not handled (2).
@@ -105,3 +105,7 @@ Numbers in brackets are parts of phase 2 in `docs/plan.md`.
 - **E-081. Links out of the repository.** Not read, and not called broken. Not handled (2).
 - **E-082. Records next to a log that has not been imported.** `new` never gives out an ID that the log uses. With a `[records]` table, managed documents that cite entries of the log get errors, so the table should come after `import` (phase 3). Not handled (2, 5).
 - **E-083. A filter named in the repository's config.** Git runs it whenever it compares the content of a file on disk. `git diff`, `git status` and `git ls-files -m` do. So do `git diff-index` and `git diff-files`, if a file is as new as the index, when looking for renames, and inside submodules (tried with Git 2.43). `git ls-files` with `--stage` or `--others`, the only listings Loadline uses today, does not. Not handled (3).
+- **E-084. A mistyped optional field, such as `path:` or `supercedes:`.** An unknown field, which is allowed, so nothing is said. Not handled, low priority.
+- **E-085. A mistyped `folder` in `[records.<type>]`.** A note says that no file is in it. Any file there, such as a README, silences it. Handled: `a_folder_for_records_without_any_file_is_a_note`.
+- **E-086. A record with several paths, through symlinks.** One record, not a duplicate. Handled: `a_record_with_several_paths_is_no_duplicate`. A symlink to a folder is ignored.
+- **E-087. Many huge records.** Only the start of each is kept: `many_huge_records_do_not_fill_the_memory`. Memory still grows with the frontmatter, by up to 3 MB for a hostile record with 32,000 paths. Not handled further, low priority.

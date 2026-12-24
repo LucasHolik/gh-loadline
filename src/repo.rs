@@ -96,6 +96,14 @@ impl Repo {
         })
     }
 
+    /// A repository with these files, for the unit tests of other modules.
+    #[cfg(test)]
+    pub fn with_files(root: &Path, files: &[&str]) -> Self {
+        let mut repo = Self::at(root).unwrap();
+        repo.add_files(b"", files.join("\0").as_bytes());
+        repo
+    }
+
     /// Every file on disk that Git tracks, or that is untracked and not
     /// ignored, in order and without duplicates. Symlinks are included, even
     /// broken ones. Files in submodules and other nested repositories are not.
@@ -377,6 +385,16 @@ impl FilePath {
 }
 
 impl FilePath {
+    /// Whether the name ends as those of Markdown files do.
+    pub fn is_markdown(&self) -> bool {
+        let extension = self.0.extension();
+        extension.is_some_and(|extension| {
+            ["md", "markdown"]
+                .iter()
+                .any(|markdown| extension.eq_ignore_ascii_case(markdown))
+        })
+    }
+
     /// The path as it is, for a program to use. It is not safe to print. Bytes
     /// that are not Unicode are replaced.
     pub fn exact(&self) -> Cow<'_, str> {

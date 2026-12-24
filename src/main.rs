@@ -5,8 +5,10 @@ mod check;
 mod config;
 mod entry;
 mod findings;
+mod frontmatter;
 mod imports;
 mod json;
+mod records;
 mod repeats;
 mod repo;
 mod text;
@@ -19,6 +21,7 @@ use clap::{Parser, Subcommand};
 
 use config::{Config, ConfigError};
 use json::Value;
+use records::Records;
 use repo::{DiscoverError, Repo};
 
 const PROBLEMS_FOUND: u8 = 1;
@@ -39,7 +42,8 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Check the size of every AGENTS.md, CLAUDE.md and other file that agents always load, and
-    /// of the files that have a limit in loadline.toml
+    /// of the files that have a limit in loadline.toml. With a [records] table in it, also check
+    /// every record
     #[command(after_help = EXIT_CODES)]
     Check {
         /// Print one JSON object with every finding and file, even if the check cannot run
@@ -89,7 +93,8 @@ fn main() -> ExitCode {
 fn check(strict: bool) -> Result<check::Report, Failure> {
     let repo = Repo::discover()?;
     let config = Config::load(&repo)?;
-    Ok(check::run(&repo, &config, strict))
+    let records = Records::load(&repo, &config);
+    Ok(check::run(&repo, &config, &records, strict))
 }
 
 impl Failure {
