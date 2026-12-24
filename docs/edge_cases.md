@@ -105,7 +105,7 @@ Numbers in brackets are parts of phase 2 in `docs/plan.md`.
 - **E-081. Links out of the repository.** Not read, and not called broken. Handled: `links_that_are_not_to_files_here_are_left_alone`.
 - **E-082. Records next to a log that has not been imported.** `new` never gives out an ID that the log uses. With a `[records]` table, managed documents that cite entries of the log get errors, so the table should come after `import` (phase 3). Not handled (5).
 - **E-083. A filter named in the repository's config.** Git runs it whenever it compares the content of a file on disk. `git diff`, `git status` and `git ls-files -m` do. So do `git diff-index` and `git diff-files`, if a file is as new as the index, when looking for renames, and inside submodules (tried with Git 2.43). `git ls-files` with `--stage` or `--others`, the only listings Loadline uses today, does not. Not handled (3).
-- **E-084. A mistyped optional field, such as `path:` or `supercedes:`.** An unknown field, which is allowed, so nothing is said. Not handled, low priority.
+- **E-084. A mistyped optional field, such as `path:` or `supercedes:`, or a record all in lower case, such as `d-012-x.md`.** An unknown field is allowed, and a name or `id` in lower case is not an ID, so nothing is said. Not handled, low priority.
 - **E-085. A mistyped `folder` in `[records.<type>]`.** A note says that no file is in it. Any file there, such as a README, silences it. It also appears if a sparse checkout left the folder out. Handled: `a_folder_for_records_without_any_file_is_a_note`.
 - **E-086. A record with several paths, through symlinks.** One record, not a duplicate. Handled: `a_record_with_several_paths_is_no_duplicate`. A symlink to a folder is ignored.
 - **E-087. Many huge records.** Only the start of each is kept: `many_huge_records_do_not_fill_the_memory`. Memory still grows with the frontmatter, by up to 3 MB for a hostile record with 32,000 paths. Not handled further, low priority.
@@ -114,3 +114,4 @@ Numbers in brackets are parts of phase 2 in `docs/plan.md`.
 - **E-090. Links in raw HTML, such as `<img src>`, and headings after a `#`.** Not checked. Not handled, low priority.
 - **E-091. A link such as `main.rs:12`, without a folder.** Reads as a web address, so nothing is said. With a folder, the error says to write `#L12`: `a_link_to_a_line_says_how_to_write_it`.
 - **E-092. An address without `https://`, such as `www.example.com/D-101`.** GitHub links it, but its ID counts as a citation. Not handled, low priority.
+- **E-093. A file with two mistakes, one of them its ID.** Another record that supersedes the ID in its `id:` line is told that the ID does not exist, until the file can be read. Not handled, low priority.

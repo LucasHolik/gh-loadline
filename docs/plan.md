@@ -10,7 +10,7 @@ Tests with a time bound must leave room for the Intel macOS runner, where file s
 
 ## Part 1: read and validate records
 
-**Status**: in progress
+**Status**: done
 
 **Goal**: `check` knows the records of a repository, and names each one that is malformed.
 
@@ -42,7 +42,7 @@ Tests with a time bound must leave room for the Intel macOS runner, where file s
 
 ## Part 2: links and citations
 
-**Status**: in progress
+**Status**: done
 
 **Goal**: `check` finds links and citations that lead nowhere.
 
