@@ -8,6 +8,9 @@ name: Release
 # is ever tagged as that version. If a release fails half way, re-run the failed
 # jobs, or all jobs, of the same run: each step first checks whether it is done.
 #
+# The text of the release is docs/releases/v<version>.md. Without it, nothing is
+# built or published.
+#
 # after-release.yml then tests the result. It finds this workflow by its name.
 
 on:
@@ -73,6 +76,7 @@ jobs:
           elif [ -n "$published" ] && [ -n "$released" ]; then
             echo "::notice::Nothing to do: this commit is already released as $released"
           else
+            .github/scripts/check-release-notes.sh "$version"
             release=true
             echo "::notice::This run releases version $version, or finishes its release."
           fi
@@ -213,6 +217,15 @@ jobs:
             gh api --method DELETE "repos/$GH_REPO/releases/$draft"
           done
 
+          # Read from the commit itself, so that a re-run days later gets the same text.
+          # It stays outside `assets`, where every file is uploaded. In base64, because
+          # gh changes control characters in answers that are JSON.
+          notes="$RUNNER_TEMP/release-notes.md"
+          if ! gh api "repos/$GH_REPO/contents/docs/releases/$TAG.md?ref=$GITHUB_SHA" --jq .content | base64 --decode > "$notes" || [ ! -s "$notes" ]; then
+            echo "::error::The crate is published, but docs/releases/$TAG.md could not be read from commit $GITHUB_SHA. Re-run the failed jobs."
+            exit 1
+          fi
+
           cd assets
           sha256sum gh-loadline-* > SHA256SUMS
           cat SHA256SUMS
@@ -221,7 +234,7 @@ jobs:
             exit 1
           fi
 
-          options=(--title "$TAG" --generate-notes)
+          options=(--title "$TAG" --notes-file "$notes")
           if [ -z "$tagged" ]; then options+=(--target "$GITHUB_SHA"); fi
           # gh installs the latest release. That is never a pre-release, and must not
           # become this one if a newer version is already out.
