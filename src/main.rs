@@ -49,6 +49,13 @@ enum Command {
         #[arg(long)]
         strict: bool,
     },
+    /// List the files changed on this branch
+    #[command(hide = true)]
+    Context {
+        /// Use the files changed since this branch left the default branch
+        #[arg(long, required = true)]
+        changed: bool,
+    },
 }
 
 /// Why a command could not do its work.
@@ -60,8 +67,11 @@ struct Failure {
 }
 
 fn main() -> ExitCode {
-    let Command::Check { json, strict } = Cli::parse().command;
-    let (output, code) = match check(strict) {
+    let (json, result) = match Cli::parse().command {
+        Command::Check { json, strict } => (json, check(strict)),
+        Command::Context { .. } => return context_of_changes(),
+    };
+    let (output, code) = match result {
         Ok(report) => {
             let output = if json {
                 report.to_json().to_string()
@@ -90,6 +100,28 @@ fn check(strict: bool) -> Result<check::Report, Failure> {
     let repo = Repo::discover()?;
     let config = Config::load(&repo)?;
     Ok(check::run(&repo, &config, strict))
+}
+
+/// Prints what the changed files were compared with, one path on each line, then
+/// what could not be compared.
+fn context_of_changes() -> ExitCode {
+    let changed = match Repo::discover().and_then(|repo| repo.changed()) {
+        Ok(changed) => changed,
+        Err(error) => {
+            print_error(&error.to_string());
+            return ExitCode::from(INTERNAL_FAILURE);
+        }
+    };
+    let mut output = vec![format!("compared with {}", changed.compared_with)];
+    output.extend(changed.paths.iter().map(ToString::to_string));
+    output.extend(changed.gaps.iter().map(|gap| format!("note: {gap}")));
+    match print(&output.join("\n")) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            print_error(&message);
+            ExitCode::from(INTERNAL_FAILURE)
+        }
+    }
 }
 
 impl Failure {

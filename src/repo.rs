@@ -1,5 +1,7 @@
 //! Finds the Git repository being checked, lists its files and reads them safely.
 
+mod changed;
+
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -29,6 +31,8 @@ pub struct Repo {
     /// Git's paths lack, so the two kinds must not be compared.
     root: PathBuf,
     files: Vec<FilePath>,
+    /// Those of `files` that Git does not track.
+    untracked: Vec<FilePath>,
     /// Paths that Git tracks as symlinks, with the objects that hold their
     /// targets. There are several only during a merge conflict.
     links: HashMap<PathBuf, Vec<String>>,
@@ -90,6 +94,7 @@ impl Repo {
         Ok(Self {
             root: root.canonicalize()?,
             files: Vec::new(),
+            untracked: Vec::new(),
             links: HashMap::new(),
             deleted: HashSet::new(),
             warnings: Vec::new(),
@@ -145,12 +150,13 @@ impl Repo {
             }
             files.push(FilePath(path));
         }
-        for path in records(untracked) {
-            // Git lists a nested repository as a folder, without its files.
-            if !path.ends_with(b"/") {
-                files.extend(path_from_bytes(path).map(FilePath));
-            }
-        }
+        // Git lists a nested repository as a folder, without its files.
+        self.untracked = records(untracked)
+            .filter(|path| !path.ends_with(b"/"))
+            .filter_map(path_from_bytes)
+            .map(FilePath)
+            .collect();
+        files.extend_from_slice(&self.untracked);
         // Each list from Git is nearly in this order already.
         files.sort();
         files.dedup();
@@ -569,7 +575,8 @@ fn failure(output: &Output) -> DiscoverError {
 /// The installed `git`, set up to work on the repository of the current folder.
 /// It closes every way we know of for the commands in this file, which only list
 /// and read, to run a program chosen by the repository's config or hooks (E-018).
-/// Other commands may have more. Every Git command must start here.
+/// Other commands may have more. One that compares files on disk also needs
+/// `without_filters` in `changed.rs`. Every Git command must start here.
 fn git() -> Command {
     let mut command = Command::new("git");
     // Git asks this program which files have changed.
