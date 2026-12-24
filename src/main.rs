@@ -12,13 +12,17 @@ mod imports;
 mod json;
 mod links;
 mod markdown;
+mod new;
+mod next_id;
 mod patterns;
 mod records;
 mod references;
+mod renumber;
 mod repeats;
 mod repo;
 mod text;
 mod tokens;
+mod writing;
 
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -29,8 +33,10 @@ use clap::{Parser, Subcommand};
 use config::{Config, ConfigError};
 use context::Question;
 use json::Value;
+use new::Request;
 use records::Records;
 use repo::{DiscoverError, Repo};
+use writing::Written;
 
 const PROBLEMS_FOUND: u8 = 1;
 const INTERNAL_FAILURE: u8 = 2;
@@ -87,7 +93,62 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Create a record with the next free ID, such as a decision or a bug, and print its path
+    #[command(after_help = WRITING_EXIT_CODES, after_long_help = NEW_HELP)]
+    New {
+        /// decision, bug, edge-case, or a type that loadline.toml adds
+        #[arg(value_name = "TYPE")]
+        record_type: String,
+        /// One line that says what it is about
+        title: String,
+        /// Files that it applies to: a path or pattern from the top of the repository, such as
+        /// "src/auth/**". Repeat it for more
+        #[arg(long = "path", value_name = "PATTERN")]
+        paths: Vec<String>,
+        /// The first open status of the type unless given, or with --supersedes the first active
+        /// one
+        #[arg(long)]
+        status: Option<String>,
+        /// A record that this one replaces, whose status becomes superseded. Repeat it for more
+        #[arg(long, value_name = "ID")]
+        supersedes: Vec<String>,
+    },
+    /// Give a record another ID if two have the same one, and list what mentions the old ID
+    #[command(after_help = WRITING_EXIT_CODES, after_long_help = RENUMBER_HELP)]
+    Renumber {
+        /// The record to change, which should be the newer of the two
+        file: PathBuf,
+    },
 }
+
+const WRITING_EXIT_CODES: &str = "Exit codes: 0 done, perhaps with warnings on stderr, 2 wrong \
+                                  usage, a mistake in loadline.toml, or a failure.";
+
+/// What `new --help` says after the options.
+const NEW_HELP: &str = "\
+Examples:
+  loadline new decision \"Keep sessions in cookies\" --path \"src/auth/**\"
+  loadline new bug \"Login fails: no cookie\" --path src/auth/login.rs
+  loadline new decision \"Keep sessions in a database\" --supersedes D-012
+
+The ID is one above the highest that a record has, here or in any branch in this clone, or that a
+Markdown file mentions. Nothing is fetched, staged or overwritten. Only the path of the new file goes
+to stdout. A _template.md in the folder of the type replaces the text below the frontmatter.
+
+Exit codes: 0 the record was written, perhaps with warnings on stderr, 2 wrong usage, a mistake in
+loadline.toml, or a failure.";
+
+/// What `renumber --help` says after the options.
+const RENUMBER_HELP: &str = "\
+Example:
+  loadline renumber docs/decisions/D-012-keep-sessions-in-cookies.md
+
+Two branches can give the same ID to different records, which shows once they are merged. This
+changes the `id` of the one named here and the ID in the name of its file. Whatever cites the old ID
+may mean either record, so it is listed for review and not changed.
+
+Exit codes: 0 the record was changed, perhaps with warnings on stderr, 2 wrong usage, a mistake in
+loadline.toml, or a failure.";
 
 const CONTEXT_EXIT_CODES: &str = "Exit codes: 0 whether or not a record applies, 2 wrong usage, a \
                                   mistake in loadline.toml, or a failure such as no Git \
@@ -151,6 +212,30 @@ fn main() -> ExitCode {
             };
             (json, find_context(&question, limit, json))
         }
+        Command::New {
+            record_type,
+            title,
+            paths,
+            status,
+            supersedes,
+        } => {
+            let request = Request {
+                record_type,
+                title,
+                paths,
+                status,
+                supersedes,
+            };
+            let create =
+                |repo: &_, config: &_, records: &_| new::create(repo, config, records, &request);
+            (false, change(create))
+        }
+        Command::Renumber { file } => {
+            let renumber = |repo: &_, config: &_, records: &_| {
+                renumber::renumber(repo, config, records, &file)
+            };
+            (false, change(renumber))
+        }
     };
     let (output, code) = match outcome {
         Ok((output, code)) => (Some(output), code),
@@ -186,16 +271,24 @@ fn find_context(question: &Question, limit: usize, json: bool) -> Outcome {
     let repo = Repo::discover()?;
     let config = Config::load(&repo)?;
     let records = Records::load(&repo, &config);
-    let context = context::find(&repo, &records, question).map_err(|message| Failure {
-        message,
-        path: None,
-        line: None,
-    })?;
+    let context = context::find(&repo, &records, question).map_err(Failure::from)?;
     let output = if json {
         context.to_json(limit).to_string()
     } else {
         context.to_text(limit)
     };
+    Ok((output, 0))
+}
+
+/// Runs a command that writes, and prints what is not its result to stderr.
+fn change(work: impl FnOnce(&Repo, &Config, &Records) -> Result<Written, String>) -> Outcome {
+    let repo = Repo::discover()?;
+    let config = Config::load(&repo)?;
+    let records = Records::load(&repo, &config);
+    let Written { output, notes } = work(&repo, &config, &records)?;
+    for note in notes {
+        let _ = writeln!(io::stderr(), "{note}");
+    }
     Ok((output, 0))
 }
 
@@ -210,13 +303,19 @@ impl Failure {
     }
 }
 
-impl From<DiscoverError> for Failure {
-    fn from(error: DiscoverError) -> Self {
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
         Self {
-            message: error.to_string(),
+            message,
             path: None,
             line: None,
         }
+    }
+}
+
+impl From<DiscoverError> for Failure {
+    fn from(error: DiscoverError) -> Self {
+        error.to_string().into()
     }
 }
 

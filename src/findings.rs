@@ -210,6 +210,15 @@ impl Finding {
         self.line
     }
 
+    pub fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    /// The file to change, as its exact path from the top.
+    pub fn path(&self) -> Option<&str> {
+        self.path.as_deref()
+    }
+
     fn to_json(&self) -> Value {
         let (severity, kind) = self.kind.describe();
         let mut fields: Fields = vec![("severity", severity.name().into()), ("kind", kind.into())];
@@ -243,6 +252,44 @@ impl Findings {
 
     pub fn count(&self, severity: Severity) -> usize {
         self.of(severity).map(|item| item.findings().len()).sum()
+    }
+
+    /// The errors and warnings here that `before` lacks. One whose message has only
+    /// changed, such as a larger size, is not new, and neither is one about a file
+    /// that has another path now: `renamed` has both of its paths, the old one first.
+    pub fn since<'f>(
+        &'f self,
+        before: &'f Self,
+        renamed: Option<(&'f str, &'f str)>,
+    ) -> Vec<&'f Finding> {
+        type Key<'f> = (Kind, Option<&'f str>, Option<usize>, Option<&'f str>);
+        let all = |findings: &'f Self| {
+            let items = findings.items.iter().flat_map(Item::findings);
+            items.filter(|own| own.kind.describe().0 != Severity::Note)
+        };
+        let key = |own: &'f Finding| -> Key<'f> {
+            (own.kind, own.path(), own.line, own.import.as_deref())
+        };
+        let mut known: HashMap<Key, Vec<&str>> = HashMap::new();
+        for own in all(before) {
+            let (kind, path, line, import) = key(own);
+            let now = renamed.filter(|(from, _)| path == Some(from));
+            let path = now.map(|(_, to)| to).or(path);
+            let messages = known.entry((kind, path, line, import)).or_default();
+            messages.push(&own.message);
+        }
+        let mut left = Vec::new();
+        for own in all(self) {
+            let messages = known.get_mut(&key(own));
+            let position =
+                |messages: &Vec<&str>| messages.iter().position(|old| *old == own.message);
+            match messages.and_then(|messages| Some((position(messages)?, messages))) {
+                Some((position, messages)) => drop(messages.swap_remove(position)),
+                None => left.push(own),
+            }
+        }
+        let is_new = |own: &&'f Finding| known.get_mut(&key(own)).and_then(Vec::pop).is_none();
+        left.into_iter().filter(is_new).collect()
     }
 
     /// The list of findings, in the order that the text has them.
@@ -387,5 +434,50 @@ mod tests {
         }
         let names = Severity::ALL.map(Severity::name);
         assert_eq!(names, ["error", "warning", "note"]);
+    }
+
+    #[test]
+    fn only_what_was_not_there_before_is_new() {
+        let one = |kind, path: &str, line, message: &str| {
+            let found = Finding::new(kind, message.to_owned(), "");
+            found.in_file(path).on_line(line)
+        };
+        let all = |findings: &[Finding]| {
+            let mut all = Findings::default();
+            findings.iter().cloned().for_each(|own| all.add(own));
+            all
+        };
+        let old = [
+            one(Kind::LinkBroken, "a.md", 1, "x"),
+            one(Kind::LinkBroken, "a.md", 1, "y"),
+            one(Kind::LinkBroken, "b.md", 1, "size 1"),
+            one(Kind::LinkBroken, "old.md", 1, "x"),
+        ];
+        let new = [
+            one(Kind::LinkBroken, "a.md", 1, "z"),
+            one(Kind::LinkBroken, "a.md", 1, "y"),
+            one(Kind::LinkBroken, "a.md", 1, "x"),
+            one(Kind::LinkBroken, "a.md", 2, "x"),
+            // Only its message or its file has changed.
+            one(Kind::LinkBroken, "b.md", 1, "size 2"),
+            one(Kind::LinkBroken, "new.md", 1, "x"),
+            one(Kind::RecordDuplicateId, "b.md", 1, "x"),
+        ];
+        let (old, new) = (all(&old), all(&new));
+        let since = |old: &Findings, renamed| -> Vec<_> {
+            let found = new.since(old, renamed).into_iter();
+            found
+                .map(|own| (own.path.clone().unwrap(), own.line, own.message.clone()))
+                .collect()
+        };
+        let expected =
+            |path: &str, line, message: &str| (path.to_owned(), Some(line), message.to_owned());
+        let found = since(&old, Some(("old.md", "new.md")));
+        assert_eq!(found.len(), 3, "{found:?}");
+        for own in [("a.md", 1, "z"), ("a.md", 2, "x"), ("b.md", 1, "x")] {
+            assert!(found.contains(&expected(own.0, own.1, own.2)), "{own:?}");
+        }
+        assert!(since(&old, None).contains(&expected("new.md", 1, "x")));
+        assert_eq!(new.since(&new, None).len(), 0);
     }
 }

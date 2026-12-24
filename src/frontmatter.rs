@@ -62,10 +62,6 @@ pub struct Text {
     pub line: usize,
     /// Where it is in the file, in bytes, with any quotes. A block that starts
     /// with `|` or `>` includes its last new line.
-    #[allow(
-        dead_code,
-        reason = "`new` will change one value and leave the rest alone"
-    )]
     pub place: Range<usize>,
     /// The rest of its line, if the text has no quotes and YAML takes the rest as
     /// a comment, with the `#`.
@@ -119,6 +115,167 @@ pub fn quote(text: &str) -> String {
         format!("'{}'", text.replace('\'', "''"))
     } else {
         format!("\"{text}\"")
+    }
+}
+
+/// Writes text as a YAML value, in quotes if any YAML parser could read it as
+/// something else without them, such as a number, `yes`, or text and a comment.
+fn value(text: &str) -> String {
+    const WORDS: [&str; 9] = ["true", "false", "yes", "no", "on", "off", "null", "y", "n"];
+    let is_plain = text.starts_with(char::is_alphabetic)
+        && !text.ends_with([':', ' '])
+        && ![": ", " #"].iter().any(|part| text.contains(part))
+        && !WORDS.iter().any(|word| text.eq_ignore_ascii_case(word));
+    if is_plain {
+        text.to_owned()
+    } else {
+        quote(text)
+    }
+}
+
+/// What to write in a field.
+pub enum Content<'a> {
+    /// In quotes if YAML could read it as anything else.
+    Text(&'a str),
+    /// As people write it, without quotes, although some parsers make more of it
+    /// than text.
+    Date(&'a str),
+    /// Left out if it is empty.
+    List(&'a [String]),
+}
+
+/// Writes a file with these fields and this body. If the body has Windows line
+/// endings, so does all of it.
+///
+/// The result has been read back. If a field would not come back exactly as given,
+/// such as text with a control character, the error is its name.
+pub fn write<'n>(fields: &[(&'n str, Content)], body: &str) -> Result<String, &'n str> {
+    let mut text = format!("{FENCE}\n");
+    for (name, content) in fields {
+        match content {
+            Content::Text(own) => text.push_str(&format!("{name}: {}\n", value(own))),
+            Content::Date(own) => text.push_str(&format!("{name}: {own}\n")),
+            Content::List([]) => {}
+            Content::List(items) => {
+                text.push_str(&format!("{name}:\n"));
+                let items = items.iter().map(|item| format!("  - {}\n", value(item)));
+                text.extend(items);
+            }
+        }
+    }
+    text.push_str(&format!("{FENCE}\n"));
+    let body = body.trim_start_matches(['\r', '\n']);
+    if !body.is_empty() {
+        text.push('\n');
+        text.push_str(&body.replace("\r\n", "\n"));
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+    }
+    let first_line = body.split_inclusive('\n').next().unwrap_or_default();
+    if first_line.ends_with("\r\n") {
+        text = text.replace('\n', "\r\n");
+    }
+
+    let Some(Ok(read)) = split(&text).map(|document| document.fields()) else {
+        // One field can make the whole unreadable, so each is tried alone.
+        let is_wrong = |own: &&(&str, Content)| write(std::slice::from_ref(*own), "").is_err();
+        let mut fields = fields.iter();
+        let wrong = if fields.len() > 1 {
+            fields.find(is_wrong)
+        } else {
+            fields.next()
+        };
+        return Err(wrong.map_or("frontmatter", |(name, _)| name));
+    };
+    let mut read = read.into_iter();
+    for (name, content) in fields {
+        let expected = match content {
+            Content::Text(own) | Content::Date(own) => vec![*own],
+            Content::List([]) => continue,
+            Content::List(items) => items.iter().map(String::as_str).collect(),
+        };
+        let field = read.next().filter(|field| field.name == *name);
+        let nodes = match field.map(|field| field.node) {
+            Some(Node {
+                value: Value::List(nodes),
+                ..
+            }) if matches!(content, Content::List(_)) => nodes,
+            Some(node) => vec![node],
+            None => return Err(name),
+        };
+        let is_same = |(node, expected): (&Node, &&str)| match &node.value {
+            Value::Text(Text { text, comment, .. }) => text == expected && comment.is_none(),
+            _ => false,
+        };
+        if nodes.len() != expected.len() || !nodes.iter().zip(&expected).all(is_same) {
+            return Err(name);
+        }
+    }
+    Ok(text)
+}
+
+/// Changes the text of one field of a file. Every other byte stays, whether or not
+/// it is valid UTF-8, and so do quotes around the old text.
+///
+/// The result has been read back, and only that field reads differently. Nothing if
+/// this cannot be done, such as when the field is not there exactly once.
+pub fn replace_text(contents: &[u8], name: &str, new: &str) -> Option<Vec<u8>> {
+    let text = String::from_utf8_lossy(contents);
+    let document = split(&text)?;
+    // Places mean the same in both only as long as nothing was replaced.
+    let start = ..document.body_start()?;
+    if contents.get(start) != Some(&text.as_bytes()[start]) {
+        return None;
+    }
+    let fields = document.fields().ok()?;
+    let mut named = fields.iter().filter(|field| field.name == name);
+    let (Some(field), None) = (named.next(), named.next()) else {
+        return None;
+    };
+    let Value::Text(Text { place, .. }) = &field.node.value else {
+        return None;
+    };
+    let old = text[place.clone()].trim_end_matches(['\r', '\n']);
+    let is_simple = !new.contains(['"', '\'', '\\']);
+    let written = match old.chars().next() {
+        Some(quote @ ('"' | '\'')) if is_simple => format!("{quote}{new}{quote}"),
+        _ => value(new),
+    };
+    let after = place.start + old.len();
+    let changed = [
+        &contents[..place.start],
+        written.as_bytes(),
+        &contents[after..],
+    ]
+    .concat();
+
+    let text = String::from_utf8_lossy(&changed);
+    let read = split(&text)?.fields().ok()?;
+    let is_right = |(before, now): (&Field, &Field)| {
+        let is_same = if std::ptr::eq(before, field) {
+            matches!(&now.node.value, Value::Text(own) if own.text == new)
+        } else {
+            reads_the_same(&before.node.value, &now.node.value)
+        };
+        before.name == now.name && is_same
+    };
+    let is_right = read.len() == fields.len() && fields.iter().zip(&read).all(is_right);
+    is_right.then_some(changed)
+}
+
+/// Whether two values are equal, wherever they are.
+fn reads_the_same(one: &Value, other: &Value) -> bool {
+    match (one, other) {
+        (Value::Text(one), Value::Text(other)) => {
+            (&one.text, &one.comment) == (&other.text, &other.comment)
+        }
+        (Value::List(one), Value::List(other)) => {
+            let mut pairs = one.iter().zip(other);
+            one.len() == other.len()
+                && pairs.all(|(one, other)| reads_the_same(&one.value, &other.value))
+        }
+        _ => one == other,
     }
 }
 
@@ -805,5 +962,138 @@ mod tests {
             let text = format!("---\na: {}\n---\n", quote(value));
             assert_eq!(texts(&fields(&text)), [("a", 2, value)]);
         }
+    }
+
+    /// The title that comes back from a file with this one.
+    fn title_of(text: &str) -> String {
+        let fields = fields(text);
+        texts(&fields)[0].2.to_owned()
+    }
+
+    /// E-070, E-071. Whatever a character does in YAML, it either comes back or is
+    /// refused.
+    #[test]
+    fn any_text_that_is_written_reads_back_the_same() {
+        let letters = (0..=0x2100).chain(0xd7f0..0xe010).chain(0xfef0..0x1_0010);
+        let mut refused = Vec::new();
+        for letter in letters.filter_map(char::from_u32) {
+            for title in [
+                format!("{letter} a"),
+                format!("a {letter}b"),
+                format!("a{letter}"),
+            ] {
+                match write(&[("title", Content::Text(&title))], "") {
+                    Ok(text) => assert_eq!(title_of(&text), title),
+                    Err(name) => {
+                        assert_eq!(name, "title");
+                        refused.push(letter);
+                    }
+                }
+            }
+        }
+        // Nothing that people type, and most of it nobody can see.
+        for letter in refused {
+            let is_odd =
+                letter.is_control() || "\u{2028}\u{2029}\u{feff}\u{fffe}\u{ffff}".contains(letter);
+            assert!(is_odd, "{letter:?}");
+        }
+    }
+
+    /// Not only this parser must read it as text. These are what YAML 1.1, which
+    /// many tools use, reads as something else.
+    #[test]
+    fn text_that_yaml_reads_as_something_else_gets_quotes() {
+        for text in [
+            "yes",
+            "No",
+            "ON",
+            "off",
+            "y",
+            "TRUE",
+            "null",
+            "~",
+            "12",
+            "1_000",
+            "0x1f",
+            "1e3",
+            ".nan",
+            "+1",
+            "12:30",
+            "2026-12-24",
+            "=",
+            "<<",
+            "",
+            " a",
+            "a ",
+            "a: b",
+            "a #b",
+            "a:",
+            "- a",
+            "[a",
+            "{a",
+            "\"a",
+            "'a",
+            "@a",
+            "`a",
+            "%a",
+            "&a",
+            "*a",
+            "!a",
+            "|",
+            ">",
+            "?",
+        ] {
+            assert!(value(text).starts_with(['"', '\'']), "{text}");
+        }
+        for text in [
+            "Keep it",
+            "it's",
+            "a#b",
+            "a:b",
+            "é",
+            "C++",
+            "src/auth/**",
+            "D-012",
+        ] {
+            assert_eq!(value(text), text);
+        }
+    }
+
+    #[test]
+    fn a_field_that_yaml_cannot_hold_is_named() {
+        let bad = ["a\0".to_owned()];
+        let fields = [
+            ("id", Content::Text("D-001")),
+            ("paths", Content::List(&bad)),
+        ];
+        assert_eq!(write(&fields, "x"), Err("paths"));
+    }
+
+    #[test]
+    fn a_change_that_would_not_read_back_is_refused() {
+        for text in [
+            "no frontmatter",
+            "---\nstatus: open\n",
+            "---\nstate: open\n---\n",
+            "---\nstatus: [open]\n---\n",
+            "---\nstatus:\n---\n",
+            "---\nstatus: open\nstatus: open\n---\n",
+            "---\nstatus: &a open\ntitle: *a\n---\n",
+            "---\nstatus: open\nx: [\n---\n",
+        ] {
+            assert_eq!(
+                replace_text(text.as_bytes(), "status", "done"),
+                None,
+                "{text}"
+            );
+        }
+        // Bytes that are not UTF-8 before the end of the frontmatter move all places.
+        assert_eq!(
+            replace_text(b"---\n# \xff\nstatus: open\n---\n", "status", "x"),
+            None
+        );
+        // An invalid status of another custom type may need quotes itself.
+        let changed = replace_text(b"---\nstatus: 'open'\n---\n\xff", "status", "it's: x");
+        assert_eq!(changed.unwrap(), b"---\nstatus: \"it's: x\"\n---\n\xff");
     }
 }

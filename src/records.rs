@@ -12,7 +12,7 @@ use crate::text::{count, excerpt, list_at_most, list_in_words, nearest, printabl
 use crate::tokens;
 
 /// The status of a record that another one replaces.
-const SUPERSEDED: &str = "superseded";
+pub const SUPERSEDED: &str = "superseded";
 const REQUIRED: [&str; 3] = ["id", "title", "status"];
 const OPTIONAL: [&str; 3] = ["date", "paths", "supersedes"];
 /// The fewest digits in an ID.
@@ -1315,8 +1315,8 @@ fn repeated_ids(sources: &[Source]) -> Vec<Finding> {
         let mistake = Mistake {
             line: *line,
             problem: format!("{id} is the ID of {other} too."),
-            next_step: "Give the newer of the two an ID that no record has, change its name to \
-                        match, and correct whatever mentions it."
+            next_step: "Run `loadline renumber <file>` with the newer of the two, which gives it \
+                        an ID that no record has, then correct whatever mentions it."
                 .to_owned(),
         };
         findings.push(finding(Kind::RecordDuplicateId, &source.file, mistake));
