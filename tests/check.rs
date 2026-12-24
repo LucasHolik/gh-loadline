@@ -746,6 +746,9 @@ mod programs_named_in_the_config {
             let path = path_with_a_git_that_always_fetches(&sandbox);
             let run = run(sandbox.loadline(&repo, &["check"]).env("PATH", path));
             assert!(!sandbox.path("ran").exists(), "{settings:?}: {run:?}");
+            // Git writes these for a bundle, even if no hook may run.
+            let bundles = sandbox.git(&repo, &["for-each-ref", "refs/bundles"]);
+            assert_eq!(bundles, "", "{settings:?}: {run:?}");
             assert_refused_or_ok(&run);
         }
     }
@@ -885,6 +888,19 @@ mod links_checked_out_as_files {
         write(&repo, "AGENTS.md", "x".repeat(20_000));
         let run = check(&sandbox, &repo);
         assert_eq!(run.stdout.matches(" is 5,000 tokens").count(), 4, "{run:?}");
+    }
+
+    /// This entry file is read without looking for imports.
+    #[test]
+    fn copilot_instructions_may_be_a_link() {
+        let sandbox = Sandbox::new();
+        let links = [(".github/copilot-instructions.md", "../AGENTS.md")];
+        let repo = repo_with_links(&sandbox, &links);
+        assert_ok(
+            &check(&sandbox, &repo),
+            "ok: .github/copilot-instructions.md 100 tokens, AGENTS.md 100 tokens \
+             (limit 4,000, estimated)",
+        );
     }
 
     #[test]
@@ -1351,6 +1367,47 @@ mod imports {
         let run = check(&sandbox, &repo);
         assert!(run.stdout.starts_with("ok: AGENTS.md 1,"), "{run:?}");
         assert!(!run.stdout.contains("import"), "{run:?}");
+    }
+
+    /// E-023.
+    #[test]
+    fn globs_placeholders_and_aliases_are_not_broken_imports() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        write(
+            &repo,
+            "AGENTS.md",
+            "@src/**/*.md @<name>.md @docs/<name>.md @docs/{a,b}.md @../*.md @../{a,b} @/x/*.md \
+             @~/*.md @~/.claude/*.md @sub\\*.md @~/x @~/components/Button @~/...",
+        );
+        assert_ok(
+            &check(&sandbox, &repo),
+            "ok: AGENTS.md 38 tokens (limit 4,000, estimated)",
+        );
+        // A file may still have such a name.
+        write(&repo, "docs/{a,b}.md", "x".repeat(400));
+        assert_ok(
+            &check(&sandbox, &repo),
+            "ok: AGENTS.md 138 tokens with 1 import (limit 4,000, estimated)",
+        );
+    }
+
+    #[test]
+    fn a_missing_file_inside_the_repository_is_missing_however_it_is_written() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        let absolute = repo.join("docs/gone.md").display().to_string();
+        let absolute = absolute.replace('\\', "/").replace(' ', "\\ ");
+        let imports = ["GONE.MD", "../repo/gone.md", &absolute];
+        write(&repo, "AGENTS.md", format!("@{}\n", imports.join("\n@")));
+        let run = check(&sandbox, &repo);
+        for (line, import) in run.stdout.lines().zip(imports) {
+            let expected = format!(
+                "note: AGENTS.md imports @{import}, which is not counted: the file does not exist."
+            );
+            assert!(line.starts_with(&expected), "{line:?}");
+        }
+        assert_eq!(run.stdout.lines().count(), 4, "{run:?}");
     }
 
     #[test]

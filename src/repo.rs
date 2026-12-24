@@ -1,6 +1,6 @@
 //! Finds the Git repository being checked, lists its files and reads them safely.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
@@ -9,10 +9,6 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use std::process::{Command, Output};
 
 use crate::text::printable;
-
-/// How many links that Git checked out as text files to follow in one read.
-/// Linux has the same limit for real symlinks.
-const MAX_LINKS: usize = 40;
 
 /// The working tree of a Git repository, with its files as they were listed
 /// when it was opened.
@@ -135,11 +131,12 @@ impl Repo {
         fs::read(self.root.join(file)).map_err(ReadError::Io)
     }
 
-    /// Finds the file that `read` would read, after following symlinks. Every
-    /// path that leads to one file gives the same answer.
+    /// Finds the file that `read` would read, after following symlinks. Paths
+    /// that lead to one file give the same answer, except in a loop of links that
+    /// Git checked out as text files, if somebody has edited one of them.
     pub fn locate(&self, path: impl AsRef<Path>) -> Result<FilePath, ReadError> {
         let mut file = self.resolve(path.as_ref())?;
-        let mut followed = Vec::new();
+        let mut followed = HashSet::new();
         // Real symlinks are resolved by now, so if Git tracks this file as one,
         // it is a stand-in, or somebody has replaced the link with a file.
         while let Some(objects) = self.links.get(&file) {
@@ -148,9 +145,9 @@ impl Repo {
                 break;
             };
             let target = file.parent().unwrap_or(Path::new("")).join(target);
-            followed.push(file.clone());
+            followed.insert(file.clone());
             let next = self.resolve(&target).and_then(|next| {
-                if followed.len() > MAX_LINKS || followed.contains(&next) {
+                if followed.contains(&next) {
                     let reason = "too many levels of symbolic links";
                     return Err(ReadError::Io(io::Error::other(reason)));
                 }
@@ -196,19 +193,24 @@ impl Repo {
         Ok(from_the_top.to_owned())
     }
 
-    /// Finds the first part of an absent path that does not resolve.
+    /// Finds out why nothing is at a path, from the longest part of it that
+    /// exists. Only that part is made canonical, which is slow in deep folders.
     fn explain_absence(&self, path: &Path) -> ReadError {
-        let mut so_far = self.root.clone();
-        for component in path.components() {
-            so_far.push(component);
-            match so_far.canonicalize() {
-                Ok(target) if !target.starts_with(&self.root) => return ReadError::Outside,
-                Ok(_) => {}
-                Err(_) if so_far.symlink_metadata().is_ok() => return ReadError::BrokenLink,
-                Err(_) => return ReadError::Missing,
+        let mut reason = ReadError::Missing;
+        for part in path.ancestors() {
+            let part = self.root.join(part);
+            if fs::metadata(&part).is_ok() {
+                return match part.canonicalize() {
+                    Ok(target) if target.starts_with(&self.root) => reason,
+                    _ => ReadError::Outside,
+                };
             }
+            reason = match part.symlink_metadata() {
+                Ok(_) => ReadError::BrokenLink,
+                Err(_) => ReadError::Missing,
+            };
         }
-        ReadError::Missing
+        ReadError::Outside
     }
 }
 
@@ -519,6 +521,23 @@ mod tests {
         assert!(matches!(repo.read("../no.md"), Err(ReadError::Outside)));
     }
 
+    /// Making every folder in the path canonical would take minutes here. Unix
+    /// only, because Windows may refuse to create paths over 260 characters.
+    #[cfg(unix)]
+    #[test]
+    fn missing_files_in_deep_folders_are_explained_quickly() {
+        let (_folder, repo) = sandbox();
+        // macOS allows about 1,000 characters.
+        let deep = "d/".repeat(400);
+        fs::create_dir_all(repo.root.join(&deep)).unwrap();
+        let started = std::time::Instant::now();
+        for number in 0..200 {
+            let path = format!("{deep}gone-{number}.md");
+            assert!(matches!(repo.locate(path), Err(ReadError::Missing)));
+        }
+        assert!(started.elapsed().as_secs() < 30);
+    }
+
     /// The server must not be contacted, and only Windows has such paths.
     #[cfg(windows)]
     #[test]
@@ -556,5 +575,19 @@ mod tests {
         ));
         assert!(matches!(repo.read("out/no.md"), Err(ReadError::Outside)));
         assert!(matches!(repo.read("out"), Err(ReadError::Outside)));
+
+        // What decides is where the last folder that exists is.
+        symlink("gone", folder.path().join("broken")).unwrap();
+        for path in ["out/broken", "out/broken/a.md", "out/repo/../no.md"] {
+            assert!(matches!(repo.read(path), Err(ReadError::Outside)));
+        }
+        assert!(matches!(
+            repo.read("out/repo/no.md"),
+            Err(ReadError::Missing)
+        ));
+        assert!(matches!(
+            repo.read("out/repo/broken/a.md"),
+            Err(ReadError::BrokenLink)
+        ));
     }
 }
