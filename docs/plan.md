@@ -71,7 +71,7 @@ Every part keeps the output rules in the specification: a passing check prints o
 
 ## Part 4: findings, `--strict` and `--json`
 
-**Status**: in progress
+**Status**: done
 
 **Goal**: the report has its final shape for v0.1.0.
 
@@ -98,7 +98,7 @@ Every part keeps the output rules in the specification: a passing check prints o
 
 ## Part 5: the full release workflow
 
-**Status**: todo
+**Status**: done
 
 **Goal**: merging a version change builds binaries for six platforms, tags, creates the GitHub release and publishes the crate in one run.
 
