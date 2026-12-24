@@ -1,50 +1,62 @@
-//! The `check` command: are the files that agents always load small enough?
+//! The `check` command: is every file that has a limit small enough?
 
 use std::cmp::Reverse;
 use std::fmt;
-use std::path::Path;
 
+use crate::config::{Config, Limit};
+use crate::entry;
 use crate::imports::{Imports, Load, NotCounted, Reason};
 use crate::repo::{FilePath, ReadError, Repo};
 use crate::text::{printable, thousands};
 use crate::tokens;
 
-/// Entry files in any folder. Agents load them for work in that folder.
-const ENTRY_NAMES: [&str; 3] = ["AGENTS.md", "CLAUDE.md", "GEMINI.md"];
-/// An entry file that is only read from this one place. Copilot's documentation
-/// says nothing about imports, so none are followed from it.
-const COPILOT_FILE: &str = ".github/copilot-instructions.md";
-const LIMIT: usize = 4_000;
 /// How many files are named in one list, to keep the report short.
 const MOST_NAMED: usize = 3;
 
 /// What a check found. Displays as the text to print.
 pub struct Report {
-    /// Largest first.
+    /// Nearest to its limit first.
     within_limit: Vec<Measured>,
+    /// Whether some of the files measured have different limits, so that each
+    /// has to be named with its own.
+    limits_differ: bool,
     problems: Vec<String>,
-    /// Imports that were not counted.
+    /// What does not fail the check, but may surprise.
     notes: Vec<String>,
+    binary_files_skipped: usize,
+    has_config: bool,
 }
 
-/// An entry file, with its size including imports.
+/// A file with its size, which includes imports if agents load them with it.
 struct Measured {
     path: FilePath,
     tokens: usize,
     imports: usize,
+    limit: usize,
 }
 
-/// Checks every entry file in the repository.
-pub fn run(repo: &Repo) -> Report {
+/// Checks every file in the repository that has a limit.
+pub fn run(repo: &Repo, config: &Config) -> Report {
     let mut report = Report {
         within_limit: Vec::new(),
+        limits_differ: false,
         problems: Vec::new(),
-        notes: Vec::new(),
+        notes: config.notes().to_vec(),
+        binary_files_skipped: 0,
+        has_config: config.has_file(),
     };
     let mut imports = Imports::new(repo);
-    for path in repo.files().iter().filter(|path| is_entry_file(path)) {
-        let load = match measure(repo, &mut imports, path) {
-            Ok(load) => load,
+    let mut first_limit = None;
+    for path in repo.files() {
+        let Some(limit) = config.limit_for(path) else {
+            continue;
+        };
+        let load = match measure(repo, &mut imports, path, &limit) {
+            Ok(Some(load)) => load,
+            Ok(None) => {
+                report.binary_files_skipped += 1;
+                continue;
+            }
             Err(error) => {
                 report.problems.extend(cannot_measure(path, &error));
                 continue;
@@ -54,42 +66,50 @@ pub fn run(repo: &Repo) -> Report {
             path: path.clone(),
             tokens: load.tokens(),
             imports: load.files.len() - 1,
+            limit: limit.tokens,
         };
+        report.limits_differ |= *first_limit.get_or_insert(limit.tokens) != limit.tokens;
         report.notes.extend(load.not_counted.iter().map(note));
-        if measured.tokens <= LIMIT {
+        if measured.tokens <= measured.limit {
             report.within_limit.push(measured);
         } else {
             report.problems.push(over_limit(&measured, load.files));
         }
     }
-    report.within_limit.sort_by_key(|file| Reverse(file.tokens));
+    // Compares the shares of the limits, without dividing. Where all limits are
+    // the same, this puts the largest file first.
+    report.within_limit.sort_by(|a, b| {
+        let share = |file: &Measured, other: &Measured| file.tokens as u128 * other.limit as u128;
+        share(b, a).cmp(&share(a, b))
+    });
     report
 }
 
-/// Finds what agents load for an entry file.
-fn measure(repo: &Repo, imports: &mut Imports, path: &FilePath) -> Result<Load, ReadError> {
-    if path.as_ref() != Path::new(COPILOT_FILE) {
-        return imports.follow(path);
+/// Finds what agents load along with a file, including the file itself. Gives
+/// nothing for a binary file that only a glob matched: a key such as `docs/**`
+/// is about the documents, not the images among them.
+fn measure(
+    repo: &Repo,
+    imports: &mut Imports,
+    path: &FilePath,
+    limit: &Limit,
+) -> Result<Option<Load>, ReadError> {
+    if entry::loads_imports(path) {
+        return imports.follow(path).map(Some);
     }
-    let tokens = tokens::estimate(&repo.read(path)?);
-    Ok(Load {
-        files: vec![(path.clone(), tokens)],
+    let contents = repo.read(path)?;
+    if !limit.is_exact && tokens::is_binary(&contents) {
+        return Ok(None);
+    }
+    Ok(Some(Load {
+        files: vec![(path.clone(), tokens::estimate(&contents))],
         not_counted: Vec::new(),
-    })
+    }))
 }
 
-/// Names must match exactly, as they do for agents on Linux.
-fn is_entry_file(path: &FilePath) -> bool {
-    let path: &Path = path.as_ref();
-    path == Path::new(COPILOT_FILE)
-        || path
-            .file_name()
-            .is_some_and(|name| ENTRY_NAMES.iter().any(|entry| name == *entry))
-}
-
-/// Describes an entry file that is over the limit, and what to cut.
+/// Describes a file that is over its limit, and what to cut.
 fn over_limit(file: &Measured, mut parts: Vec<(FilePath, usize)>) -> String {
-    let limit = thousands(LIMIT);
+    let limit = thousands(file.limit);
     let problem = format!(
         "{} is {}, over the limit of {limit} (estimated).",
         file.path,
@@ -178,29 +198,13 @@ fn note(left_out: &NotCounted) -> String {
     )
 }
 
-/// Describes an entry file whose size cannot be enforced, or nothing if it is a
-/// link to a folder, or was deleted a moment ago.
+/// Describes a file whose limit cannot be enforced, or nothing if it is a link
+/// to a folder, or was deleted a moment ago.
 fn cannot_measure(path: &FilePath, error: &ReadError) -> Option<String> {
-    let (reason, next_step) = match error {
-        ReadError::Missing | ReadError::Folder => return None,
-        ReadError::BrokenLink => (
-            "it is a symlink to something that does not exist".to_owned(),
-            "Correct the link or remove it.",
-        ),
-        ReadError::Outside => (
-            "it is a symlink that leads out of the repository, which Loadline never follows"
-                .to_owned(),
-            "Replace it with a file, or link to a file inside the repository.",
-        ),
-        ReadError::Io(error) => (
-            printable(&error.to_string()),
-            "Check the file and its permissions.",
-        ),
-        ReadError::NotAFile => (
-            "it is not a regular file".to_owned(),
-            "Replace it with a file or remove it.",
-        ),
-    };
+    if matches!(error, ReadError::Missing | ReadError::Folder) {
+        return None;
+    }
+    let (reason, next_step) = error.explain();
     Some(format!("{path} cannot be measured: {reason}. {next_step}"))
 }
 
@@ -213,7 +217,16 @@ impl Report {
 impl Measured {
     /// Such as `2,000 tokens with 1 import`.
     fn size(&self) -> String {
-        let mut size = count(self.tokens, "token");
+        self.with_imports(count(self.tokens, "token"))
+    }
+
+    /// Such as `2,000 of 4,000 tokens with 1 import`.
+    fn size_and_limit(&self) -> String {
+        let (tokens, limit) = (thousands(self.tokens), count(self.limit, "token"));
+        self.with_imports(format!("{tokens} of {limit}"))
+    }
+
+    fn with_imports(&self, mut size: String) -> String {
         if self.imports > 0 {
             size.push_str(&format!(" with {}", count(self.imports, "import")));
         }
@@ -230,24 +243,52 @@ impl fmt::Display for Report {
             writeln!(f, "note: {note}")?;
         }
         let within_limit = list(&self.within_limit, |file| {
-            format!("{} {}", file.path, file.size())
+            let size = if self.limits_differ {
+                file.size_and_limit()
+            } else {
+                file.size()
+            };
+            format!("{} {size}", file.path)
+        });
+        let skipped = (self.binary_files_skipped > 0).then(|| {
+            let files = count(self.binary_files_skipped, "binary file");
+            format!("{files} skipped")
         });
         if !self.passed() {
             write!(f, "failed: {}", count(self.problems.len(), "problem"))?;
             if !within_limit.is_empty() {
-                write!(f, ", within the limit: {within_limit}")?;
+                let limit = if self.limits_differ {
+                    "their limits"
+                } else {
+                    "the limit"
+                };
+                write!(f, ", within {limit}: {within_limit}")?;
             }
-            Ok(())
-        } else if within_limit.is_empty() {
-            write!(
-                f,
-                "ok: nothing to check, because this repository has no {} or {COPILOT_FILE} \
-                 (files that Git ignores are not checked)",
-                ENTRY_NAMES.join(", ")
-            )
-        } else {
-            let limit = thousands(LIMIT);
-            write!(f, "ok: {within_limit} (limit {limit}, estimated)")
+            return skipped.map_or(Ok(()), |skipped| write!(f, " ({skipped})"));
         }
+        let mut details = Vec::new();
+        match self.within_limit.first() {
+            None => {
+                let names = entry::NAMES.join(", ");
+                write!(
+                    f,
+                    "ok: nothing to check, because this repository has no {names} or {}",
+                    entry::COPILOT_FILE
+                )?;
+                if self.has_config {
+                    f.write_str(", and no text file matches a limit in loadline.toml")?;
+                }
+                details.push("files that Git ignores are not checked".to_owned());
+            }
+            Some(file) => {
+                write!(f, "ok: {within_limit}")?;
+                if !self.limits_differ {
+                    details.push(format!("limit {}", thousands(file.limit)));
+                }
+                details.push("estimated".to_owned());
+            }
+        }
+        details.extend(skipped);
+        write!(f, " ({})", details.join(", "))
     }
 }

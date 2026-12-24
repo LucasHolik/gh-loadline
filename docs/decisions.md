@@ -80,7 +80,7 @@ The starting decisions are in [spec.md](spec.md). This file records what has bee
 
 - **Context**: completes D-008. `gh extension install` accepts only repositories whose names start with `gh-`.
 - **Options**: keep `loadline` and do without the gh route, or rename. The user considered both.
-- **Choice**: rename. The crate and the command stay `loadline`. Cloud sessions cannot change repository settings, so the user does it by hand. GitHub redirects the old address, and a session started under the old name keeps using it.
+- **Choice**: rename, done on 2026-12-24. The crate and the command stay `loadline`. Cloud sessions cannot change repository settings, so the user does it by hand. GitHub redirects the old address, and a session started under the old name keeps using it.
 - **Order**: rename before setting up trusted publishing on crates.io, which is tied to the repository name.
 - **Decided by**: the user, 2026-12-24.
 
@@ -103,4 +103,17 @@ The starting decisions are in [spec.md](spec.md). This file records what has bee
 
 - **Options**: `pulldown-cmark`, `comrak`, or a small scanner of our own for code and comments.
 - **Choice**: `pulldown-cmark` without default features, which adds two small dependencies. It reports where each element is in the source, so imports are searched for in the original text outside code and comments. A scanner of our own would get nested lists and fences wrong. Phase 2 needs it for links.
+- **Decided by**: overseer, 2026-12-24.
+
+### D-017. How limits in `loadline.toml` match files
+
+- **Wildcards**: only `*` and `**`. Braces, brackets and `?` would each need their own rules for precedence, escaping and non-English names, and a second line in the config does the same job. Brackets are ordinary characters, because paths such as `app/[id]/notes.md` are common. Braces and `?` are errors that say what to write instead, so a key never silently matches nothing.
+- **Precedence**: an exact path, then a glob that names the file, then a glob that names only folders or part of the name. The first version compared only the number of literal characters, so `"packages/frontend/**"` loosened the limit of an AGENTS.md but `"web/**"` did not. Now neither does.
+- **Other choices**: binary files are skipped when only a glob matches them, and counted on the last line. A `loadline.toml` that Git ignores still applies, with a note. Problems never suggest raising a limit.
+- **Decided by**: overseer, 2026-12-24.
+
+### D-018. Use toml and globset for the config
+
+- **Choice**: `toml` with only its parser, which gives the line of each mistake without `serde`, and `globset` without default features. Both are widely used and actively maintained. Together they add ten crates to the build.
+- **Alternatives**: `toml_edit`, which is larger and only needed to write files, and a glob matcher of our own, which would be small now that there are two wildcards but slower to get right for thousands of files.
 - **Decided by**: overseer, 2026-12-24.

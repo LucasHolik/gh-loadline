@@ -217,6 +217,33 @@ impl Repo {
     }
 }
 
+impl ReadError {
+    /// The reason, starting with "it", and the next step. Safe to print.
+    pub fn explain(&self) -> (String, &'static str) {
+        let (reason, next_step) = match self {
+            Self::Missing => ("it does not exist", "Create it."),
+            Self::BrokenLink => (
+                "it is a symlink to something that does not exist",
+                "Correct the link or remove it.",
+            ),
+            Self::Outside => (
+                "it is a symlink that leads out of the repository, which Loadline never follows",
+                "Replace it with a file, or link to a file inside the repository.",
+            ),
+            Self::Folder => ("it is a folder", "Replace it with a file or remove it."),
+            Self::NotAFile => (
+                "it is not a regular file",
+                "Replace it with a file or remove it.",
+            ),
+            Self::Io(error) => {
+                let reason = printable(&error.to_string());
+                return (reason, "Check the file and its permissions.");
+            }
+        };
+        (reason.to_owned(), next_step)
+    }
+}
+
 impl FilePath {
     /// Takes a relative path that the file system gave, which has backslashes
     /// on Windows.

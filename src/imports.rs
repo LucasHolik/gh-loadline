@@ -20,8 +20,6 @@ const LONGEST_PATH: usize = 1_024;
 /// No common file system allows longer names. Systems differ in what they say
 /// about one.
 const LONGEST_NAME: usize = 255;
-/// How much of a file Git searches for a zero byte, to tell if it is binary.
-const BINARY_SAMPLE: usize = 8_000;
 
 /// Follows imports from any number of entry files, reading each file only once.
 pub struct Imports<'r> {
@@ -155,7 +153,7 @@ impl<'r> Imports<'r> {
             return Ok(position);
         }
         let contents = self.repo.read(&path)?;
-        let is_binary = contents.iter().take(BINARY_SAMPLE).any(|&byte| byte == 0);
+        let is_binary = tokens::is_binary(&contents);
         let position = self.files.len();
         self.files.push(File {
             path: path.clone(),

@@ -35,3 +35,14 @@ fn no_command_shows_the_help_and_exits_with_2() {
     let lists_check = |line: &str| line.trim_start().starts_with("check ");
     assert!(help.lines().any(lists_check), "{help}");
 }
+
+#[test]
+fn the_help_says_that_a_mistake_in_the_config_exits_with_2() {
+    let output = loadline(&["--help"]);
+    let help = String::from_utf8_lossy(&output.stdout);
+    let codes = help.lines().find(|line| line.starts_with("Exit codes:"));
+    assert!(
+        codes.is_some_and(|codes| codes.contains("2 wrong usage, a mistake in loadline.toml")),
+        "{help}"
+    );
+}
