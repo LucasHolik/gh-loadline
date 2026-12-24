@@ -10,6 +10,9 @@ use std::process::{Command, Output};
 
 use crate::text::printable;
 
+/// Bounds the work for a long chain of links that Git checked out as text files.
+const MAX_LINKS: usize = 40;
+
 /// The working tree of a Git repository, with its files as they were listed
 /// when it was opened.
 pub struct Repo {
@@ -147,7 +150,7 @@ impl Repo {
             let target = file.parent().unwrap_or(Path::new("")).join(target);
             followed.insert(file.clone());
             let next = self.resolve(&target).and_then(|next| {
-                if followed.contains(&next) {
+                if followed.len() > MAX_LINKS || followed.contains(&next) {
                     let reason = "too many levels of symbolic links";
                     return Err(ReadError::Io(io::Error::other(reason)));
                 }
