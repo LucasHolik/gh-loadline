@@ -5,10 +5,10 @@ name: macOS arm64
 # holds up neither CI nor a release. Do not make it a required check until its
 # queue is reliable.
 #
-# While no runner is free, the run and the check on the pull request stay "Queued".
-# timeout-minutes only counts once the job has started. GitHub documents a limit on
-# waiting, 24 hours and then cancelled, only for self-hosted runners. Either way
-# the check never turns green unless the tests ran and passed.
+# While no runner is free, the job stays "Queued". GitHub may give up on it, as it
+# did after 15 minutes on 2026-12-24. The job then shows as cancelled and the run
+# as failed, although no test ran. timeout-minutes makes no difference, because it
+# only counts once a job has started. The check is green only if the tests passed.
 
 on:
   pull_request:

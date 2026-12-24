@@ -1,13 +1,14 @@
 //! Finds the Git repository being checked, lists its files and reads them safely.
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::process::{Command, Output, Stdio};
+use std::thread;
 
 use crate::text::{mebibytes, printable};
 use crate::tokens;
@@ -31,6 +32,8 @@ pub struct Repo {
     /// Paths that Git tracks as symlinks, with the objects that hold their
     /// targets. There are several only during a merge conflict.
     links: HashMap<PathBuf, Vec<String>>,
+    /// Paths that Git tracks, but where there is no file on disk.
+    deleted: HashSet<PathBuf>,
     warnings: Vec<String>,
 }
 
@@ -88,6 +91,7 @@ impl Repo {
             root: root.canonicalize()?,
             files: Vec::new(),
             links: HashMap::new(),
+            deleted: HashSet::new(),
             warnings: Vec::new(),
         })
     }
@@ -119,7 +123,7 @@ impl Repo {
 
     /// Takes in what Git lists as tracked, with `--stage`, and as untracked.
     fn add_files(&mut self, tracked: &[u8], untracked: &[u8]) {
-        let mut files = BTreeSet::new();
+        let mut files = Vec::new();
         for record in records(tracked) {
             // Each record is "<mode> <object> <stage>\t<path>".
             let mut parts = record.splitn(2, |&byte| byte == b'\t');
@@ -132,13 +136,14 @@ impl Repo {
             };
             // This leaves out submodules too, because they are folders.
             if !self.is_on_disk(&path) {
+                self.deleted.insert(path);
                 continue;
             }
             if mode == "120000" {
                 let objects = self.links.entry(path.clone()).or_default();
                 objects.push(object.to_owned());
             }
-            files.insert(FilePath(path));
+            files.push(FilePath(path));
         }
         for path in records(untracked) {
             // Git lists a nested repository as a folder, without its files.
@@ -146,7 +151,10 @@ impl Repo {
                 files.extend(path_from_bytes(path).map(FilePath));
             }
         }
-        self.files = files.into_iter().collect();
+        // Each list from Git is nearly in this order already.
+        files.sort();
+        files.dedup();
+        self.files = files;
     }
 
     /// Whether a tracked file still exists, and has not become a folder. A file
@@ -221,6 +229,59 @@ impl Repo {
             }
         }
         Ok(FilePath::from_the_top(&file))
+    }
+
+    /// Whether Git ignores each of these paths, given like those for `read`, at
+    /// which `locate` found nothing. As for Git, a tracked file is not ignored.
+    /// If Git cannot say, none is.
+    pub fn are_ignored(&self, paths: &[&Path]) -> Vec<bool> {
+        let questions: Vec<_> = paths
+            .iter()
+            .map(|path| {
+                let path = self.locate_absent(path)?;
+                // Takes the rest as a path from the top, whatever is in it and
+                // whatever the current folder is.
+                let mut question = b":(top)".to_vec();
+                question.extend(path_to_bytes(&path)?);
+                Some(question)
+            })
+            .collect();
+        let mut input = Vec::new();
+        for question in questions.iter().flatten() {
+            input.extend(question);
+            input.push(0);
+        }
+        let answer = if input.is_empty() {
+            None
+        } else {
+            check_ignore(input)
+        };
+        let answer = answer.unwrap_or_default();
+        // Git repeats the question for each path that it ignores.
+        let ignored: HashSet<&[u8]> = records(&answer).collect();
+        let is_ignored = |question: &Vec<u8>| ignored.contains(question.as_slice());
+        questions
+            .iter()
+            .map(|question| question.as_ref().is_some_and(is_ignored))
+            .collect()
+    }
+
+    /// Where a file that does not exist would be, as a path from the top, after
+    /// following the symlinks to its folder. Git stops at a path that goes
+    /// through one. Nothing if Git tracks the file, or it would be outside.
+    fn locate_absent(&self, path: &Path) -> Option<PathBuf> {
+        let exists = |part: &&Path| fs::metadata(self.root.join(part)).is_ok();
+        let folder = path.ancestors().find(exists)?;
+        let rest = path.strip_prefix(folder).ok()?;
+        if !rest
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+        {
+            return None;
+        }
+        let folder = self.root.join(folder).canonicalize().ok()?;
+        let absent = folder.strip_prefix(&self.root).ok()?.join(rest);
+        (!self.deleted.contains(&absent)).then(|| FilePath::from_the_top(&absent).0)
     }
 
     /// Follows any real symlinks to a file, and gives its path from the top.
@@ -454,6 +515,31 @@ fn holds(object: &str, contents: &[u8]) -> bool {
     }
 }
 
+/// Gives Git these paths, each ended with a zero byte, and returns those that it
+/// ignores in the same form. Nothing if Git fails.
+fn check_ignore(paths: Vec<u8>) -> Option<Vec<u8>> {
+    // With the index, Git would compare each path with every file in it, and stop
+    // at the first path that is in a submodule.
+    let mut child = git()
+        .args(["check-ignore", "--no-index", "-z", "--stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdin = child.stdin.take()?;
+    // Git answers while it reads. If nobody took the answers until all paths were
+    // written, both sides could wait for ever.
+    let output = thread::scope(|scope| {
+        // This fails only if Git has stopped, and then its exit code says so.
+        scope.spawn(move || stdin.write_all(&paths));
+        child.wait_with_output()
+    });
+    let output = output.ok()?;
+    // 1 means that it ignores none of them.
+    matches!(output.status.code(), Some(0 | 1)).then_some(output.stdout)
+}
+
 /// The lines of a message from Git that are not empty, safe to print.
 fn lines(message: &str) -> impl Iterator<Item = String> {
     let lines = message.lines().map(str::trim);
@@ -481,8 +567,8 @@ fn failure(output: &Output) -> DiscoverError {
 }
 
 /// The installed `git`, set up to work on the repository of the current folder.
-/// It closes every way we know of for the listing and reading commands in this
-/// file to run a program chosen by the repository's config or hooks (E-018).
+/// It closes every way we know of for the commands in this file, which only list
+/// and read, to run a program chosen by the repository's config or hooks (E-018).
 /// Other commands may have more. Every Git command must start here.
 fn git() -> Command {
     let mut command = Command::new("git");
@@ -504,8 +590,11 @@ fn git() -> Command {
     if cfg!(unix) {
         command.args(["-c", "core.hooksPath=/dev/null"]);
     }
-    // This would turn the `:/` in `ls_files` into the name of a file.
-    command.env_remove("GIT_LITERAL_PATHSPECS");
+    // These change what a path given to Git means. The first would turn the `:/`
+    // in `ls_files` into the name of a file.
+    for name in ["LITERAL", "GLOB", "NOGLOB", "ICASE"] {
+        command.env_remove(format!("GIT_{name}_PATHSPECS"));
+    }
     // Messages are recognised by their English text.
     command.env("LC_ALL", "C");
     // Git hooks run with GIT_DIR set. On its own, it makes Git treat the current
@@ -545,6 +634,19 @@ fn path_from_bytes(path: &[u8]) -> Option<PathBuf> {
 #[cfg(not(unix))]
 fn path_from_bytes(path: &[u8]) -> Option<PathBuf> {
     std::str::from_utf8(path).ok().map(PathBuf::from)
+}
+
+/// The opposite of `path_from_bytes`.
+#[cfg(unix)]
+fn path_to_bytes(path: &Path) -> Option<&[u8]> {
+    use std::os::unix::ffi::OsStrExt;
+    Some(path.as_os_str().as_bytes())
+}
+
+/// The opposite of `path_from_bytes`.
+#[cfg(not(unix))]
+fn path_to_bytes(path: &Path) -> Option<&[u8]> {
+    path.to_str().map(str::as_bytes)
 }
 
 impl fmt::Display for DiscoverError {

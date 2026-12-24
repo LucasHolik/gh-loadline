@@ -10,15 +10,19 @@ A load line is the mark on a ship's hull showing how much it can safely carry.
 
 ## Status
 
-In early development. One command works so far, and its output may change.
+In early development. One command works so far. Its text may change in any version, while its [JSON](#json) and exit codes are meant to stay the same.
 
 ## Install
 
-Loadline needs [Git](https://git-scm.com), and Rust 1.88 or later to build it.
+Loadline needs [Git](https://git-scm.com).
+
+With Rust 1.88 or later, build it from [crates.io](https://crates.io/crates/loadline):
 
 ```sh
 cargo install loadline
 ```
+
+Or download a binary for Linux, macOS or Windows from the [releases page](https://github.com/LucasHolik/gh-loadline/releases). Each is a single file that needs nothing else but Git. `darwin` is macOS, `arm64` is Apple Silicon and other ARM processors, and `amd64` is Intel and AMD. Rename it to `loadline`, or `loadline.exe` on Windows, and put it in a folder on your `PATH`. On Linux and macOS, make it executable with `chmod +x loadline`. The binaries are not notarised by Apple, so macOS may refuse to open one that a browser downloaded. If so, run `xattr -d com.apple.quarantine loadline`.
 
 ## Use
 
@@ -76,13 +80,13 @@ Agents such as Claude Code and Gemini CLI replace `@docs/rules.md` in an entry f
 - Up to four imports in a row are followed. Each file counts once for each entry file, and files that Git ignores count too.
 - Imports are not followed from `.github/copilot-instructions.md`, because Copilot does not document them.
 
-Each import that is not counted is named, with the reason. One that is probably a mistake, such as a missing Markdown file, is a warning. One in the home folder, or elsewhere outside the repository, is a note. Other text after an `@` that matches no file, such as `@name`, is ignored.
+Each import that is not counted is named, with the reason. One that is probably a mistake, such as a missing Markdown file, is a warning. One in the home folder, or elsewhere outside the repository, is a note. So is a missing file that Git ignores, such as `CLAUDE.local.md`, because it may exist on other machines. Other text after an `@` that matches no file, such as `@name`, is ignored.
 
 ### Errors, warnings and notes
 
-- `error:` fails the check. A file is over its limit, or cannot be measured.
+- `error:` fails the check. A file is over its limit, or cannot be measured. If a file is over its limit only because it is a link to, or imports, another file that has an error, that error names it instead.
 - `warning:` is probably a mistake that somebody can fix. It fails the check only with `--strict`, which suits CI.
-- `note:` is only information, such as very large Markdown files that have no limit. It never fails the check.
+- `note:` is only information, such as Markdown files over 25,000 tokens that have no limit, except changelogs and release notes. It never fails the check.
 
 At most ten of each kind are shown, and a line says how many more there are. `--json` has them all.
 
@@ -102,18 +106,18 @@ Loadline reads no file over 10 MiB. A larger text file is an error if it has a l
 | --- | --- |
 | `version` | The version of this format, now 1. It changes only if a field or kind is removed or changes meaning. New ones may appear without it, so ignore any that you do not know. |
 | `status` | `passed`, `failed`, or `error` if the check could not run. |
-| `findings` | Each has a `severity`, a `kind`, a `message` and a `next_step`. Most have the `path` of the file to change. Those about an import have the `import`, without the `@` or the punctuation after it, and those about a limit in `loadline.toml` have the `line`. |
-| `files` | The `path`, `tokens`, `limit` and `import_count` of each file measured. `tokens` includes the imports. A file is left out if its size is unknown, because it or something it imports is too large to read. |
+| `findings` | Each has a `severity`, a `kind`, a `message` and a `next_step`. Most have the `path` of the file to change. Those about an import have the `import`, without the `@` or the punctuation after it, and those about a limit in `loadline.toml` have the `line`. One about a file over its limit may have `also_loaded_by`, the paths of the other files that it names. |
+| `files` | The `path`, `tokens`, `limit` and `import_count` of each file measured. `tokens` includes the imports. A file is left out if its size is unknown, because it cannot be read or something it imports is too large to read. `import_count` counts each file once, with those that imports lead to. |
 | `binary_files_skipped` | How many binary files only a key with a wildcard matched. |
 | `error` | Only with the status `error`, in place of the last three. It has a `message`, and for a mistake in `loadline.toml` also the `path` and usually the `line`. |
 
-Fields that do not apply are left out. A `path` is the real one, except that bytes that are not Unicode are replaced. A `message` has control characters replaced, so that it is safe to print.
+Fields that do not apply are left out. A `path` is the real one, except that bytes that are not Unicode are replaced. A `message` has control characters replaced, so that it is safe to print, though one that quotes Git may have several lines.
 
 | Severity | Kinds |
 | --- | --- |
 | `error` | `file-over-limit`, `file-too-large-to-read`, `file-unreadable`, `import-too-large-to-read` |
 | `warning` | `import-missing`, `import-broken-link`, `import-backslash`, `import-too-deep`, `import-not-a-file`, `import-unreadable`, `limit-matches-nothing`, `limit-on-folder`, `config-ignored` |
-| `note` | `import-binary`, `import-from-home`, `import-from-outside`, `large-file`, `git-warning` |
+| `note` | `import-binary`, `import-from-home`, `import-from-outside`, `import-ignored`, `large-file`, `git-warning` |
 
 ## Not done yet
 

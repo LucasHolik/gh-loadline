@@ -65,7 +65,7 @@ fn notes_never_fail_a_check() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo("repo");
     write(&repo, "logo.png", b"\x89PNG\0");
-    write(&repo, "large.md", "x".repeat(50_000));
+    write(&repo, "large.md", "x".repeat(120_000));
     write(&repo, "AGENTS.md", "@logo.png @~/a.md @../outside.md");
     sandbox.commit(&repo);
     let run = check_strict(&sandbox, &repo);
@@ -255,35 +255,35 @@ mod large_markdown_files {
         let sandbox = Sandbox::new();
         let repo = sandbox.repo("repo");
         // Exactly at the threshold, which is not over it.
-        write(&repo, "at.md", "x".repeat(40_000));
+        write(&repo, "at.md", "x".repeat(100_000));
         // Large on disk, but not in characters.
-        write(&repo, "é.md", "é".repeat(40_000));
+        write(&repo, "é.md", "é".repeat(100_000));
         write(&repo, "source.rs", "x".repeat(400_000));
         write(&repo, ".gitignore", "ignored.md");
         write(&repo, "ignored.md", "x".repeat(400_000));
         write(&repo, "binary.md", [&[0][..], &[b'x'; 400_000]].concat());
         assert!(check(&sandbox, &repo).stdout.starts_with("ok: "));
 
-        write(&repo, "docs/a.MD", "x".repeat(40_001));
+        write(&repo, "docs/a.MD", "x".repeat(100_001));
         assert_eq!(
             check(&sandbox, &repo).stdout.lines().next(),
             Some(
-                "note: 1 Markdown file without a limit has over 10,000 tokens (estimated): \
-                 docs/a.MD 10,001 tokens. Split it into smaller files, so that agents open only \
+                "note: 1 Markdown file without a limit has over 25,000 tokens (estimated): \
+                 docs/a.MD 25,001 tokens. Split it into smaller files, so that agents open only \
                  the part they need, or set a limit for it in loadline.toml."
             )
         );
-        write(&repo, "b.markdown", "x".repeat(80_000));
-        write(&repo, "c.md", "x".repeat(60_000));
-        write(&repo, "d.md", "x".repeat(60_000));
+        write(&repo, "b.markdown", "x".repeat(200_000));
+        write(&repo, "c.md", "x".repeat(120_000));
+        write(&repo, "d.md", "x".repeat(120_000));
         write_huge(&repo, "huge.md", true, MAX_SIZE + 1);
         let run = check(&sandbox, &repo);
         assert_eq!(run.stdout.lines().count(), 2, "{run:?}");
         assert_eq!(
             run.stdout.lines().next(),
             Some(
-                "note: 5 Markdown files without a limit have over 10,000 tokens (estimated): \
-                 huge.md 10.1 MiB, b.markdown 20,000 tokens, c.md 15,000 tokens and 2 more. Split \
+                "note: 5 Markdown files without a limit have over 25,000 tokens (estimated): \
+                 huge.md 10.1 MiB, b.markdown 50,000 tokens, c.md 30,000 tokens and 2 more. Split \
                  each into smaller files, so that agents open only the part they need, or set a \
                  limit for each in loadline.toml."
             )
@@ -305,7 +305,7 @@ mod large_markdown_files {
         );
         assert_eq!(
             findings[4]["message"],
-            "docs/a.MD is large, at 10,001 tokens (estimated), and has no limit."
+            "docs/a.MD is large, at 25,001 tokens (estimated), and has no limit."
         );
     }
 
@@ -313,15 +313,60 @@ mod large_markdown_files {
     fn a_file_with_a_limit_or_that_an_entry_file_imports_is_not_noted() {
         let sandbox = Sandbox::new();
         let repo = sandbox.repo("repo");
-        write(&repo, "log.md", "x".repeat(50_000));
-        write(&repo, "rules.md", "x".repeat(50_000));
+        write(&repo, "log.md", "x".repeat(120_000));
+        write(&repo, "rules.md", "x".repeat(120_000));
         write(&repo, "AGENTS.md", "@rules.md");
-        limits(&repo, "\"AGENTS.md\" = 20000\n\"log.md\" = 20000");
+        limits(&repo, "\"AGENTS.md\" = 40000\n\"log.md\" = 40000");
         assert_ok(
             &check(&sandbox, &repo),
-            "ok: AGENTS.md 12,503 tokens with 1 import, log.md 12,500 tokens \
-             (limit 20,000, estimated)",
+            "ok: AGENTS.md 30,003 tokens with 1 import, log.md 30,000 tokens \
+             (limit 40,000, estimated)",
         );
+    }
+
+    /// D-024. Those are meant to grow, and agents search them.
+    #[test]
+    fn changelogs_are_left_out() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        let large = "x".repeat(120_000);
+        for path in [
+            "CHANGELOG.md",
+            "a/changelog-1.2.x.markdown",
+            "a/Changes.md",
+            "a/HISTORY.md",
+            "a/news.MD",
+            "a/RELEASES.md",
+            "a/Release-Notes.md",
+            "docs/changelogs/v1.md",
+            "docs/Release-Notes/2026/index.md",
+            "docs/releases/1.0.md",
+        ] {
+            write(&repo, path, &large);
+        }
+        assert!(check(&sandbox, &repo).stdout.starts_with("ok: "));
+
+        // These only have such a word in them, or are about something else.
+        let others = [
+            "docs/changes/plan.md",
+            "docs/exchanges.md",
+            "docs/history/design.md",
+            "docs/releasing.md",
+            "news/a.md",
+        ];
+        for path in others {
+            write(&repo, path, &large);
+        }
+        let json = super::run(&mut sandbox.loadline(&repo, &["check", "--json"]));
+        let json: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
+        let findings = json["findings"].as_array().unwrap().iter();
+        let named: Vec<_> = findings.map(|finding| &finding["path"]).collect();
+        assert_eq!(named, others);
+
+        // One with a limit is checked like any other file.
+        limits(&repo, "\"CHANGELOG.md\" = 5");
+        let expected = "error: CHANGELOG.md is 30,000 tokens, over the limit of 5";
+        assert_problem(&check(&sandbox, &repo), &[expected]);
     }
 
     /// Creating symlinks on Windows needs a privilege that a user may not have.
@@ -332,22 +377,22 @@ mod large_markdown_files {
 
         let sandbox = Sandbox::new();
         let repo = sandbox.repo("repo");
-        write(&repo, "docs/log.md", "x".repeat(50_000));
+        write(&repo, "docs/log.md", "x".repeat(120_000));
         // This path comes first, but it is not the file's own.
         symlink("docs/log.md", repo.join("a.md")).unwrap();
-        write(&repo, "docs/agents.md", "x".repeat(50_000));
+        write(&repo, "docs/agents.md", "x".repeat(120_000));
         symlink("docs/agents.md", repo.join("AGENTS.md")).unwrap();
         // None of these can be read.
-        fs::write(sandbox.path("outside.md"), "x".repeat(50_000)).unwrap();
+        fs::write(sandbox.path("outside.md"), "x".repeat(120_000)).unwrap();
         symlink("../outside.md", repo.join("outside.md")).unwrap();
         symlink("gone.md", repo.join("broken.md")).unwrap();
         symlink("docs", repo.join("folder.md")).unwrap();
-        limits(&repo, "\"AGENTS.md\" = 20000");
+        limits(&repo, "\"AGENTS.md\" = 40000");
         let run = check(&sandbox, &repo);
         let lines: Vec<_> = run.stdout.lines().collect();
         assert_eq!(lines.len(), 2, "{run:?}");
-        let expected = "note: 1 Markdown file without a limit has over 10,000 tokens (estimated): \
-                        docs/log.md 12,500 tokens. ";
+        let expected = "note: 1 Markdown file without a limit has over 25,000 tokens (estimated): \
+                        docs/log.md 30,000 tokens. ";
         assert!(lines[0].starts_with(expected), "{run:?}");
     }
 }

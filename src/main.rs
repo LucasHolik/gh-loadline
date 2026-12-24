@@ -7,6 +7,7 @@ mod entry;
 mod findings;
 mod imports;
 mod json;
+mod repeats;
 mod repo;
 mod text;
 mod tokens;

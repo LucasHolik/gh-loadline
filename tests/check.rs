@@ -665,6 +665,27 @@ mod programs_named_in_the_config {
         assert_refused_or_ok(&run);
     }
 
+    /// The missing object is not needed to say which files Git ignores.
+    #[test]
+    fn nothing_is_fetched_to_look_for_ignored_files() {
+        let sandbox = Sandbox::new();
+        let repo = clone_with_a_missing_object(&sandbox);
+        write(&repo, ".gitignore", "*.local.md\n");
+        // With this on disk, Git can list the files without the object.
+        write(&repo, "docs/.gitignore", "");
+        write(&repo, "docs/AGENTS.md", "@a.local.md @other/b.local.md");
+        let fetch = "touch ../ran; false";
+        sandbox.git(&repo, &["config", "remote.origin.uploadpack", fetch]);
+        sandbox.git(&repo, &["config", "core.fsmonitor", "touch ../ran #"]);
+        let run = check(&sandbox, &repo);
+        assert_eq!(
+            run.stdout.matches("and Git ignores it").count(),
+            2,
+            "{run:?}"
+        );
+        assert!(!sandbox.path("ran").exists(), "{run:?}");
+    }
+
     /// Git 2.44.0, among others, ignores GIT_NO_LAZY_FETCH. A script stands in
     /// for such a version by hiding the variable from the installed Git.
     ///
@@ -846,7 +867,9 @@ mod links_checked_out_as_files {
         }
         write(&repo, "AGENTS.md", "x".repeat(20_000));
         let run = check(&sandbox, &repo);
-        assert_eq!(run.stdout.matches(" is 5,000 tokens").count(), 4, "{run:?}");
+        assert_eq!(run.stdout.matches(" is 5,000 tokens").count(), 1, "{run:?}");
+        let others = "CLAUDE.md, docs/GEMINI.md and docs/deep/CLAUDE.md load it too.";
+        assert_problem(&run, &["AGENTS.md is 5,000 tokens", others]);
     }
 
     /// This entry file is read without looking for imports.
@@ -1467,6 +1490,9 @@ mod imports {
                 "outside this repository"
             };
             assert!(line.contains(place), "{line:?}");
+            // No absolute path leads to a place inside the repository.
+            let advice = "If the file should be inside this repository, correct the path.";
+            assert_eq!(line.contains(advice), import.starts_with(".."), "{line:?}");
         }
         assert!(!run.stdout.contains("tokens with"), "{run:?}");
         assert_eq!(run.code, Some(0));
@@ -1547,6 +1573,160 @@ mod imports {
             &check(&sandbox, &repo),
             "ok: CLAUDE.md 103 tokens with 1 import (limit 4,000, estimated)",
         );
+    }
+
+    const IGNORED: &str = "which is not counted: the file does not exist here, and Git ignores \
+                           it. It may exist on other machines, where agents load more than the \
+                           size shown.";
+
+    /// E-061. A personal file, such as CLAUDE.local.md, is often ignored.
+    #[test]
+    fn a_missing_file_that_git_ignores_is_a_note() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        write(
+            &repo,
+            ".gitignore",
+            "*.local.md\n!keep.local.md\n/private/\n",
+        );
+        write(&repo, "sub/.gitignore", "/here.md\n");
+        let imports = "@a.local.md @keep.local.md @sub/here.md @here.md @private/x/y.md \
+                       @../repo/b.local.md";
+        write(&repo, "AGENTS.md", imports);
+        let absolute = repo.join("c.local.md").display().to_string();
+        let absolute = absolute.replace('\\', "/").replace(' ', "\\ ");
+        // The same text is about another file here.
+        write(&repo, "sub/CLAUDE.md", format!("@here.md @{absolute}"));
+        let note = |file: &str, import: &str| format!("note: {file} imports @{import}, {IGNORED}");
+        let expected = [
+            note("AGENTS.md", "a.local.md"),
+            note("AGENTS.md", "sub/here.md"),
+            note("AGENTS.md", "private/x/y.md"),
+            note("AGENTS.md", "../repo/b.local.md"),
+            note("sub/CLAUDE.md", "here.md"),
+            note("sub/CLAUDE.md", &absolute),
+        ];
+        // Git takes a path from the folder that it runs in, unless told not to.
+        for folder in [&repo, &repo.join("sub")] {
+            let run = check(&sandbox, folder);
+            let lines: Vec<_> = run.stdout.lines().collect();
+            assert!(lines[0].starts_with("warning: AGENTS.md imports @keep.local.md,"));
+            assert!(lines[1].starts_with("warning: AGENTS.md imports @here.md,"));
+            assert_eq!(lines[2..8], expected);
+            assert_eq!(lines.len(), 9, "{run:?}");
+        }
+    }
+
+    /// Git is asked only about the missing ones, so its answers must not be taken
+    /// for any other.
+    #[test]
+    fn each_missing_file_gets_its_own_answer_from_git() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        write(&repo, ".gitignore", "*.local.md\n");
+        write(&repo, "AGENTS.md", "@gone.md @~/home.md @a.local.md");
+        let run = check(&sandbox, &repo);
+        let lines: Vec<_> = run.stdout.lines().collect();
+        assert!(lines[0].starts_with("warning: AGENTS.md imports @gone.md,"));
+        assert!(lines[1].starts_with("note: AGENTS.md imports @~/home.md,"));
+        assert_eq!(
+            lines[2],
+            format!("note: AGENTS.md imports @a.local.md, {IGNORED}")
+        );
+    }
+
+    /// Git ignores no file that it tracks, so it must be on other machines.
+    #[test]
+    fn a_missing_file_that_git_tracks_is_a_warning() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        write(&repo, "a.local.md", "x");
+        write(&repo, "AGENTS.md", "@a.local.md @b.local.md");
+        sandbox.commit(&repo);
+        fs::remove_file(repo.join("a.local.md")).unwrap();
+        write(&repo, ".gitignore", "*.local.md");
+        let run = check(&sandbox, &repo);
+        let lines: Vec<_> = run.stdout.lines().collect();
+        assert!(lines[0].starts_with("warning: AGENTS.md imports @a.local.md,"));
+        assert_eq!(
+            lines[1],
+            format!("note: AGENTS.md imports @b.local.md, {IGNORED}")
+        );
+    }
+
+    /// Git gives special meanings to some of these, and stops at a path in a
+    /// submodule. One of them must not change the answer for the rest.
+    #[test]
+    fn odd_paths_do_not_stop_git_from_answering() {
+        let sandbox = Sandbox::new();
+        let library = sandbox.repo("library");
+        write(&library, "a.md", "x");
+        sandbox.commit(&library);
+        let repo = sandbox.repo("repo");
+        let allow = ["-c", "protocol.file.allow=always"];
+        let add = ["submodule", "--quiet", "add", "../library", "module"];
+        sandbox.git(&repo, &[&allow[..], &add[..]].concat());
+        write(&repo, ".gitignore", "*.local.md\n");
+        let imports = [
+            "module/x.md",
+            ":x.md",
+            "!x.md",
+            ":(top)x.md",
+            ".git/x.md",
+            "a.md/x.md",
+            "[a/x.md",
+            "\"x.md",
+            ":a.local.md",
+            "!a.local.md",
+            ":(bad)a.local.md",
+            "#a.local.md",
+            "-a.local.md",
+            "[a]b.local.md",
+            "a\\ b.local.md",
+            "日本.local.md",
+            "last.local.md",
+        ];
+        write(&repo, "AGENTS.md", format!("@{}\n", imports.join("\n@")));
+        let mut command = sandbox.loadline(&repo, &["check"]);
+        // Someone may have set these for their own commands.
+        let run = run(command
+            .env("GIT_ICASE_PATHSPECS", "1")
+            .env("GIT_GLOB_PATHSPECS", "1"));
+        for import in imports {
+            let (severity, reason) = if import.ends_with(".local.md") {
+                ("note", IGNORED)
+            } else {
+                ("warning", "which is not counted: the file does not exist.")
+            };
+            let expected = format!("{severity}: AGENTS.md imports @{import}, {reason}");
+            assert!(run.stdout.contains(&expected), "{expected:?}: {run:?}");
+        }
+    }
+
+    /// Git would wait for somebody to read its answers, while Loadline waited
+    /// for it to read the questions. The answers are far longer than a pipe holds.
+    #[test]
+    fn git_is_asked_once_about_many_files() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        write(&repo, ".gitignore", "/gone/\n");
+        let imports = (0..20_000).map(|number| format!("@gone/folder/{number}.md\n"));
+        write(&repo, "AGENTS.md", imports.collect::<String>());
+        let trace = sandbox.path("trace");
+        let run = run(sandbox.loadline(&repo, &["check"]).env("GIT_TRACE", &trace));
+        assert!(
+            run.stdout
+                .contains("note: 19,990 more of the kind import-ignored.")
+        );
+        assert!(!run.stdout.contains("warning:"), "{run:?}");
+        let trace = fs::read_to_string(trace).unwrap();
+        assert_eq!(trace.matches("git check-ignore").count(), 1, "{trace}");
+
+        // Nothing is missing, so there is nothing to ask.
+        write(&repo, "AGENTS.md", "x");
+        let trace = sandbox.path("other-trace");
+        super::run(sandbox.loadline(&repo, &["check"]).env("GIT_TRACE", &trace));
+        assert!(!fs::read_to_string(trace).unwrap().contains("check-ignore"));
     }
 
     /// Copilot's documentation says nothing about imports.
@@ -1636,6 +1816,44 @@ mod imports {
                 "ok: GEMINI.md 121 tokens with 2 imports, AGENTS.md 100 tokens, \
                  CLAUDE.md 100 tokens (limit 4,000, estimated)",
             );
+        }
+
+        /// Git refuses to look beyond a symlink, so it is asked about the real
+        /// path. The import still names the file as it is written.
+        #[test]
+        fn a_missing_file_beyond_a_link_may_be_ignored() {
+            let sandbox = Sandbox::new();
+            let repo = sandbox.repo("repo");
+            write(&repo, "docs/.gitignore", "local.md\n");
+            symlink("docs", repo.join("linked")).unwrap();
+            write(
+                &repo,
+                "AGENTS.md",
+                "@linked/local.md @linked/gone.md @local.md",
+            );
+            let run = check(&sandbox, &repo);
+            let lines: Vec<_> = run.stdout.lines().collect();
+            assert!(lines[0].starts_with("warning: AGENTS.md imports @linked/gone.md,"));
+            assert!(lines[1].starts_with("warning: AGENTS.md imports @local.md,"));
+            let expected = format!("note: AGENTS.md imports @linked/local.md, {IGNORED}");
+            assert_eq!(lines[2], expected);
+        }
+
+        /// E-007. The folder has a name that is not valid Unicode, which other
+        /// platforms do not allow.
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn a_missing_file_in_a_folder_with_any_bytes_may_be_ignored() {
+            use std::os::unix::ffi::OsStrExt;
+
+            let sandbox = Sandbox::new();
+            let repo = sandbox.repo("repo");
+            let folder = Path::new(std::ffi::OsStr::from_bytes(b"caf\xe9\n"));
+            write(&repo, folder.join(".gitignore"), "local.md\n");
+            write(&repo, folder.join("AGENTS.md"), "@local.md");
+            let run = check(&sandbox, &repo);
+            assert!(run.stdout.starts_with("note: "), "{run:?}");
+            assert!(run.stdout.contains(IGNORED), "{run:?}");
         }
 
         /// E-004 and E-024.

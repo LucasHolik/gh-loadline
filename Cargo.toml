@@ -1,6 +1,6 @@
 [package]
 name = "loadline"
-version = "0.0.1"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Keeps the documents that AI coding agents rely on small, linked and current"

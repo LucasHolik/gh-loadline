@@ -1,6 +1,9 @@
 //! Temporary Git repositories, and a way to run Loadline in them without the
 //! settings of the person or machine running the tests.
 
+// Each file of tests is a crate of its own, and few use all of this.
+#![allow(dead_code)]
+
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};

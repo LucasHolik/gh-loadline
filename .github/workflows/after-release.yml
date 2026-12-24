@@ -9,8 +9,8 @@ name: After release
 # It takes only a commit ID from the run that started it, and runs no code from it.
 #
 # This is the only place where the darwin-arm64 binary runs. If GitHub has no
-# runner for it, that job and this run stay "Queued" and may end as "Cancelled"
-# (see macos-arm64.yml), but never succeed.
+# runner for it, that job ends as cancelled and this run as failed, although
+# nothing is wrong with the release (see macos-arm64.yml).
 
 on:
   workflow_run:
