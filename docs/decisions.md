@@ -117,3 +117,18 @@ The starting decisions are in [spec.md](spec.md). This file records what has bee
 - **Choice**: `toml` with only its parser, which gives the line of each mistake without `serde`, and `globset` without default features. Both are widely used and actively maintained. Together they add ten crates to the build.
 - **Alternatives**: `toml_edit`, which is larger and only needed to write files, and a glob matcher of our own, which would be small now that there are two wildcards but slower to get right for thousands of files.
 - **Decided by**: overseer, 2026-12-24.
+
+### D-019. Which findings are warnings
+
+- **Context**: the specification has warnings, which fail only with `--strict`, but the first ones it lists arrive in phase 2. Until then `--strict` would do nothing.
+- **Options**: leave `--strict` to phase 2, ship it doing nothing, or make some of the present notes warnings.
+- **Choice**: a warning is probably a mistake that somebody can fix in the repository, such as an import of a missing file, or a limit that applies to nothing. A note is only information, such as an import from the home folder. CI can then use `--strict` to catch a mistyped path, and the word tells an agent whether there is something to do.
+- **Tests changed**: those that expected `note:` for a finding that is now a warning. Only that word changes.
+- **Decided by**: overseer, 2026-12-24.
+
+### D-020. The JSON format
+
+- **Choice**: with `--json`, stdout holds exactly one JSON object whenever the command line was valid, even if the check could not run, so a reader never has to parse prose or an empty answer. The error also goes to stderr, for logs that keep only that. `version` is raised only if a field is removed or changes meaning. New fields and kinds may appear without it.
+- **Paths and safety**: paths are exact rather than escaped for reading, so that they can be used. Characters that could alter a terminal are written as JSON `\u` escapes, which changes nothing for a parser. Bytes that are not Unicode become replacement characters.
+- **Writing it**: a small writer of our own, because `serde_json` would not escape those characters and the format is only strings, numbers, booleans and lists. `serde_json` is a dependency of the tests only, as an independent reader.
+- **Decided by**: overseer, 2026-12-24.
