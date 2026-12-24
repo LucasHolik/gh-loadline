@@ -377,7 +377,7 @@ impl Ids {
     fn new(repo: &Repo, types: &Types, records: &[Record], unreadable: &[Unreadable]) -> Self {
         let mut known = HashSet::new();
         let mut set_apart = HashSet::new();
-        for path in repo.files() {
+        for path in repo.files().iter().chain(repo.left_out()) {
             let name = file_name(path);
             let id = types.id_at_start(&name);
             let is_set_apart = path.is_markdown() && name.starts_with('_');

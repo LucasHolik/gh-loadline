@@ -7,13 +7,16 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 use crate::repo::{FilePath, ReadError, Repo, path_from_bytes, path_to_bytes};
+use crate::text::is_unsafe;
 
-/// Git is not asked about paths or names longer than any system allows.
+/// Longer than any system allows. No link leads there, and Git is not asked.
 const LONGEST_PATH: usize = 4_096;
 const LONGEST_NAME: usize = 255;
 
 /// Everything that a path can lead to. Paths are bytes from the top with forward
 /// slashes, because only text has the same meaning on every platform.
+///
+/// What a sparse checkout left out exists too, because everybody else has it.
 pub struct Targets<'r> {
     repo: &'r Repo,
     files: HashSet<&'r [u8]>,
@@ -35,6 +38,9 @@ pub enum Target {
     Outside,
     /// In a submodule or another nested repository, which has files of its own.
     Nested,
+    /// Through a symlink that cannot be followed, because a sparse checkout left out
+    /// either the symlink or what it leads to.
+    LeftOut,
     Missing(Missing),
 }
 
@@ -49,7 +55,8 @@ pub enum Reason {
     Ignored,
     /// This exists, and differs only in upper and lower case.
     OtherCase(String),
-    /// There is nothing. This may be the only file with the same name.
+    /// There is nothing. This may be the only file with the same name, if that is
+    /// Unicode.
     Absent { same_name: Option<String> },
 }
 
@@ -63,7 +70,8 @@ struct Names<'r> {
 impl<'r> Targets<'r> {
     pub fn new(repo: &'r Repo) -> Self {
         let bytes = |path: &'r Path| path_to_bytes(path);
-        let files = repo.files().iter().map(AsRef::as_ref);
+        let files = repo.files().iter().chain(repo.left_out());
+        let files = files.map(AsRef::as_ref);
         let nested = repo.nested().iter().map(PathBuf::as_path);
         let mut folders = HashSet::from([&b""[..]]);
         for path in files.clone().chain(nested.clone()) {
@@ -84,10 +92,11 @@ impl<'r> Targets<'r> {
     }
 
     /// Finds what a link in a document leads to, as GitHub does. Nothing if it is
-    /// not a relative path, such as a web address or only a heading.
+    /// not a relative path, such as a web address or only a heading, or is far too
+    /// long to be one.
     pub fn of_link(&self, document: &FilePath, destination: &str) -> Option<Target> {
-        let path = destination.split(['#', '?']).next().unwrap_or_default();
-        if path.is_empty() || has_scheme(path) {
+        let path = path_of(destination);
+        if path.is_empty() || path.len() > LONGEST_PATH || has_scheme(path) {
             return None;
         }
         let path = decode(path);
@@ -138,6 +147,12 @@ impl<'r> Targets<'r> {
             };
             match folder {
                 Some(Err(ReadError::Outside)) => return Target::Outside,
+                // Any broken symlink may lead to something that was left out.
+                Some(Err(ReadError::Missing | ReadError::BrokenLink))
+                    if !self.repo.left_out().is_empty() =>
+                {
+                    return Target::LeftOut;
+                }
                 Some(Ok(Some(folder))) => {
                     path = path_to_bytes(folder.as_ref()).unwrap_or_default().to_vec();
                     let is_nested = |end| self.nested.contains(&path[..end]);
@@ -181,7 +196,7 @@ impl<'r> Targets<'r> {
     fn name_all(&self) -> Names<'r> {
         let mut by_lower_case = HashMap::new();
         let mut by_name = HashMap::new();
-        for file in self.repo.files() {
+        for file in self.repo.files().iter().chain(self.repo.left_out()) {
             let path: &Path = file.as_ref();
             for path in path.ancestors().filter_map(path_to_bytes) {
                 by_lower_case
@@ -210,7 +225,9 @@ impl Names<'_> {
         let name = path.rsplit(|&byte| byte == b'/').next();
         let same_name = name.and_then(|name| self.by_name.get(name).copied());
         Reason::Absent {
-            same_name: same_name.flatten().map(text),
+            same_name: same_name
+                .flatten()
+                .and_then(|path| String::from_utf8(path.to_vec()).ok()),
         }
     }
 }
@@ -235,6 +252,31 @@ impl Missing {
     pub fn path(&self) -> String {
         path_to_bytes(&self.0).map_or_else(String::new, text)
     }
+}
+
+/// The part of a link that is a path, before any heading or query.
+fn path_of(destination: &str) -> &str {
+    destination.split(['#', '?']).next().unwrap_or_default()
+}
+
+/// Writes a link that leads from a document to a file, given its path from the top.
+/// It needs no angle brackets.
+pub fn relative(document: &FilePath, path: &str) -> String {
+    let folder = document.as_ref().parent().and_then(path_to_bytes);
+    let folder: Vec<_> = parts_of(folder.unwrap_or_default()).collect();
+    let parts: Vec<_> = parts_of(path.as_bytes()).collect();
+    let pairs = folder.iter().zip(&parts);
+    let shared = pairs.take_while(|(own, other)| own == other).count();
+    let up = "../".repeat(folder.len() - shared);
+    up + &encode(&parts[shared..].join(&b'/'))
+}
+
+/// For a link that ends in the number of a line, as in `src/a.rs:12`, gives the path
+/// before it, and the whole link as GitHub writes it.
+pub fn with_line(destination: &str) -> Option<(&str, String)> {
+    let (path, line) = path_of(destination).rsplit_once(':')?;
+    let is_line = !line.is_empty() && line.bytes().all(|byte| byte.is_ascii_digit());
+    is_line.then(|| (path, format!("{}#L{line}", encode(&decode(path)))))
 }
 
 /// The parts of a path that name something.
@@ -286,6 +328,34 @@ fn decode(path: &str) -> Vec<u8> {
         }
     }
     decoded
+}
+
+/// The opposite of `decode`, for everything that Markdown, a URL or a terminal would
+/// take for something else.
+fn encode(path: &[u8]) -> String {
+    let mut encoded = String::with_capacity(path.len());
+    for chunk in path.utf8_chunks() {
+        for character in chunk.valid().chars() {
+            let is_plain = if character.is_ascii() {
+                character.is_ascii_alphanumeric() || "/-._~[]@!$+,;=".contains(character)
+            } else {
+                !character.is_whitespace() && !is_unsafe(character)
+            };
+            if is_plain {
+                encoded.push(character);
+            } else {
+                encode_bytes(character.encode_utf8(&mut [0; 4]).as_bytes(), &mut encoded);
+            }
+        }
+        encode_bytes(chunk.invalid(), &mut encoded);
+    }
+    encoded
+}
+
+fn encode_bytes(bytes: &[u8], encoded: &mut String) {
+    for byte in bytes {
+        encoded.push_str(&format!("%{byte:02X}"));
+    }
 }
 
 #[cfg(test)]

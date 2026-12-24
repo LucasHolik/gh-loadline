@@ -181,6 +181,126 @@ fn a_file_that_moved_is_suggested() {
     assert!(errors[1].ends_with("x.md does not exist. Correct the path, or remove the link."));
 }
 
+/// What it suggests is a link that works, wherever the document is and whatever
+/// Markdown would make of the name.
+#[test]
+fn a_suggested_link_can_be_copied() {
+    let mut names = vec![
+        "plan.md",
+        "my plan.md",
+        "a(b.md",
+        "50%25.md",
+        "a#b.md",
+        "a&amp;b.md",
+        "[x].md",
+        "_a_`b`.md",
+        "日本\u{a0}.md",
+    ];
+    if cfg!(unix) {
+        // Windows allows none of these characters.
+        names.extend(["a:b.md", "a?b.md", "<x>.md", "a\\b.md", "x\u{202e}y.md"]);
+    }
+    let documents = [
+        ("AGENTS.md", "docs/deep/"),
+        ("docs/AGENTS.md", "deep/"),
+        ("docs/deep/AGENTS.md", ""),
+        ("docs/other/AGENTS.md", "../deep/"),
+        ("sub/two/AGENTS.md", "../../docs/deep/"),
+    ];
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    write(&repo, "loadline.toml", TABLE);
+    let mut links = String::new();
+    for name in &names {
+        write(&repo, format!("docs/deep/{name}"), "x");
+        let escaped: String = name.bytes().map(|byte| format!("%{byte:02x}")).collect();
+        links.push_str(&format!("[x](gone/{escaped})\n"));
+    }
+    for (document, _) in documents {
+        write(&repo, document, &links);
+    }
+    let run = common::run(&mut sandbox.loadline(&repo, &["check", "--json"]));
+    let json: serde_json::Value = serde_json::from_str(&run.stdout).unwrap();
+    let findings = json["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), documents.len() * names.len(), "{run:?}");
+    for (document, start) in documents {
+        let own = findings.iter().filter(|own| own["path"] == document);
+        let suggested = own.map(|own| {
+            let next_step = own["next_step"].as_str().unwrap();
+            let link = next_step.strip_prefix("Did you mean ").unwrap();
+            assert!(link.starts_with(start), "{document}: {link}");
+            format!("[x]({})\n", link.strip_suffix('?').unwrap())
+        });
+        write(&repo, document, suggested.collect::<String>());
+    }
+    assert_errors(&check(&sandbox, &repo), &[]);
+}
+
+#[test]
+fn a_document_is_never_suggested_for_its_own_link() {
+    let run = check_files(&[("AGENTS.md", "[x](docs/AGENTS.md)")]);
+    assert_errors(
+        &run,
+        &[
+            "AGENTS.md:1: the link to docs/AGENTS.md is broken, because docs/AGENTS.md does not \
+             exist. Correct the path, or remove the link.",
+        ],
+    );
+}
+
+/// Agents often name a line like this.
+#[test]
+fn a_link_to_a_line_says_how_to_write_it() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    write(&repo, "loadline.toml", TABLE);
+    write(&repo, "src/a b.rs", "x");
+    write(
+        &repo,
+        "docs/AGENTS.md",
+        "[a](<../src/a b.rs:12>) [b](../src/a%20b.rs:x) [c](../src:12) [d](../src/b.rs:12)",
+    );
+    let broken = |link: &str, path: &str, next_step: &str| {
+        format!(
+            "docs/AGENTS.md:1: the link to {link} is broken, because {path} does not exist. \
+             {next_step}"
+        )
+    };
+    let correct = "Correct the path, or remove the link.";
+    let line = "../src/a%20b.rs#L12";
+    let expected = [
+        broken(
+            "../src/a b.rs:12",
+            "src/a b.rs:12",
+            &format!("Write {line} to link to a line."),
+        ),
+        broken("../src/a%20b.rs:x", "src/a b.rs:x", correct),
+        broken("../src:12", "src:12", correct),
+        broken("../src/b.rs:12", "src/b.rs:12", correct),
+    ];
+    let expected = expected.each_ref().map(String::as_str);
+    assert_errors(&check(&sandbox, &repo), &expected);
+    write(&repo, "docs/AGENTS.md", format!("[a]({line})"));
+    assert_errors(&check(&sandbox, &repo), &[]);
+}
+
+/// A package file often names its author like this.
+#[test]
+fn an_address_in_the_text_of_a_link_is_not_a_file() {
+    let agents = "[Name <me@example.com>](https://example.com/) [<me@example.com>](gone.md)";
+    let run = check_files(&[("AGENTS.md", agents)]);
+    let expected = "AGENTS.md:1: the link to gone.md is broken, because gone.md does not exist. \
+                    Correct the path, or remove the link.";
+    assert_errors(&run, &[expected]);
+}
+
+/// No system has such a path, and working out what is wrong with it would be slow.
+#[test]
+fn a_link_that_is_far_too_long_is_left_alone() {
+    let run = check_files(&[("AGENTS.md", &format!("[x]({})", "a/".repeat(3_000)))]);
+    assert_errors(&run, &[]);
+}
+
 #[test]
 fn a_link_with_a_backslash_is_broken_everywhere() {
     let run = check_files(&[("AGENTS.md", r"[x](docs\a.md)"), ("docs/a.md", "x")]);
@@ -266,6 +386,69 @@ fn a_deleted_file_is_missing() {
     std::fs::remove_file(repo.join("docs/x.md")).unwrap();
     let run = check(&sandbox, &repo);
     assert_eq!(problems(&run).len(), 1, "{run:?}");
+}
+
+/// E-067. Everybody else has them.
+#[test]
+fn files_that_a_sparse_checkout_left_out_exist() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    let record = |id: &str, paths: &str| {
+        format!("---\nid: {id}\ntitle: x\nstatus: accepted\npaths: [{paths}]\n---\n\nWhy.\n")
+    };
+    write(&repo, "loadline.toml", TABLE);
+    let paths = "src/**, src/deep/a.rs, 'gone/**'";
+    write(&repo, "docs/decisions/D-001.md", record("D-001", paths));
+    write(&repo, "docs/decisions/old/D-002.md", record("D-002", ""));
+    write(&repo, "src/deep/a.rs", "x");
+    write(&repo, "src/x.md", "x");
+    write(&repo, "README.md", "x");
+    let agents = "[a](src/deep/a.rs) [b](src) [c](src/gone.rs) [d](moved/x.md) [e](src/deep/A.rs)\n\
+                  [f](README.md) D-002 D-003\n";
+    write(&repo, "AGENTS.md", agents);
+    sandbox.commit(&repo);
+    let full = check(&sandbox, &repo);
+    let expected = [
+        "D-001.md:5: \"gone/**\" in `paths` matches no file.",
+        "the link to src/gone.rs is broken",
+        "Did you mean src/x.md?",
+        "differs in upper and lower case from src/deep/a.rs",
+        "this cites D-003",
+    ];
+    let errors = problems(&full);
+    assert_eq!(errors.len(), expected.len(), "{full:#?}");
+    for (error, expected) in errors.iter().zip(expected) {
+        assert!(error.contains(expected), "{expected:?} is not in {error:?}");
+    }
+
+    // Git may keep only the folder in its index, and list the files all the same.
+    for mode in ["--no-sparse-index", "--sparse-index"] {
+        let set = [
+            "sparse-checkout",
+            "set",
+            "--no-cone",
+            mode,
+            "/*",
+            "!/src",
+            "!old",
+        ];
+        let cone = ["sparse-checkout", "set", "--cone", mode, "docs"];
+        for set in [&set[..], &cone[..]] {
+            sandbox.git(&repo, set);
+            assert!(!repo.join("src").exists());
+            let sparse = check(&sandbox, &repo);
+            assert_eq!(problems(&sparse), errors, "{set:?}");
+            // Git 2.56 gives a hint about its index, which would be a note here.
+            assert!(!sparse.stdout.contains("note: "), "{sparse:?}");
+            assert_eq!(sparse.stderr, "");
+        }
+    }
+
+    // This one was deleted.
+    std::fs::remove_file(repo.join("README.md")).unwrap();
+    let run = check(&sandbox, &repo);
+    assert_eq!(problems(&run).len(), errors.len() + 1, "{run:#?}");
+    assert!(run.stdout.contains("the link to README.md is broken"));
 }
 
 #[test]
@@ -411,9 +594,53 @@ mod symlinks {
             &check(&sandbox, &repo),
             &[
                 "docs/agents.md:1: the link to x.md is broken, because docs/x.md does not exist. \
-                 Did you mean docs/deep/x.md?",
+                 Did you mean deep/x.md?",
             ],
         );
+    }
+
+    /// Neither by its own name nor by that of a symlink to it.
+    #[test]
+    fn a_linked_document_is_never_suggested_for_its_own_link() {
+        let sandbox = Sandbox::new();
+        let repo = repo(&sandbox, "x");
+        std::fs::remove_file(repo.join("AGENTS.md")).unwrap();
+        write(
+            &repo,
+            "docs/guide.md",
+            "[x](gone/guide.md) [y](gone/CLAUDE.md)",
+        );
+        symlink("docs/guide.md", repo.join("CLAUDE.md")).unwrap();
+        let run = check(&sandbox, &repo);
+        assert_eq!(problems(&run).len(), 2, "{run:?}");
+        assert!(!run.stdout.contains("Did you mean"), "{run:?}");
+    }
+
+    /// Where it leads cannot be known without the symlink, or without what is there.
+    #[test]
+    fn a_symlink_that_a_sparse_checkout_broke_is_not_followed() {
+        let sandbox = Sandbox::new();
+        let repo = repo(
+            &sandbox,
+            "[a](link/deep/x.md) [b](left/link/x.md) [c](gone.md)",
+        );
+        symlink("docs", repo.join("link")).unwrap();
+        std::fs::create_dir(repo.join("left")).unwrap();
+        symlink("../docs/deep", repo.join("left/link")).unwrap();
+        sandbox.commit(&repo);
+        let set = [
+            "sparse-checkout",
+            "set",
+            "--no-cone",
+            "/*",
+            "!/docs",
+            "!/left",
+        ];
+        sandbox.git(&repo, &set);
+        assert!(!repo.join("docs").exists() && !repo.join("left").exists());
+        let run = check(&sandbox, &repo);
+        assert_eq!(problems(&run).len(), 1, "{run:?}");
+        assert!(run.stdout.contains("the link to gone.md is broken"));
     }
 
     #[test]

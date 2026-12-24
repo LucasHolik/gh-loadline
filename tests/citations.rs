@@ -149,6 +149,61 @@ fn a_link_to_a_missing_record_is_only_a_broken_link() {
     assert_findings(&run, &[expected]);
 }
 
+/// The first is only a broken link, and the others are about something else.
+#[test]
+fn an_id_that_belongs_to_a_link_or_a_url_needs_no_record_here() {
+    let agents = "[D-099](docs/decisions/D-099-x.md)\n\
+                  [D-098](https://github.com/other/repo/blob/main/docs/decisions/D-098-x.md)\n\
+                  https://tracker.example.com/browse/D-097\n\
+                  [D-096](https://example.com/)\n";
+    let run = check_files(&[
+        ("AGENTS.md", agents),
+        (
+            "src/a.rs",
+            "// See https://tracker.example.com/browse/D-097.\n",
+        ),
+    ]);
+    assert_findings(
+        &run,
+        &[
+            "error: AGENTS.md:1: the link to docs/decisions/D-099-x.md is broken, because \
+             docs/decisions/D-099-x.md does not exist. Correct the path, or remove the link.",
+            "error: AGENTS.md:4: this cites D-096, but no record has that ID. Correct the ID, or put \
+             backticks around it if it is only an example.",
+        ],
+    );
+}
+
+/// That is what the error says to do.
+#[test]
+fn backticks_around_an_id_work_everywhere_in_a_document() {
+    let agents = |id: &str| {
+        format!("---\nabout: 'x {id}'\n---\n\n<!-- {id} -->\n\n<div>\n{id}\n</div>\n\nx {id}\n")
+    };
+    let run = check_files(&[("AGENTS.md", &agents("D-099"))]);
+    assert!(
+        run.stdout
+            .contains("AGENTS.md:2: this cites D-099 (and 3 more times below)"),
+        "{run:?}"
+    );
+    assert_findings(&check_files(&[("AGENTS.md", &agents("`D-099`"))]), &[]);
+}
+
+#[test]
+fn what_is_wrong_in_a_document_is_in_the_order_of_its_lines() {
+    let text = "[a](a.md)\nD-091\n[b](b.md)\nD-092\n";
+    let run = check_files(&[("AGENTS.md", text)]);
+    let starts = [
+        "error: AGENTS.md:1: the link",
+        "error: AGENTS.md:2: this cites",
+        "error: AGENTS.md:3: the link",
+        "error: AGENTS.md:4: this cites",
+    ];
+    for (line, start) in run.stdout.lines().zip(starts) {
+        assert!(line.starts_with(start), "{run:#?}");
+    }
+}
+
 /// Its own error says what is wrong. Another about each citation would not help.
 #[test]
 fn a_record_that_cannot_be_read_is_not_missing() {
@@ -191,6 +246,7 @@ fn citing_a_superseded_record_names_what_replaced_it() {
         .map(|(path, text)| (&**path, &**text))
         .collect();
     files.extend([
+        (".github/copilot-instructions.md", "D-005"),
         ("AGENTS.md", "D-005"),
         // History may mention what is superseded.
         ("README.md", "D-005"),
@@ -198,6 +254,10 @@ fn citing_a_superseded_record_names_what_replaced_it() {
     ]);
     let end = "Check that this still agrees with D-004, and cite that instead.";
     let expected = [
+        format!(
+            "warning: .github/copilot-instructions.md:1: this cites D-005, which D-004 replaced. \
+             {end}"
+        ),
         format!("warning: AGENTS.md:1: this cites D-005, which D-004 replaced. {end}"),
         "warning: src/a.rs:1: this cites D-001, which D-003 and D-004 together replaced. Check \
          that this still agrees with D-003 and D-004, and cite those that apply instead."
@@ -305,8 +365,29 @@ fn a_pattern_that_matches_nothing_is_an_error() {
         "src/B/a.rs",
         &format!("{case} \"src/b/a.rs\" instead."),
     );
+    // Not `src/b`, which would be the next error.
+    assert_pattern(&files, "SRC/b", &format!("{case} \"src/b/**\" instead."));
+    // Only the letters of an example differ, which may not be what is wrong.
+    let files = ["docs/X/A.md"];
+    assert_pattern(&files, "docs/*/a.md", &format!("{NO_MATCH} {wildcards}"));
+    let files = ["src/b/a.rs"];
     let moved = "matches no file. Did you mean \"src/b/a.rs\"? Otherwise, remove it.";
     assert_pattern(&files, "src/a.rs", moved);
+}
+
+#[test]
+fn what_is_wrong_with_patterns_is_in_the_order_of_their_lines() {
+    let paths = "paths:\n  - gone-1\n  - gone\\2\n  - gone-3\n  - gone\\4\n";
+    let run = check_files(&[(RECORD, &record("D-012", "open", paths))]);
+    let lines = run
+        .stdout
+        .lines()
+        .zip(["6: \"gone-1", "7: ", "8: \"gone-3", "9: "]);
+    for (line, start) in lines {
+        let start = format!("error: {RECORD}:{start}");
+        assert!(line.starts_with(&start), "{run:#?}");
+    }
+    assert_eq!(run.stdout.matches("error: ").count(), 4);
 }
 
 /// They follow the rules of the keys in `[limits]`, but have nothing to do with
@@ -343,6 +424,8 @@ fn a_pattern_for_files_that_git_does_not_list_says_so() {
         "build/x.js",
         "nested/**",
         "nested",
+        // Git ignores what may be in it, although not the folder.
+        "gone/*.log",
     ];
     let paths = format!("paths: ['{}']\n", patterns.join("', '"));
     write(&repo, RECORD, record("D-012", "open", &paths));
@@ -351,7 +434,7 @@ fn a_pattern_for_files_that_git_does_not_list_says_so() {
                    are in the repository, or remove it.";
     let is_nested = "is in a submodule or another repository inside this one, whose files Loadline \
                      does not see. Remove it, or keep the record in that repository.";
-    let reasons = [ignored, ignored, ignored, is_nested, is_nested];
+    let reasons = [ignored, ignored, ignored, is_nested, is_nested, ignored];
     let expected: Vec<_> = patterns
         .iter()
         .zip(reasons)
@@ -370,9 +453,12 @@ fn a_pattern_through_a_linked_folder_says_what_to_write() {
     let repo = sandbox.repo("repo");
     write(&repo, "loadline.toml", TABLE);
     write(&repo, "docs/x.md", "x");
+    write(&repo, "docs/deep/y.md", "x");
     std::os::unix::fs::symlink("docs", repo.join("link")).unwrap();
     std::os::unix::fs::symlink("..", repo.join("out")).unwrap();
-    let paths = "paths:\n  - link/*.md\n  - link\n  - link/x.md\n  - out/**\n";
+    std::os::unix::fs::symlink("deep", repo.join("docs/again")).unwrap();
+    let paths = "paths:\n  - link/*.md\n  - link\n  - link/x.md\n  - out/**\n  - link/deep\n  \
+                 - link/again\n  - LINK\n";
     write(&repo, RECORD, record("D-012", "open", paths));
     let run = check(&sandbox, &repo);
     let through =
@@ -385,6 +471,12 @@ fn a_pattern_through_a_linked_folder_says_what_to_write() {
         format!("8: \"link/x.md\" in `paths` {through} Write \"docs/x.md\" instead."),
         "9: \"out/**\" in `paths` leads through a symlink out of the repository, where Loadline \
          never reads. Remove it, or write the path of a file in the repository."
+            .to_owned(),
+        // Each can be followed in one step.
+        format!("10: \"link/deep\" in `paths` {through} Write \"docs/deep/**\" instead."),
+        format!("11: \"link/again\" in `paths` {through} Write \"docs/deep/**\" instead."),
+        "12: \"LINK\" in `paths` matches no file, because upper and lower case differ. Write \
+         \"docs/**\" instead."
             .to_owned(),
     ]
     .map(|line| format!("error: {RECORD}:{line}"));
@@ -430,6 +522,13 @@ fn hundreds_of_thousands_of_citations_are_checked_quickly() {
         ("b.md", &each(|number| format!("`x` D-{number} "))),
         ("0.txt", &"D-099 ".repeat(200_000)),
         ("d.txt", &"D-".repeat(200_000)),
+        ("e.rs", &each(|number| format!("x://D-{number} "))),
+        ("f.rs", &format!("x://{}", "D-099/".repeat(200_000))),
+        // Each ID is in the text of every link around it.
+        (
+            "g.md",
+            &format!("{}{}", "![".repeat(20_000), "D-099](D-099)".repeat(20_000)),
+        ),
         (
             "AGENTS.md",
             &each(|number| format!("[D-{number}](x{number}.md)\n")),

@@ -2,16 +2,17 @@
 //! links, and the patterns in the `paths` of records.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 use crate::citations::{Citation, Citations};
 use crate::config::{Config, Group};
 use crate::entry;
 use crate::findings::{Finding, Kind};
 use crate::frontmatter::Text;
-use crate::links::{Missing, Reason, Target, Targets};
+use crate::links::{self, Missing, Reason, Target, Targets};
 use crate::markdown::Markdown;
 use crate::patterns::{self, Mistake, Patterns};
-use crate::records::Records;
+use crate::records::{Record, Records};
 use crate::repo::{FilePath, ReadError, Repo};
 use crate::text::{Lines, count, excerpt, list, list_in_words, printable};
 use crate::tokens;
@@ -30,22 +31,26 @@ pub fn check(repo: &Repo, config: &Config, records: &Records) -> Vec<Finding> {
     let mut reasons = targets.explain(&missing).into_iter();
     let findings = found.into_iter().map(|item| {
         let own: Vec<_> = reasons.by_ref().take(item.missing().len()).collect();
-        item.into_finding(&own)
+        item.into_finding(&own, &targets)
     });
     findings.collect()
 }
 
 /// Something to report. Why a path leads nowhere is known only when all of them
 /// have been found, because Git is asked only once.
-enum Found {
+enum Found<'r> {
     Finding(Finding),
     Link {
         file: FilePath,
+        /// All the paths of the document that make it a managed one.
+        documents: Rc<[&'r FilePath]>,
         line: usize,
         times: usize,
         /// As it was written.
         destination: String,
         missing: Missing,
+        /// What to write instead, if it leads to a line of a file that exists.
+        with_line: Option<String>,
     },
     Pattern {
         file: FilePath,
@@ -65,7 +70,7 @@ fn check_files<'r>(
     config: &Config,
     records: &Records,
     targets: &Targets,
-) -> Vec<Found> {
+) -> Vec<Found<'r>> {
     let mut managed: Managed<'r> = Managed::new();
     for path in repo.files() {
         let is_record = records.ids_in(path).is_some();
@@ -82,6 +87,8 @@ fn check_files<'r>(
     let citations = Citations::new(records);
     let mut found = Vec::new();
     let mut not_searched = Vec::new();
+    // Finding them takes long for one that starts a long chain.
+    let mut replacements: HashMap<String, Vec<&Record>> = HashMap::new();
     // Files that Git does not list, although symlinks lead to them.
     let mut unlisted = HashSet::new();
     let paths: Vec<_> = if records.prefixes().is_empty() {
@@ -128,7 +135,10 @@ fn check_files<'r>(
             let finding = if !records.exists(&citation.id) {
                 missing_record(path, &citation, documents.is_some())
             } else if is_entry || !path.is_markdown() {
-                let Some(finding) = superseded(path, &citation, records) else {
+                let newer = replacements
+                    .entry(citation.id.clone())
+                    .or_insert_with(|| records.replacements(&citation.id));
+                let Some(finding) = superseded(path, &citation, newer) else {
                     continue;
                 };
                 finding
@@ -148,12 +158,13 @@ fn check_files<'r>(
 
 /// Finds the links in a document that lead nowhere, each once, with their lines.
 /// If symlinks lead to it, it may have been written for any of their folders.
-fn broken_links(
+fn broken_links<'r>(
     targets: &Targets,
     file: &FilePath,
-    documents: &[&FilePath],
+    documents: &[&'r FilePath],
     text: &str,
-) -> Vec<(usize, Found)> {
+) -> Vec<(usize, Found<'r>)> {
+    let shared: Rc<[_]> = documents.into();
     let mut known: HashMap<String, Option<usize>> = HashMap::new();
     let mut lines = Lines::new(text);
     let mut found: Vec<(usize, Found)> = Vec::new();
@@ -180,12 +191,21 @@ fn broken_links(
         );
         if let Some(missing) = missing {
             let line = lines.at(link.place);
+            let leads_to_file = |path: &str| {
+                let mut documents = std::iter::once(&file).chain(documents);
+                documents.any(|own| matches!(targets.of_link(own, path), Some(Target::File(_))))
+            };
+            let with_line = links::with_line(&link.destination)
+                .filter(|(path, _)| leads_to_file(path))
+                .map(|(_, link)| link);
             let link = Found::Link {
                 file: file.clone(),
+                documents: Rc::clone(&shared),
                 line,
                 times: 1,
                 destination: link.destination,
                 missing,
+                with_line,
             };
             found.push((line, link));
         }
@@ -220,14 +240,13 @@ fn missing_record(file: &FilePath, citation: &Citation, is_managed: bool) -> Fin
         .on_line(line)
 }
 
-/// Warns about a citation of a superseded record. Nothing if it is not one, or if
-/// what replaced it is not known, because then the record has an error.
-fn superseded(file: &FilePath, citation: &Citation, records: &Records) -> Option<Finding> {
-    let newer = records.replacements(&citation.id);
+/// Warns about a citation of a record that these replaced. Nothing without any: it
+/// is not superseded, or what replaced it is not known and the record has an error.
+fn superseded(file: &FilePath, citation: &Citation, newer: &[&Record]) -> Option<Finding> {
     if newer.is_empty() {
         return None;
     }
-    let names = list_in_words(&newer, |record| record.id.clone());
+    let names = list_in_words(newer, |record| record.id.clone());
     let (id, line) = (excerpt(&citation.id), citation.line);
     let message = format!(
         "{file}:{line}: this cites {id}{}, which {names} {}.",
@@ -278,7 +297,7 @@ fn note_not_searched(paths: &[&FilePath]) -> Option<Finding> {
 
 /// Checks the patterns of every record that still applies. Those of retired ones
 /// may be about code that is gone.
-fn check_patterns(repo: &Repo, records: &Records, targets: &Targets) -> Vec<Found> {
+fn check_patterns<'r>(repo: &Repo, records: &Records, targets: &Targets) -> Vec<Found<'r>> {
     let mut found = Vec::new();
     let mut valid = Vec::new();
     let current = records.all().iter();
@@ -300,7 +319,7 @@ fn check_patterns(repo: &Repo, records: &Records, targets: &Targets) -> Vec<Foun
     let mut matched = HashSet::new();
     match Patterns::new(texts.iter().copied()) {
         Ok(patterns) => {
-            for path in repo.files() {
+            for path in repo.files().iter().chain(repo.left_out()) {
                 let matches = patterns.matching(path).into_iter();
                 matched.extend(matches.map(|(position, _)| texts[position]));
             }
@@ -313,7 +332,7 @@ fn check_patterns(repo: &Repo, records: &Records, targets: &Targets) -> Vec<Foun
     }
     for (file, pattern) in valid {
         let item = if matched.contains(&*pattern.text) {
-            link_to_folder(repo, file, pattern)
+            link_to_folder(targets, file, pattern)
         } else {
             Some(unmatched(targets, file, pattern))
         };
@@ -344,20 +363,22 @@ fn about_pattern(
 
 /// Explains a pattern that matches only a symlink to a folder, which Git lists as
 /// a file.
-fn link_to_folder(repo: &Repo, file: &FilePath, pattern: &Text) -> Option<Found> {
+fn link_to_folder<'r>(targets: &Targets, file: &FilePath, pattern: &Text) -> Option<Found<'r>> {
     if patterns::is_glob(&pattern.text) {
         return None;
     }
-    let folder = repo.locate_folder(&pattern.text).ok()??;
+    let Target::Folder(folder) = targets.at(&pattern.text, true) else {
+        return None;
+    };
     let problem = "is a symlink to a folder, and matches none of the files in it.";
-    let next_step = format!("Write \"{}\" instead.", inside(&folder.exact(), "**"));
+    let next_step = format!("Write \"{}\" instead.", inside(&folder, "**"));
     let kind = Kind::PatternMatchesNothing;
     let finding = about_pattern(kind, file, pattern, problem, &next_step);
     Some(Found::Finding(finding))
 }
 
 /// Explains a pattern that matches no file, or finds the paths that may do so.
-fn unmatched(targets: &Targets, file: &FilePath, pattern: &Text) -> Found {
+fn unmatched<'r>(targets: &Targets, file: &FilePath, pattern: &Text) -> Found<'r> {
     let (start, rest) = patterns::split(&pattern.text);
     let mut missing = Vec::new();
     let (problem, next_step) = match targets.at(start, !rest.is_empty()) {
@@ -367,7 +388,7 @@ fn unmatched(targets: &Targets, file: &FilePath, pattern: &Text) -> Found {
         ),
         Target::Folder(path) | Target::File(path) if path != start => (
             "leads through a symlink, and matches only the paths that files have without one.",
-            format!("Write \"{}\" instead.", inside(&path, rest)),
+            format!("Write \"{}\" instead.", corrected(targets, &path, rest)),
         ),
         Target::Nested => (
             "is in a submodule or another repository inside this one, whose files Loadline does \
@@ -398,6 +419,15 @@ fn unmatched(targets: &Targets, file: &FilePath, pattern: &Text) -> Found {
     Found::Finding(about_pattern(kind, file, pattern, problem, &next_step))
 }
 
+/// The pattern to write for a path that exists and what followed it, which is
+/// nothing for a pattern without a wildcard. A folder needs one for its files.
+fn corrected(targets: &Targets, path: &str, rest: &str) -> String {
+    match targets.at(path, true) {
+        Target::Folder(folder) => inside(&folder, if rest.is_empty() { "**" } else { rest }),
+        _ => inside(path, rest),
+    }
+}
+
 /// Joins a folder, which may be the top, to what is in it.
 fn inside(folder: &str, rest: &str) -> String {
     let slash = if folder.is_empty() || rest.is_empty() {
@@ -408,7 +438,7 @@ fn inside(folder: &str, rest: &str) -> String {
     format!("{folder}{slash}{rest}")
 }
 
-impl Found {
+impl Found<'_> {
     fn missing(&self) -> &[Missing] {
         match self {
             Self::Finding(_) => &[],
@@ -418,17 +448,30 @@ impl Found {
     }
 
     /// Words this, given the reason for each of `missing`.
-    fn into_finding(self, reasons: &[Reason]) -> Finding {
+    fn into_finding(self, reasons: &[Reason], targets: &Targets) -> Finding {
         match self {
             Self::Finding(finding) => finding,
             Self::Link {
                 file,
+                documents,
                 line,
                 times,
                 destination,
                 missing,
+                with_line,
             } => {
-                let (reason, next_step) = explain_link(&missing.path(), &reasons[0]);
+                let (reason, mut next_step) = explain_link(&missing.path(), &reasons[0]);
+                if let Some(link) = with_line {
+                    next_step = format!("Write {} to link to a line.", printable(&link));
+                } else if let Reason::Absent {
+                    same_name: Some(other),
+                } = &reasons[0]
+                    && !std::iter::once(&file)
+                        .chain(documents.iter().copied())
+                        .any(|own| own.exact() == **other)
+                {
+                    next_step = format!("Did you mean {}?", links::relative(&file, other));
+                }
                 let message = format!(
                     "{file}:{line}: the link to {}{} is broken, because {reason}",
                     excerpt(&destination),
@@ -439,7 +482,7 @@ impl Found {
                     .on_line(line)
             }
             Self::Pattern { file, pattern, .. } => {
-                let (problem, next_step) = explain_pattern(&pattern.text, reasons);
+                let (problem, next_step) = explain_pattern(&pattern.text, reasons, targets);
                 let kind = Kind::PatternMatchesNothing;
                 about_pattern(kind, &file, &pattern, problem, &next_step)
             }
@@ -471,19 +514,16 @@ fn explain_link(path: &str, reason: &Reason) -> (String, String) {
             "Link to a file that is in the repository, or put backticks around the path instead."
                 .to_owned(),
         ),
-        Reason::Absent { same_name } => (
+        Reason::Absent { .. } => (
             format!("{} does not exist.", excerpt(path)),
-            match same_name {
-                Some(other) => format!("Did you mean {}?", printable(other)),
-                None => "Correct the path, or remove the link.".to_owned(),
-            },
+            "Correct the path, or remove the link.".to_owned(),
         ),
     }
 }
 
 /// Says why a pattern matches nothing, and what to do. The second is not safe to
 /// print.
-fn explain_pattern(pattern: &str, reasons: &[Reason]) -> (&'static str, String) {
+fn explain_pattern(pattern: &str, reasons: &[Reason], targets: &Targets) -> (&'static str, String) {
     let (_, rest) = patterns::split(pattern);
     if reasons.contains(&Reason::Ignored) {
         return (
@@ -495,7 +535,7 @@ fn explain_pattern(pattern: &str, reasons: &[Reason]) -> (&'static str, String) 
         // For a pattern without a missing start, this is only about the example.
         Some(Reason::OtherCase(other)) if rest.is_empty() || reasons.len() > 1 => (
             "matches no file, because upper and lower case differ.",
-            format!("Write \"{}\" instead.", inside(other, rest)),
+            format!("Write \"{}\" instead.", corrected(targets, other, rest)),
         ),
         Some(Reason::Absent {
             same_name: Some(other),

@@ -1,9 +1,10 @@
 //! Finds the IDs of records in text, such as `// See D-012`.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use crate::frontmatter;
-use crate::markdown::Markdown;
+use crate::markdown::{Link, Markdown, holds};
 use crate::records::{FEWEST_DIGITS, Records};
 use crate::repo::{FilePath, ReadError, Repo};
 use crate::text::Lines;
@@ -50,8 +51,11 @@ impl<'r> Citations<'r> {
 
     /// Finds the IDs that the text of a file cites, each once, in the order of
     /// their first lines. Code in Markdown cites nothing, and neither do the
-    /// frontmatter of a record and its own ID. An ID that only a link leads to
-    /// counts if its record exists.
+    /// frontmatter of a record and its own ID.
+    ///
+    /// An ID without a record does not count if it says where a link leads, or is
+    /// in a bare URL or the text of a link to the same ID. Then it means something
+    /// elsewhere, or the link is what is broken.
     pub fn in_text(&self, path: &FilePath, text: &str) -> Vec<Citation> {
         let own_ids = self.records.ids_in(path);
         let start = own_ids.and_then(|_| {
@@ -62,16 +66,27 @@ impl<'r> Citations<'r> {
         // Reading Markdown is slow, and most files cite nothing.
         let is_markdown = path.is_markdown() && ids.peek().is_some();
         let markdown = is_markdown.then(|| Markdown::parse(text));
+        let links = markdown.as_ref().map_or(&[][..], |own| &own.links);
+        let linked = self.missing_in_links(links);
+        let mut urls = Urls::new(text);
         let mut lines = Lines::new(text);
         let mut known: HashMap<&str, usize> = HashMap::new();
         let mut found: Vec<Citation> = Vec::new();
         for (place, id) in ids {
             let is_own = own_ids.is_some_and(|own| own.iter().any(|own| own == id));
-            let is_left_out = markdown.as_ref().is_some_and(|markdown| {
-                markdown.is_code(place)
-                    || markdown.is_destination(place) && !self.records.exists(id)
+            let is_code = markdown.as_ref().is_some_and(|markdown| {
+                markdown.is_code(place) || is_in_backticks(text, place, id)
             });
-            if is_own || is_left_out {
+            if is_own || is_code {
+                continue;
+            }
+            let mut leads_elsewhere = || {
+                let markdown = markdown.as_ref();
+                markdown.is_some_and(|markdown| markdown.is_destination(place))
+                    || linked.get(id).is_some_and(|links| holds(links, place))
+                    || urls.hold(place)
+            };
+            if !self.records.exists(id) && leads_elsewhere() {
                 continue;
             }
             let index = *known.entry(id).or_insert(found.len());
@@ -83,6 +98,27 @@ impl<'r> Citations<'r> {
                 });
             }
             found[index].times += 1;
+        }
+        found
+    }
+
+    /// The IDs without a record that links lead to, each with those links. The
+    /// links of one ID are in order and do not overlap.
+    fn missing_in_links<'l>(&self, links: &'l [Link]) -> HashMap<&'l str, Vec<Range<usize>>> {
+        let mut links: Vec<_> = links.iter().collect();
+        links.sort_by_key(|link| link.range.start);
+        let mut found: HashMap<&str, Vec<Range<usize>>> = HashMap::new();
+        for link in links {
+            for (_, id) in self.ids(&link.destination, 0) {
+                if self.records.exists(id) {
+                    continue;
+                }
+                let own = found.entry(id).or_default();
+                // One in the last is inside all of it, as an image in a link is.
+                if own.last().is_none_or(|last| last.end <= link.range.start) {
+                    own.push(link.range.clone());
+                }
+            }
         }
         found
     }
@@ -112,6 +148,62 @@ impl<'r> Citations<'r> {
             (is_known && is_start).then(|| (first, &text[first..hyphen + 1 + digits]))
         })
     }
+}
+
+/// Whether backticks enclose an ID directly. In a comment, HTML or frontmatter,
+/// they make no code, but they still show that it is only an example.
+fn is_in_backticks(text: &str, place: usize, id: &str) -> bool {
+    text[..place].ends_with('`') && text[place + id.len()..].starts_with('`')
+}
+
+/// Finds out which places are in a bare URL, going forward through a text once.
+struct Urls<'t> {
+    text: &'t str,
+    /// The first URL that ends after the last place asked about, from its `://`.
+    /// It is empty and at the end if there are no more.
+    next: Range<usize>,
+}
+
+impl<'t> Urls<'t> {
+    fn new(text: &'t str) -> Self {
+        Self { text, next: 0..0 }
+    }
+
+    /// Whether a URL holds a place, which must not come before the last one.
+    fn hold(&mut self, place: usize) -> bool {
+        while self.next.end <= place {
+            let from = self.next.end;
+            let mut slashes = self.text[from..].match_indices("://");
+            let is_url = |&(offset, _): &(usize, &str)| {
+                let scheme = self.text[..from + offset].bytes().next_back();
+                scheme.is_some_and(|last| last.is_ascii_alphanumeric())
+            };
+            self.next = match slashes.find(is_url) {
+                Some((offset, _)) => {
+                    let start = from + offset;
+                    start..start + url_length(&self.text[start..])
+                }
+                None => self.text.len()..usize::MAX,
+            };
+        }
+        self.next.contains(&place)
+    }
+}
+
+/// How long a URL is that goes on with this text, from its `://`. It ends at white
+/// space, at a character that no URL has, or at a bracket that it did not open.
+fn url_length(text: &str) -> usize {
+    let mut open = 0_usize;
+    let end = text.find(|character: char| {
+        match character {
+            '(' | '[' | '{' => open += 1,
+            ')' | ']' | '}' if open == 0 => return true,
+            ')' | ']' | '}' => open -= 1,
+            _ => {}
+        }
+        character.is_whitespace() || character.is_control() || "\"'`<>|\\".contains(character)
+    });
+    end.unwrap_or(text.len())
 }
 
 /// Whether an ID can end before this text. It can in `D-012-keep-sessions.md`, but
@@ -250,8 +342,82 @@ mod tests {
         let text = "[a](docs/D-012.md) [b](docs/D-001.md) [D-002](x) ![D-003](D-004.png) \
                     [c][r] <https://example.com/D-005> https://example.com/D-006\n\n[r]: D-007.md\n\n\
                     [unused]: D-008.md\n";
-        let expected = ["D-012", "D-002", "D-003", "D-006"];
+        let expected = ["D-012", "D-002", "D-003"];
         assert_eq!(ids("a.md", text), expected);
+    }
+
+    /// The link is what is broken, or it leads to the record of something else.
+    #[test]
+    fn a_missing_id_in_the_text_of_a_link_to_it_is_not_a_citation() {
+        for text in [
+            "[D-099](docs/D-099-x.md)",
+            "[see **D-099**, x][r]\n\n[r]: https://example.com/D-099",
+            "[D-099]\n\n[D-099]: x/D-099.md",
+            "[D-099][b] [D-099][a]\n\n[a]: x/D-099.md\n[b]: D-099.md",
+            "[![D-099](x.png)](D-099.md)",
+            "[![D-099](D-099.png) D-099](D-099.md) ![D-099](D-099.md)",
+        ] {
+            assert_eq!(ids("a.md", text), [""; 0], "{text}");
+        }
+        for text in [
+            "[D-099](D-098.md)",
+            "[x](D-099.md) D-099",
+            "[x](D-099.md) [D-099](x.md)",
+            "[![x](D-099.png) D-099](x.md)",
+            "[D-099](D-0990.md)",
+        ] {
+            assert_eq!(ids("a.md", text), ["D-099"], "{text}");
+        }
+        assert_eq!(ids("a.md", "[D-012](x/D-012.md)"), ["D-012"]);
+    }
+
+    #[test]
+    fn a_missing_id_in_a_bare_url_is_not_a_citation() {
+        for text in [
+            "https://example.com/browse/D-099",
+            "x (see https://example.com/D-099) x",
+            "https://example.com/a_(b)/D-099",
+            "\"ssh://example.com/D-099\"",
+            "http://a http://b/D-099?x=D-098#D-097",
+            "http://a/http://b/D-099",
+        ] {
+            assert_eq!(ids("a.rs", text), [""; 0], "{text}");
+            assert_eq!(ids("a.md", text), [""; 0], "{text}");
+        }
+        for text in [
+            "https://example.com D-099",
+            "https://example.com\nD-099",
+            "(https://example.com)D-099",
+            "[https://example.com]D-099",
+            "'https://example.com'D-099",
+            "`https://example.com`D-099",
+            "<https://example.com>D-099",
+            "|https://example.com|D-099",
+            "https://example.com\\D-099",
+            "D-099 https://example.com",
+            "D-099://example.com",
+            "://D-099",
+            " ://a://b D-099",
+            "//example.com/D-099",
+        ] {
+            assert_eq!(ids("a.rs", text), ["D-099"], "{text}");
+        }
+        // One that has a record still counts.
+        for path in ["a.rs", "a.md"] {
+            assert_eq!(ids(path, "https://example.com/D-012"), ["D-012"]);
+        }
+    }
+
+    /// Some of these are no code spans, but the advice is to write one.
+    #[test]
+    fn an_id_in_backticks_counts_nowhere_in_markdown() {
+        let text = "---\nx: '`D-001`'\n---\n<!-- `D-002` -->\n\n<div>\n`D-003` D-004\n</div>\n";
+        assert_eq!(ids("a.md", text), ["D-004"]);
+        assert_eq!(
+            ids("a.md", "<!-- `D-012` `D-005 D-006` -->"),
+            ["D-005", "D-006"]
+        );
+        assert_eq!(ids("a.rs", "// `D-001`"), ["D-001"]);
     }
 
     #[test]

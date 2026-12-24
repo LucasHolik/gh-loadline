@@ -134,3 +134,41 @@ fn citations_and_links_in_five_thousand_files_are_checked_quickly() {
     );
     assert!(times[2] < MOST, "{times:?}");
 }
+
+/// Every file cites every record in one long chain, all of which the last replaced.
+#[test]
+#[ignore = "a benchmark, which writes 5,000 files and needs a computer that is not busy"]
+fn citations_of_five_thousand_superseded_records_are_checked_quickly() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    write(&repo, "loadline.toml", "version = 1\n[records]\n");
+    let last = 5_999;
+    let mut all = String::new();
+    for number in 1_000..=last {
+        let status = if number == last {
+            "accepted"
+        } else {
+            "superseded"
+        };
+        let supersedes = if number > 1_000 {
+            format!("D-{}", number - 1)
+        } else {
+            String::new()
+        };
+        let text = format!(
+            "---\nid: D-{number}\ntitle: x\nstatus: {status}\nsupersedes: {supersedes}\n---\n"
+        );
+        write(&repo, format!("docs/decisions/D-{number}.md"), text);
+        all.push_str(&format!("// D-{number}\n"));
+    }
+    for number in 0..50 {
+        write(&repo, format!("src/{number}.rs"), &all);
+    }
+    let started = Instant::now();
+    let run = check(&sandbox, &repo);
+    let time = started.elapsed();
+    assert!(run.stdout.contains("cites D-1000, which D-5999 replaced."));
+    eprintln!("a check of 250,000 citations of superseded records took {time:?}");
+    // Finding the end of the chain for each citation takes ten times as long.
+    assert!(time < 5 * MOST, "{time:?}");
+}

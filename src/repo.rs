@@ -34,6 +34,8 @@ pub struct Repo {
     links: HashMap<PathBuf, Vec<String>>,
     /// Paths that Git tracks, but where there is no file on disk.
     deleted: HashSet<PathBuf>,
+    /// Those of them that a sparse checkout left out.
+    left_out: Vec<FilePath>,
     /// The folders of submodules and other nested repositories.
     nested: Vec<PathBuf>,
     warnings: Vec<String>,
@@ -87,7 +89,7 @@ impl Repo {
     pub fn discover() -> Result<Self, DiscoverError> {
         let mut repo = Self::at(&top_level()?)
             .map_err(|error| DiscoverError::Io("open the top folder of this repository", error))?;
-        let tracked = ls_files(&["--stage"])?;
+        let tracked = ls_files(&["--stage", "-t"])?;
         let untracked = ls_files(&["--others", "--exclude-standard"])?;
         repo.add_files(&tracked.stdout, &untracked.stdout);
         repo.add_warnings(&[tracked.stderr, untracked.stderr]);
@@ -100,6 +102,7 @@ impl Repo {
             files: Vec::new(),
             links: HashMap::new(),
             deleted: HashSet::new(),
+            left_out: Vec::new(),
             nested: Vec::new(),
             warnings: Vec::new(),
         })
@@ -118,6 +121,12 @@ impl Repo {
     /// broken ones. Files in submodules and other nested repositories are not.
     pub fn files(&self) -> &[FilePath] {
         &self.files
+    }
+
+    /// Files that Git tracks and a sparse checkout left out, in no order. They are
+    /// not on disk and `files` does not have them, but they were not deleted.
+    pub fn left_out(&self) -> &[FilePath] {
+        &self.left_out
     }
 
     /// The folders of submodules, even if they are not here, and of other nested
@@ -144,24 +153,29 @@ impl Repo {
         }
     }
 
-    /// Takes in what Git lists as tracked, with `--stage`, and as untracked.
+    /// Takes in what Git lists as tracked, with `--stage -t`, and as untracked.
     fn add_files(&mut self, tracked: &[u8], untracked: &[u8]) {
         let mut files = Vec::new();
         for record in records(tracked) {
-            // Each record is "<mode> <object> <stage>\t<path>".
+            // Each record is "<tag> <mode> <object> <stage>\t<path>".
             let mut parts = record.splitn(2, |&byte| byte == b'\t');
             let entry = String::from_utf8_lossy(parts.next().unwrap_or_default());
-            let mut entry = entry.split(' ');
-            let mode = entry.next().unwrap_or_default();
+            let mut entry = entry.rsplit(' ').skip(1);
             let object = entry.next().unwrap_or_default();
+            let mode = entry.next().unwrap_or_default();
+            let is_skipped = entry.next() == Some("S");
             let Some(path) = parts.next().and_then(path_from_bytes) else {
                 continue;
             };
-            if mode == "160000" {
+            let is_submodule = mode == "160000";
+            if is_submodule {
                 self.nested.push(path.clone());
             }
             // This leaves out submodules too, because they are folders.
             if !self.is_on_disk(&path) {
+                if is_skipped && !is_submodule {
+                    self.left_out.push(FilePath(path.clone()));
+                }
                 self.deleted.insert(path);
                 continue;
             }
@@ -647,6 +661,9 @@ fn git() -> Command {
     let mut command = Command::new("git");
     // Git asks this program which files have changed.
     command.args(["-c", "core.fsmonitor=false"]);
+    // A newer Git would say how to work faster in a sparse checkout, which
+    // is not a warning about the repository.
+    command.args(["-c", "advice.sparseIndexExpanded=false"]);
     // In a partial clone, Git fetches objects it lacks, and the config can name
     // programs for that, such as `remote.<name>.uploadpack`. This stops it, but
     // Git 2.44.0 and other old versions ignore it. The rest is for them.
@@ -790,6 +807,23 @@ mod tests {
         );
         let files: Vec<_> = repo.files().iter().map(FilePath::to_string).collect();
         assert_eq!(files, [r"a\tb", "both.md", "docs/a file.md", "new.md"]);
+    }
+
+    /// E-067. A file that somebody deleted is not one of them, even in a sparse
+    /// checkout.
+    #[test]
+    fn knows_what_a_sparse_checkout_left_out() {
+        let (_folder, mut repo) = sandbox();
+        repo.add_files(
+            b"H 100644 a1 0\tgone.md\0\
+              S 100644 a2 0\tleft/a b.md\0\
+              S 100644 a3 0\tdocs/a file.md\0\
+              S 160000 a4 0\tmodule\0",
+            b"",
+        );
+        let shown = |paths: &[FilePath]| paths.iter().map(FilePath::to_string).collect::<Vec<_>>();
+        assert_eq!(shown(repo.left_out()), ["left/a b.md"]);
+        assert_eq!(shown(repo.files()), ["docs/a file.md"]);
     }
 
     /// E-031. Git runs twice, and may say the same each time.

@@ -11,7 +11,8 @@ use crate::frontmatter;
 /// the start of the file.
 #[derive(Default)]
 pub struct Markdown {
-    /// Links and images, in the order of their places.
+    /// Links and images, in the order of their places. A bare address, such as
+    /// `<me@example.com>`, is not here.
     pub links: Vec<Link>,
     /// Code spans and blocks. These lists are in order and do not overlap.
     code: Vec<Range<usize>>,
@@ -26,6 +27,8 @@ pub struct Link {
     /// Where to correct it: the start of the link, or of the definition that it
     /// refers to.
     pub place: usize,
+    /// All of the link where it is used, with its text.
+    pub range: Range<usize>,
 }
 
 impl Markdown {
@@ -41,19 +44,14 @@ impl Markdown {
             Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_FOOTNOTES;
         let mut found = Self::default();
         let mut events = Parser::new_ext(&text[start..], options).into_offset_iter();
-        let mut in_code = false;
-        // How many links and images the text is in, and whether the outermost
-        // shows only where it leads.
+        // How many links and images the text is in, and whether the innermost
+        // shows only where it leads. Such a link holds only text.
         let mut depth = 0;
         let mut is_bare = false;
         while let Some((event, range)) = events.next() {
             match event {
                 Event::Code(_) => found.code.push(place(range)),
-                Event::Start(Tag::CodeBlock(_)) => {
-                    in_code = true;
-                    found.code.push(place(range));
-                }
-                Event::End(TagEnd::CodeBlock) => in_code = false,
+                Event::Start(Tag::CodeBlock(_)) => found.code.push(place(range)),
                 Event::Start(
                     Tag::Link {
                         link_type,
@@ -76,20 +74,25 @@ impl Markdown {
                         .then(|| events.reference_definitions().get(&id))
                         .flatten();
                     let own = definition.map_or(range.start, |found| found.span.start);
+                    let range = place(range);
                     if depth == 0 {
-                        is_bare = matches!(link_type, LinkType::Autolink | LinkType::Email);
-                        found.linked.push(place(range));
+                        found.linked.push(range.clone());
                     }
                     depth += 1;
+                    is_bare = matches!(link_type, LinkType::Autolink | LinkType::Email);
                     if !is_bare {
                         found.links.push(Link {
                             destination: dest_url.into_string(),
                             place: start + own,
+                            range,
                         });
                     }
                 }
-                Event::End(TagEnd::Link | TagEnd::Image) => depth -= 1,
-                Event::Text(_) | Event::InlineHtml(_) if depth > 0 && !is_bare && !in_code => {
+                Event::End(TagEnd::Link | TagEnd::Image) => {
+                    depth -= 1;
+                    is_bare = false;
+                }
+                Event::Text(_) if depth > 0 && !is_bare => {
                     found.shown.push(place(range));
                 }
                 _ => {}
@@ -118,7 +121,7 @@ impl Markdown {
 }
 
 /// Whether any of these holds a place. They must be in order and not overlap.
-fn holds(ranges: &[Range<usize>], place: usize) -> bool {
+pub fn holds(ranges: &[Range<usize>], place: usize) -> bool {
     let after = ranges.partition_point(|range| range.start <= place);
     after > 0 && place < ranges[after - 1].end
 }
@@ -150,6 +153,20 @@ mod tests {
             links(text),
             expected.map(|(to, place)| (to.to_owned(), place))
         );
+    }
+
+    /// Agents and package files write people like this.
+    #[test]
+    fn a_bare_address_in_a_link_is_not_another_link() {
+        for text in [
+            "[Name <me@example.com>](1.md)",
+            "[<https://example.com/x>](1.md)",
+            "[<me@example.com> x][r]\n\n[r]: 1.md",
+        ] {
+            let found: Vec<_> = links(text).into_iter().map(|(to, _)| to).collect();
+            assert_eq!(found, ["1.md"], "{text:?}");
+        }
+        assert_eq!(links("[<xx:y> ![a](1.png)](2.md)").len(), 2);
     }
 
     #[test]
@@ -186,8 +203,8 @@ mod tests {
 
     #[test]
     fn places_in_code_and_destinations_are_known() {
-        let text =
-            "x `x` [x](x \"x\") [`x`](x) <xx:x>\n\n> ~~~\n> x\n> ~~~\n\n[r]\n\n[r]: x\n\n    x";
+        let text = "x `x` [x](x \"x\") [`x`](x) <xx:x>\n\n> ~~~\n> x\n> ~~~\n\n[r]\n\n[r]: x\n\n    x\n\n\
+             [<xx:x> x](x)";
         let markdown = Markdown::parse(text);
         let kinds: String = text
             .match_indices('x')
@@ -197,6 +214,6 @@ mod tests {
                 false => 't',
             })
             .collect();
-        assert_eq!(kinds, "tctddcddddcdc");
+        assert_eq!(kinds, "tctddcddddcdcdddtd");
     }
 }
