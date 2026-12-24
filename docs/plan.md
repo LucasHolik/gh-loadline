@@ -120,18 +120,23 @@ Every part keeps the output rules in the specification: a passing check prints o
 
 ## Part 6: measure, tune and release v0.1.0
 
-**Status**: todo
+**Status**: in progress
 
 **Goal**: the defaults are right for real repositories, and v0.1.0 is out.
 
+**Evidence**: `check` was run on 248 public repositories with agent files on 2026-12-24 (D-024). It takes 46 ms on 5,000 files and 0.4 s on 50,000.
+
 **Changes**
 
-- Measure `check` on 5,000 files, and fix it if it takes much over a second. Keep the benchmark as an ignored test.
-- Run `check` on a sample of public repositories with agent files. Adjust the 4,000 default and the large file threshold if they are noisy, and record the evidence in `docs/decisions.md`.
-- README: install, use, limits, JSON and exit codes. Set the version to 0.1.0.
+- Report one text once (D-025). An entry file that is over its limit only because it is, or loads, another entry file that is itself over gets no error of its own. The error of the other file names it. This was a third of all errors in the sample.
+- An import that is missing but that Git ignores is a note that it may exist on other machines, not a warning (D-025). All four missing imports in the sample were personal files such as `@CLAUDE.local.md`.
+- An import that leads out of the repository also says to correct the path if it should be inside.
+- The note about large files starts at 25,000 tokens and leaves out changelogs (D-024).
+- Sort the file list once instead of keeping it sorted, and count characters faster. Keep the benchmark on 5,000 files as an ignored test with a generous bound, and measure the static Linux binary, which has a different allocator.
+- README for v0.1.0. Set the version to 0.1.0.
 
-**Tests**: the release itself, `cargo install loadline`, and each asset that can be run here.
+**Tests**: symlinked, stub and copied entry files with equal and different limits; ignored and missing imports; changelog names. After the release: `cargo install loadline`, each asset that can be run here, and `gh extension install` through `after-release.yml`.
 
 **Acceptance criteria**: v0.1.0 is on crates.io and the releases page, and phase 1 is summarised in `docs/completed_plan.md`.
 
-**Existing tests affected**: none.
+**Existing tests affected**: any that expect an error for each of two entry files that share one text that is over, or the 10,000 placeholder. Record each in D-025.

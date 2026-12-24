@@ -132,3 +132,16 @@ The starting decisions are in [spec.md](spec.md). This file records what has bee
 - **Paths and safety**: paths are exact rather than escaped for reading, so that they can be used. Characters that could alter a terminal are written as JSON `\u` escapes, which changes nothing for a parser. Bytes that are not Unicode become replacement characters.
 - **Writing it**: a small writer of our own, because `serde_json` would not escape those characters and the format is only strings, numbers, booleans and lists. `serde_json` is a dependency of the tests only, as an independent reader.
 - **Decided by**: overseer, 2026-12-24.
+
+### D-024. The default limits, tested on real repositories
+
+- **Evidence, 2026-12-24**: 248 public repositories with agent files, mostly large and well known, with 1,547 distinct entry files. Half are under 900 tokens with their imports, and a tenth are over 4,000. That is 28% of the repositories, or 18% counting only files at the top. The typical file that is over is far over, at about 6,400.
+- **Entry files**: keep 4,000. A higher limit mostly spares files that are plainly too long. Claude Code advises under 200 lines, and files of that length in the sample are about 3,000 tokens.
+- **Large Markdown files**: a note from 25,000 tokens, which was the most that Claude Code's reading tool returned at once. The placeholder of 10,000 would have put the note on 84% of passing checks. Changelogs are left out, because they were half of the files named, they are meant to grow, and agents search them rather than read them. With both, small and medium repositories see the note on about a fifth of passing checks.
+- **Decided by**: overseer, 2026-12-24.
+
+### D-025. Report a text once, and do not call a personal import a mistake
+
+- **Context**: in the same sample, 77 of 239 errors repeated a text that already had one, because CLAUDE.md is often a symlink to AGENTS.md or only imports it. The advice for those, to put backticks around the import, would have broken them. All four imports reported as missing were files that Git ignores on purpose, such as `CLAUDE.local.md`.
+- **Choice**: an entry file that would be within its limit without another entry file, which is over its own limit and at least as strictly limited, gets no error. The error of the other file names it, and JSON lists both under `files`. A missing import that Git ignores is a note.
+- **Decided by**: overseer, 2026-12-24.

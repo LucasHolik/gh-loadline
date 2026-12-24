@@ -64,3 +64,11 @@ Phase numbers say when each one is expected to be handled.
 - **E-045. A key that matches no file.** Named in a warning, so that a limit never applies to nothing silently. Handled: `a_key_that_matches_no_file_is_a_warning`.
 - **E-046. Accented names in decomposed form, as some macOS tools write them.** They do not match a key typed in composed form. The key gets the warning of E-045, which does not say why. Not handled, low priority.
 - **E-047. UTF-16 text matched only by a glob.** Skipped as binary, and counted on the last line. Not handled, no plan to (see E-009).
+
+## From real repositories
+
+- **E-060. Entry files that share one text.** Reported once (D-025).
+- **E-061. A missing import that Git ignores.** A note, because it may exist on other machines (D-025).
+- **E-062. AGENTS.md inside a skill, a template or vendored code.** Checked like any other, though agents may never load it. A key such as `".agents/**/AGENTS.md"` can set its own limit. Not handled further, low priority.
+- **E-063. An entry file in the wrong case, such as `claude.md`.** Not checked, without a word. Agents find it on macOS and Windows but not on Linux. Not handled, low priority.
+- **E-064. Skills, rules and commands, such as `SKILL.md`.** Not checked by default. `SKILL.md` was in 188 of 309 repositories, and is the best candidate for a new default. Any of them can have a limit in `loadline.toml`.
