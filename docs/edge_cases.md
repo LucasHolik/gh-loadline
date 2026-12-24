@@ -24,12 +24,16 @@ Phase numbers say when each one is expected to be handled.
 - **E-015. Files deleted from disk but still in the index.** Ignored. Handled: `a_tracked_file_that_was_deleted_is_ignored`.
 - **E-016. Untracked files.** Included unless ignored by Git, because agents load them too. Handled: `only_untracked_files_can_be_ignored`.
 - **E-017. No entry files at all.** Says so and exits 0. Handled: `no_entry_files_is_fine`.
-- **E-018. Git running a program named in the repository's own config.** `core.fsmonitor` can name one, and in a partial clone a missing object is fetched with one. Both are switched off for every Git command, so a partial clone that lacks a needed object gives exit code 2 instead. Handled: the tests in `programs_named_in_the_config`.
+- **E-018. Git running a program named in the repository's own config.** `core.fsmonitor` can name one, and in a partial clone, fetching a missing object can run one, or a hook. All of this is switched off for every Git command. Handled: the tests in `programs_named_in_the_config`.
 - **E-019. Running inside a Git hook, where GIT_DIR is set.** The same result as outside one (D-012). Handled: `git_dir_from_a_hook_does_not_change_the_result`. The files on disk are measured, not the staged content. Phase 3 decides whether the hook needs more.
 - **E-030. Git changing the wording of its errors.** Only `not a git repository (or any` is relied on, checked with Git 2.43, 2.55 and 2.56. If it changes, users still see Git's own message and exit code 2. Handled: `outside_a_repository_is_an_error`.
 - **E-031. Untracked files in a folder that cannot be read.** Git leaves them out with only a warning. Loadline should pass that on as a note. Not handled, phase 1, part 4.
 - **E-032. A path through a folder link that Windows checked out as a file.** Reported as broken rather than followed. Not handled, low priority.
 - **E-033. An untracked pipe or socket named like an entry file.** Git never lists one, so it is ignored. A tracked one is a problem: `something_other_than_a_file_is_a_problem`.
+- **E-034. A partial clone that lacks a `.gitignore` object.** Older Git stops, giving exit code 2. Newer Git (2.55) treats the file as absent and says nothing, so an entry file that it would have re-included can be missed. Fetching it would break E-018. Not handled, low priority.
+- **E-035. A hook run by `git --work-tree=... commit`.** Git passes `GIT_WORK_TREE=.`, so a hook that changes folder checks only that folder. Not handled, phase 3.
+- **E-036. Symlinks to network paths on Windows.** Refused, but only after Windows has resolved them, so the server may be contacted. From reading the code, not tested. Not handled, low priority.
+- **E-037. A path in the index whose letter case differs from the disk on Windows.** A link checked out as a file could be missed and underestimated. From reading the code, not tested. Not handled, low priority.
 
 ## Imports
 

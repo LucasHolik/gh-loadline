@@ -650,11 +650,9 @@ mod programs_named_in_the_config {
         assert!(!ran.exists());
     }
 
-    /// Git fetches a missing .gitignore from the remote, with a program that
-    /// the config can choose. It stops with an error if it cannot.
-    #[test]
-    fn missing_objects_are_not_fetched() {
-        let sandbox = Sandbox::new();
+    /// A partial clone that lacks docs/.gitignore, which Git needs to list
+    /// untracked files. Git fetches it, with programs that the config can choose.
+    fn clone_with_a_missing_object(sandbox: &Sandbox) -> std::path::PathBuf {
         let origin = sandbox.repo("origin");
         write(&origin, "docs/.gitignore", "*.tmp\n");
         write(&origin, "README.md", "text");
@@ -670,19 +668,116 @@ mod programs_named_in_the_config {
         );
         sandbox.git(&repo, &["checkout", "--quiet"]);
         write(&repo, "docs/AGENTS.md", "text");
+        repo
+    }
+
+    /// Runs plain Git in a way that needs the missing object. It may fail.
+    fn list_untracked(sandbox: &Sandbox, repo: &Path) {
+        let mut others = sandbox.command("git", repo);
+        others.args(["ls-files", "--others", "--exclude-standard"]);
+        others.output().unwrap();
+    }
+
+    /// Without the object, some versions of Git stop with an error. Others, such
+    /// as 2.55, go on as if there were no .gitignore.
+    #[track_caller]
+    fn assert_refused_or_ok(run: &Run) {
+        if run.code == Some(2) {
+            assert_failure(run, &["Git could not open", "fatal:"]);
+        } else {
+            assert_ok(run, "ok: docs/AGENTS.md 1 token (limit 4,000, estimated)");
+        }
+    }
+
+    #[test]
+    fn missing_objects_are_not_fetched() {
+        let sandbox = Sandbox::new();
+        let repo = clone_with_a_missing_object(&sandbox);
         let fetch = "touch ../ran; false";
         sandbox.git(&repo, &["config", "remote.origin.uploadpack", fetch]);
         let ran = sandbox.path("ran");
 
-        let mut others = sandbox.command("git", &repo);
-        others.args(["ls-files", "--others", "--exclude-standard"]);
-        others.output().unwrap();
+        list_untracked(&sandbox, &repo);
         assert!(ran.exists());
         fs::remove_file(&ran).unwrap();
 
         let run = check(&sandbox, &repo);
-        assert_failure(&run, &["Git could not open", "fatal:"]);
-        assert!(!ran.exists());
+        assert!(!ran.exists(), "{run:?}");
+        assert_refused_or_ok(&run);
+    }
+
+    /// Git 2.44.0, among others, ignores GIT_NO_LAZY_FETCH. A script stands in
+    /// for such a version by hiding the variable from the installed Git.
+    ///
+    /// Unix only, because Windows would only run a `git.exe`.
+    #[cfg(unix)]
+    #[test]
+    fn a_git_that_always_fetches_runs_nothing() {
+        let upload_pack = [("remote.origin.uploadpack", "touch ../ran; false")];
+        let alias = [
+            ("remote.origin.vcs", "none"),
+            ("alias.remote-none", "!touch ../ran"),
+        ];
+        // Unpacking a bundle creates references, which runs the hook below.
+        let bundle = [("fetch.bundleURI", "../bundle")];
+        for settings in [&upload_pack[..], &alias, &bundle] {
+            // Each needs its own clone, because a fetch may bring the object.
+            let prepare = || {
+                let sandbox = Sandbox::new();
+                let repo = clone_with_a_missing_object(&sandbox);
+                let all = ["bundle", "create", "--quiet", "../bundle", "--all"];
+                sandbox.git(&sandbox.path("origin"), &all);
+                let hook = repo.join(".git/hooks/reference-transaction");
+                write_script(&hook, "#!/bin/sh\ntouch ../ran\n");
+                for (name, value) in settings {
+                    sandbox.git(&repo, &["config", name, value]);
+                }
+                assert!(!sandbox.path("ran").exists());
+                (sandbox, repo)
+            };
+
+            let (sandbox, repo) = prepare();
+            list_untracked(&sandbox, &repo);
+            // Versions of Git before 2.40 do not know the bundle setting, so
+            // that case can only fail on later ones.
+            assert!(sandbox.path("ran").exists() || settings == bundle);
+
+            let (sandbox, repo) = prepare();
+            let path = path_with_a_git_that_always_fetches(&sandbox);
+            let run = run(sandbox.loadline(&repo, &["check"]).env("PATH", path));
+            assert!(!sandbox.path("ran").exists(), "{settings:?}: {run:?}");
+            assert_refused_or_ok(&run);
+        }
+    }
+
+    #[cfg(unix)]
+    fn path_with_a_git_that_always_fetches(sandbox: &Sandbox) -> std::ffi::OsString {
+        let path = std::env::var_os("PATH").unwrap();
+        let git = std::env::split_paths(&path)
+            .map(|folder| folder.join("git"))
+            .find(|git| git.is_file())
+            .unwrap();
+        let bin = sandbox.path("bin");
+        fs::create_dir(&bin).unwrap();
+        let script = format!(
+            "#!/bin/sh\nunset GIT_NO_LAZY_FETCH\nexec '{}' \"$@\"\n",
+            git.display()
+        );
+        write_script(&bin.join("git"), &script);
+        std::env::join_paths([bin].into_iter().chain(std::env::split_paths(&path))).unwrap()
+    }
+
+    /// Another process writes the script, for the reason given in
+    /// `git_runs_in_english_whatever_the_locale`.
+    #[cfg(unix)]
+    fn write_script(path: &Path, script: &str) {
+        let write = r#"mkdir -p "${1%/*}"; printf %s "$2" >"$1"; chmod +x "$1""#;
+        let status = std::process::Command::new("sh")
+            .args(["-e", "-c", write, "sh"])
+            .args([path.as_os_str(), script.as_ref()])
+            .status()
+            .unwrap();
+        assert!(status.success());
     }
 }
 
@@ -700,6 +795,19 @@ fn the_index_of_a_hook_does_not_change_the_result() {
         .loadline(&repo, &["check"])
         .env("GIT_DIR", ".git")
         .env("GIT_INDEX_FILE", sandbox.path("other-index")));
+    assert_ok(&run, "ok: AGENTS.md 1 token (limit 4,000, estimated)");
+}
+
+/// E-019.
+#[test]
+fn the_common_folder_of_another_repository_is_ignored() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    write(&repo, "AGENTS.md", "text");
+    let run = run(sandbox
+        .loadline(&repo, &["check"])
+        .env("GIT_DIR", ".git")
+        .env("GIT_COMMON_DIR", sandbox.path("gone")));
     assert_ok(&run, "ok: AGENTS.md 1 token (limit 4,000, estimated)");
 }
 
@@ -793,6 +901,66 @@ mod links_checked_out_as_files {
             let run = check(&sandbox, &repo);
             assert_problem(&run, &["error: CLAUDE.md cannot be measured", reason]);
         }
+    }
+
+    /// Asking Git what a link held starts a process, which is slow.
+    #[test]
+    fn git_is_asked_about_a_loop_only_once_per_file() {
+        let sandbox = Sandbox::new();
+        let links = [
+            ("CLAUDE.md", "CLAUDE.md"),
+            ("docs/CLAUDE.md", "GEMINI.md"),
+            ("docs/GEMINI.md", "CLAUDE.md"),
+        ];
+        let repo = repo_with_links(&sandbox, &links);
+        let trace = sandbox.path("trace");
+        let run = run(sandbox.loadline(&repo, &["check"]).env("GIT_TRACE", &trace));
+        assert_eq!(run.stdout.matches("too many levels").count(), 3, "{run:?}");
+        let trace = fs::read_to_string(trace).unwrap();
+        assert_eq!(trace.matches("git cat-file").count(), 3, "{trace}");
+    }
+
+    /// The index has a version of the link from each side, and one that both
+    /// started from. The file on disk holds only one of them.
+    #[test]
+    fn a_broken_link_with_a_merge_conflict_is_a_problem() {
+        let sandbox = Sandbox::new();
+        let repo = repo_with_links(
+            &sandbox,
+            &[("a", "gone-1"), ("b", "gone-2"), ("c", "gone-3")],
+        );
+        let mut index = String::new();
+        for (stage, path) in ["a", "b", "c"].iter().enumerate() {
+            let object = sandbox.git(&repo, &["rev-parse", &format!(":{path}")]);
+            index += &format!("120000 {object} {}\tCLAUDE.md\n", stage + 1);
+        }
+        let list = sandbox.path("index");
+        fs::write(&list, index).unwrap();
+        let update = sandbox
+            .command("git", &repo)
+            .args(["update-index", "--index-info"])
+            .stdin(fs::File::open(list).unwrap())
+            .output()
+            .unwrap();
+        assert!(update.status.success(), "{update:?}");
+        for target in ["gone-1", "gone-2", "gone-3"] {
+            write(&repo, "CLAUDE.md", target);
+            let run = check(&sandbox, &repo);
+            assert_problem(&run, &["CLAUDE.md cannot be measured", "does not exist"]);
+        }
+    }
+
+    /// It might be a link, so it must not pass as a very small file.
+    #[test]
+    fn a_broken_link_that_git_cannot_confirm_is_a_problem() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        // Git does not check that this object exists.
+        let entry = format!("120000,{},CLAUDE.md", "1".repeat(40));
+        sandbox.git(&repo, &["update-index", "--add", "--cacheinfo", &entry]);
+        write(&repo, "CLAUDE.md", "gone.md");
+        let run = check(&sandbox, &repo);
+        assert_problem(&run, &["CLAUDE.md cannot be measured", "does not exist"]);
     }
 
     #[test]
@@ -969,6 +1137,20 @@ mod symlinks {
         let run = check(&sandbox, &repo);
         assert_problem(&run, &["AGENTS.md", "cannot be measured"]);
         assert!(run.stdout.contains("CLAUDE.md 1 token"), "{run:?}");
+    }
+
+    /// A folder that is a link to itself stands in for one without permission,
+    /// which would not stop the tests if run as root.
+    #[test]
+    fn a_tracked_file_that_cannot_be_examined_is_a_problem() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        write(&repo, "docs/AGENTS.md", "text");
+        sandbox.commit(&repo);
+        fs::remove_dir_all(repo.join("docs")).unwrap();
+        symlink("docs", repo.join("docs")).unwrap();
+        let run = check(&sandbox, &repo);
+        assert_problem(&run, &["docs/AGENTS.md cannot be measured"]);
     }
 
     /// Opening a named pipe would wait forever. A socket stands in for one,
