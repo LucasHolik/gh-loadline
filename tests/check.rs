@@ -60,7 +60,8 @@ fn reports_both_entry_files_on_one_line() {
     fs::write(repo.join("CLAUDE.md"), "@AGENTS.md\n").unwrap();
     assert_ok(
         &check(&sandbox, &repo),
-        "ok: AGENTS.md 2,740 tokens, CLAUDE.md 3 tokens (limit 4,000, estimated)",
+        "ok: CLAUDE.md 2,743 tokens with 1 import, AGENTS.md 2,740 tokens \
+         (limit 4,000, estimated)",
     );
 }
 
@@ -80,7 +81,7 @@ fn a_file_just_over_the_limit_fails() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo("repo");
     fs::write(repo.join("AGENTS.md"), "x".repeat(16_001)).unwrap();
-    fs::write(repo.join("CLAUDE.md"), "@AGENTS.md\n").unwrap();
+    fs::write(repo.join("CLAUDE.md"), "Be brief.\n").unwrap();
     let run = check(&sandbox, &repo);
     assert_problem(&run, &["AGENTS.md", "4,001 tokens", "4,000", "Shorten it"]);
     let lines: Vec<_> = run.stdout.lines().collect();
@@ -745,6 +746,9 @@ mod programs_named_in_the_config {
             let path = path_with_a_git_that_always_fetches(&sandbox);
             let run = run(sandbox.loadline(&repo, &["check"]).env("PATH", path));
             assert!(!sandbox.path("ran").exists(), "{settings:?}: {run:?}");
+            // Git writes these for a bundle, even if no hook may run.
+            let bundles = sandbox.git(&repo, &["for-each-ref", "refs/bundles"]);
+            assert_eq!(bundles, "", "{settings:?}: {run:?}");
             assert_refused_or_ok(&run);
         }
     }
@@ -886,6 +890,19 @@ mod links_checked_out_as_files {
         assert_eq!(run.stdout.matches(" is 5,000 tokens").count(), 4, "{run:?}");
     }
 
+    /// This entry file is read without looking for imports.
+    #[test]
+    fn copilot_instructions_may_be_a_link() {
+        let sandbox = Sandbox::new();
+        let links = [(".github/copilot-instructions.md", "../AGENTS.md")];
+        let repo = repo_with_links(&sandbox, &links);
+        assert_ok(
+            &check(&sandbox, &repo),
+            "ok: .github/copilot-instructions.md 100 tokens, AGENTS.md 100 tokens \
+             (limit 4,000, estimated)",
+        );
+    }
+
     #[test]
     fn unsafe_and_broken_targets_are_problems() {
         for (target, reason) in [
@@ -900,6 +917,35 @@ mod links_checked_out_as_files {
             let run = check(&sandbox, &repo);
             assert_problem(&run, &["error: CLAUDE.md cannot be measured", reason]);
         }
+    }
+
+    /// Following a chain of any length from each of its links would be slow.
+    #[test]
+    fn a_chain_of_more_than_40_links_is_a_problem() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        write(&repo, "AGENTS.md", "x".repeat(400));
+        let mut links = vec![
+            ("CLAUDE.md".to_owned(), "link-1".to_owned()),
+            ("GEMINI.md".to_owned(), "link-2".to_owned()),
+            ("link-40".to_owned(), "AGENTS.md".to_owned()),
+        ];
+        links.extend((1..40).map(|link| (format!("link-{link}"), format!("link-{}", link + 1))));
+        // One command for all, because starting Git is slow on Windows. Git does
+        // not check that this object exists.
+        let mut update = vec!["update-index".to_owned(), "--add".to_owned()];
+        for (path, target) in &links {
+            write(&repo, path, target);
+            let entry = format!("120000,{},{path}", "1".repeat(40));
+            update.extend(["--cacheinfo".to_owned(), entry]);
+        }
+        let update: Vec<_> = update.iter().map(String::as_str).collect();
+        sandbox.git(&repo, &update);
+        let run = check(&sandbox, &repo);
+        assert_problem(&run, &["CLAUDE.md cannot be measured", "too many levels"]);
+        let last = run.stdout.lines().last().unwrap();
+        assert!(last.starts_with("failed: 1 problem,"), "{run:?}");
+        assert!(last.contains("GEMINI.md 100 tokens"), "{run:?}");
     }
 
     /// Asking Git what a link held starts a process, which is slow.
@@ -979,7 +1025,7 @@ mod links_checked_out_as_files {
         let sandbox = Sandbox::new();
         let repo = repo_with_links(&sandbox, &[("CLAUDE.md", "AGENTS.md")]);
         for (contents, tokens) in [
-            ("@AGENTS.md\n", "3 tokens"),
+            ("@AGENTS.md\n", "103 tokens with 1 import"),
             ("Be brief", "2 tokens"),
             ("", "0 tokens"),
             (&"Use tabs.\n".repeat(1_000), "2,500 tokens"),
@@ -994,6 +1040,28 @@ mod links_checked_out_as_files {
         }
         write(&repo, "CLAUDE.md", "x".repeat(20_000));
         assert_problem(&check(&sandbox, &repo), &["CLAUDE.md is 5,000 tokens"]);
+    }
+
+    #[test]
+    fn an_import_of_a_link_counts_the_target() {
+        let sandbox = Sandbox::new();
+        let links = [("docs/CLAUDE.md", "../AGENTS.md"), ("broken.md", "gone.md")];
+        let repo = repo_with_links(&sandbox, &links);
+        write(&repo, "AGENTS.md", format!("@b.md {}", "x".repeat(394)));
+        write(&repo, "b.md", "x".repeat(40));
+        write(&repo, "GEMINI.md", "@docs/CLAUDE.md @AGENTS.md @broken.md");
+        let run = check(&sandbox, &repo);
+        assert!(
+            run.stdout.starts_with(
+                "note: GEMINI.md imports @broken.md, which is not counted: it leads to a symlink"
+            ),
+            "{run:?}"
+        );
+        assert!(
+            run.stdout
+                .contains("ok: GEMINI.md 120 tokens with 2 imports"),
+            "{run:?}"
+        );
     }
 
     #[test]
@@ -1143,5 +1211,498 @@ mod symlinks {
         let _socket = std::os::unix::net::UnixListener::bind(repo.join("AGENTS.md")).unwrap();
         let run = check(&sandbox, &repo);
         assert_problem(&run, &["AGENTS.md", "not a regular file"]);
+    }
+}
+
+/// Files that an entry file imports with `@path` count towards its size.
+mod imports {
+    use super::*;
+
+    /// Asserts that the check passed with these notes, and then this line.
+    #[track_caller]
+    fn assert_notes(run: &Run, notes: &[&str], line: &str) {
+        let mut expected: Vec<_> = notes.iter().map(|note| format!("note: {note}")).collect();
+        expected.push(line.to_owned());
+        assert_eq!(run.stdout.lines().collect::<Vec<_>>(), expected);
+        assert_eq!(run.stderr, "");
+        assert_eq!(run.code, Some(0));
+    }
+
+    #[test]
+    fn a_file_that_only_imports_another_has_the_size_of_both() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        write(&repo, "AGENTS.md", "x".repeat(16_000));
+        write(&repo, "CLAUDE.md", "@AGENTS.md\n");
+        let run = check(&sandbox, &repo);
+        assert_problem(
+            &run,
+            &[
+                "CLAUDE.md is 4,003 tokens with 1 import, over the limit of 4,000",
+                "It loads AGENTS.md 4,000 tokens, CLAUDE.md 3 tokens. Shorten them",
+            ],
+        );
+        let last = run.stdout.lines().last().unwrap();
+        assert_eq!(
+            last,
+            "failed: 1 problem, within the limit: AGENTS.md 4,000 tokens"
+        );
+    }
+
+    #[test]
+    fn only_the_largest_contributors_are_named() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        write(&repo, "CLAUDE.md", "@a.md @b.md @c.md @d.md");
+        for (path, size) in [("a.md", 4), ("b.md", 8_000), ("c.md", 40), ("d.md", 12_000)] {
+            write(&repo, path, "x".repeat(size));
+        }
+        assert_problem(
+            &check(&sandbox, &repo),
+            &[
+                "CLAUDE.md is 5,017 tokens with 4 imports",
+                "It loads d.md 3,000 tokens, b.md 2,000 tokens, c.md 10 tokens and 2 more.",
+            ],
+        );
+    }
+
+    /// E-020.
+    #[test]
+    fn a_loop_ends_and_counts_each_file_once() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        write(&repo, "AGENTS.md", "@CLAUDE.md @AGENTS.md xx");
+        write(&repo, "CLAUDE.md", "@docs/a.md");
+        write(&repo, "docs/a.md", "@../AGENTS.md @a.md");
+        assert_ok(
+            &check(&sandbox, &repo),
+            "ok: AGENTS.md 14 tokens with 2 imports, CLAUDE.md 14 tokens with 2 imports \
+             (limit 4,000, estimated)",
+        );
+    }
+
+    /// The folder before a `..` need not exist, as for agents.
+    #[test]
+    fn a_file_imported_by_several_spellings_counts_once() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        write(&repo, "docs/a.md", "x".repeat(400));
+        let imports = "@docs/a.md @./docs/a.md @docs/../docs//a.md @gone/../docs/a.md, \
+                       @docs/a.md#part @../repo/docs/a.md";
+        write(&repo, "AGENTS.md", imports);
+        // With an absolute path, which is different for every test run.
+        let absolute = repo.join("docs/a.md").display().to_string();
+        let absolute = format!(
+            "@docs/a.md\n@{}\n",
+            absolute.replace('\\', "/").replace(' ', "\\ ")
+        );
+        write(
+            &repo,
+            "sub/CLAUDE.md",
+            absolute.replace("@docs", "@../docs"),
+        );
+        let run = check(&sandbox, &repo);
+        assert_eq!(
+            run.stdout.matches("tokens with 1 import").count(),
+            2,
+            "{run:?}"
+        );
+        assert!(!run.stdout.contains("note:"), "{run:?}");
+        assert!(run.stdout.contains("AGENTS.md 125 tokens"), "{run:?}");
+    }
+
+    /// E-021.
+    #[test]
+    fn four_imports_in_a_row_are_followed_and_a_fifth_is_not() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        write(&repo, "CLAUDE.md", "@docs/1.md");
+        write(&repo, "docs/1.md", "@2.md");
+        write(&repo, "docs/2.md", "@3.md");
+        write(&repo, "docs/3.md", "@4.md");
+        write(&repo, "docs/4.md", "x".repeat(400));
+        assert_ok(
+            &check(&sandbox, &repo),
+            "ok: CLAUDE.md 109 tokens with 4 imports (limit 4,000, estimated)",
+        );
+        write(&repo, "docs/4.md", "@5.md @1.md");
+        write(&repo, "docs/5.md", "x".repeat(400));
+        // Two entry files with the same long chain give one note.
+        write(&repo, "GEMINI.md", "@docs/1.md");
+        assert_notes(
+            &check(&sandbox, &repo),
+            &[
+                "docs/4.md imports @5.md, which is not counted: it is 5 imports away from \
+               CLAUDE.md, and agents follow only 4. Import it from a file nearer to that one if \
+               agents need it.",
+            ],
+            "ok: CLAUDE.md 12 tokens with 4 imports, GEMINI.md 12 tokens with 4 imports \
+             (limit 4,000, estimated)",
+        );
+    }
+
+    /// E-021. Whichever route comes first, the short one decides how much
+    /// further to go.
+    #[test]
+    fn the_shortest_route_to_a_file_counts() {
+        for imports in ["@1.md @4.md", "@4.md @1.md"] {
+            let sandbox = Sandbox::new();
+            let repo = sandbox.repo("repo");
+            write(&repo, "CLAUDE.md", imports);
+            for step in 1..7 {
+                write(&repo, format!("{step}.md"), format!("@{}.md", step + 1));
+            }
+            write(&repo, "7.md", "x".repeat(400));
+            assert_ok(
+                &check(&sandbox, &repo),
+                "ok: CLAUDE.md 115 tokens with 7 imports (limit 4,000, estimated)",
+            );
+        }
+    }
+
+    /// E-022.
+    #[test]
+    fn code_and_comments_are_not_searched() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        write(&repo, "big.md", "x".repeat(20_000));
+        write(
+            &repo,
+            "CLAUDE.md",
+            "`@big.md`\n<!-- @big.md -->\n\n    @big.md\n\n```\n@big.md\n@gone.md\n",
+        );
+        assert_ok(
+            &check(&sandbox, &repo),
+            "ok: CLAUDE.md 16 tokens (limit 4,000, estimated)",
+        );
+    }
+
+    /// E-023.
+    #[test]
+    fn mentions_are_not_broken_imports() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        write(&repo, "docs/a.md", "x".repeat(400));
+        let long = format!(
+            "@{} @{}.md @{}",
+            "x".repeat(300),
+            "y".repeat(300),
+            "z/".repeat(3_000)
+        );
+        let mentions = "Ask @alice, @bob. Mail me@example.md or \"@docs/a.md\". Use \
+                        @scope/name @types/node@18 @Override @media, @/components/Button \
+                        @docs @docs/ @. @.. @... @/ @~ @~/ @ @@ @# @a\\b @gone.txt @nul\0.md";
+        write(&repo, "AGENTS.md", format!("{mentions}\n{long}\n"));
+        let run = check(&sandbox, &repo);
+        assert!(run.stdout.starts_with("ok: AGENTS.md 1,"), "{run:?}");
+        assert!(!run.stdout.contains("import"), "{run:?}");
+    }
+
+    /// E-023.
+    #[test]
+    fn globs_placeholders_and_aliases_are_not_broken_imports() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        write(
+            &repo,
+            "AGENTS.md",
+            "@src/**/*.md @<name>.md @docs/<name>.md @docs/{a,b}.md @../*.md @../{a,b} @/x/*.md \
+             @~/*.md @~/.claude/*.md @sub\\*.md @~/x @~/components/Button @~/...",
+        );
+        assert_ok(
+            &check(&sandbox, &repo),
+            "ok: AGENTS.md 38 tokens (limit 4,000, estimated)",
+        );
+        // A file may still have such a name.
+        write(&repo, "docs/{a,b}.md", "x".repeat(400));
+        assert_ok(
+            &check(&sandbox, &repo),
+            "ok: AGENTS.md 138 tokens with 1 import (limit 4,000, estimated)",
+        );
+    }
+
+    #[test]
+    fn a_missing_file_inside_the_repository_is_missing_however_it_is_written() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        let absolute = repo.join("docs/gone.md").display().to_string();
+        let absolute = absolute.replace('\\', "/").replace(' ', "\\ ");
+        let imports = ["GONE.MD", "../repo/gone.md", &absolute];
+        write(&repo, "AGENTS.md", format!("@{}\n", imports.join("\n@")));
+        let run = check(&sandbox, &repo);
+        for (line, import) in run.stdout.lines().zip(imports) {
+            let expected = format!(
+                "note: AGENTS.md imports @{import}, which is not counted: the file does not exist."
+            );
+            assert!(line.starts_with(&expected), "{line:?}");
+        }
+        assert_eq!(run.stdout.lines().count(), 4, "{run:?}");
+    }
+
+    #[test]
+    fn a_missing_markdown_file_is_a_note() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        write(&repo, "docs/a.md", "see @gone.md, @gone.md and @sub\\b.md");
+        // A shared file is only reported on once.
+        write(&repo, "AGENTS.md", "@docs/a.md");
+        write(&repo, "CLAUDE.md", "@docs/a.md");
+        assert_notes(
+            &check(&sandbox, &repo),
+            &[
+                "docs/a.md imports @gone.md, which is not counted: the file does not exist. \
+                 Correct the path, or put backticks around it if it is not an import.",
+                "docs/a.md imports @sub\\b.md, which is not counted: agents do not follow a path \
+                 with a backslash, except before a space. Use forward slashes.",
+            ],
+            "ok: AGENTS.md 12 tokens with 1 import, CLAUDE.md 12 tokens with 1 import \
+             (limit 4,000, estimated)",
+        );
+    }
+
+    #[test]
+    fn notes_are_shown_when_the_check_fails_too() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        write(
+            &repo,
+            "AGENTS.md",
+            format!("@gone.md {}", "x".repeat(20_000)),
+        );
+        let run = check(&sandbox, &repo);
+        assert_problem(&run, &["error: AGENTS.md is 5,003 tokens"]);
+        let lines: Vec<_> = run.stdout.lines().collect();
+        assert!(lines[1].starts_with("note: AGENTS.md imports @gone.md"));
+        assert_eq!(lines[2..], ["failed: 1 problem"]);
+    }
+
+    /// E-024.
+    #[test]
+    fn files_outside_the_repository_are_named_but_not_read() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        for path in ["home/a.md", "outside/a.md", "repo-outside/a.md"] {
+            write(&sandbox.path(""), path, "x".repeat(400));
+        }
+        let absolute = sandbox.path("outside/a.md").display().to_string();
+        let absolute = absolute.replace('\\', "/");
+        let imports = [
+            "~/a.md",
+            "~/.config/rules",
+            "../outside/a.md",
+            "../repo-outside/a.md",
+            "../gone",
+            "/gone.md",
+            &absolute,
+        ];
+        write(&repo, "AGENTS.md", format!("@{}\n", imports.join("\n@")));
+        let run = check(&sandbox, &repo);
+        let lines: Vec<_> = run.stdout.lines().collect();
+        assert_eq!(lines.len(), imports.len() + 1, "{run:?}");
+        for (line, import) in lines.iter().zip(imports) {
+            let expected =
+                format!("note: AGENTS.md imports @{import}, which is not counted: it is ");
+            assert!(line.starts_with(&expected), "{line:?}");
+            let place = if import.starts_with('~') {
+                "in the home folder"
+            } else {
+                "outside this repository"
+            };
+            assert!(line.contains(place), "{line:?}");
+        }
+        assert!(!run.stdout.contains("tokens with"), "{run:?}");
+        assert_eq!(run.code, Some(0));
+    }
+
+    /// E-025.
+    #[test]
+    fn a_path_may_have_escaped_spaces_and_non_english_characters() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        write(&repo, "Design Docs/日本 é.md", "x".repeat(400));
+        write(&repo, "CLAUDE.md", r"@Design\ Docs/日本\ é.md");
+        assert_ok(
+            &check(&sandbox, &repo),
+            "ok: CLAUDE.md 106 tokens with 1 import (limit 4,000, estimated)",
+        );
+        write(
+            &repo,
+            "CLAUDE.md",
+            r"@Design\ Docs/no\ file.md @Design Docs/日本 é.md",
+        );
+        let run = check(&sandbox, &repo);
+        assert!(
+            run.stdout.contains(r"imports @Design\ Docs/no\ file.md,"),
+            "{run:?}"
+        );
+        assert!(
+            run.stdout
+                .ends_with("ok: CLAUDE.md 12 tokens (limit 4,000, estimated)\n")
+        );
+    }
+
+    #[test]
+    fn a_folder_is_ignored_and_other_text_files_count() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        write(&repo, "docs/a.md", "text");
+        write(&repo, "package.json", "x".repeat(400));
+        write(&repo, "Makefile", "x".repeat(40));
+        write(&repo, "src/__init__.py", "x".repeat(4));
+        write(
+            &repo,
+            "CLAUDE.md",
+            "@docs @package.json. @src/__init__.py (or @Makefile)",
+        );
+        assert_ok(
+            &check(&sandbox, &repo),
+            "ok: CLAUDE.md 124 tokens with 3 imports (limit 4,000, estimated)",
+        );
+    }
+
+    /// E-002.
+    #[test]
+    fn a_binary_file_is_not_counted() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        write(&repo, "docs/logo.png", b"\x89PNG\0\0\0@gone.md");
+        write(&repo, "CLAUDE.md", "@docs/logo.png");
+        assert_notes(
+            &check(&sandbox, &repo),
+            &[
+                "CLAUDE.md imports @docs/logo.png, which is not counted: it is a binary file. \
+               Remove the @ to only mention it.",
+            ],
+            "ok: CLAUDE.md 4 tokens (limit 4,000, estimated)",
+        );
+    }
+
+    /// Agents load what is on disk, whatever Git makes of it.
+    #[test]
+    fn a_file_that_git_ignores_is_counted() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        write(&repo, ".gitignore", "local.md\n");
+        write(&repo, "local.md", "x".repeat(400));
+        write(&repo, "CLAUDE.md", "@local.md");
+        assert_ok(
+            &check(&sandbox, &repo),
+            "ok: CLAUDE.md 103 tokens with 1 import (limit 4,000, estimated)",
+        );
+    }
+
+    /// Copilot's documentation says nothing about imports.
+    #[test]
+    fn copilot_instructions_do_not_import() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        write(&repo, ".github/a.md", "x".repeat(400));
+        write(&repo, ".github/copilot-instructions.md", "@a.md @gone.md");
+        assert_ok(
+            &check(&sandbox, &repo),
+            "ok: .github/copilot-instructions.md 4 tokens (limit 4,000, estimated)",
+        );
+    }
+
+    /// E-006.
+    #[test]
+    fn imports_cannot_break_the_report() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        write(&repo, "AGENTS.md", "@a\x1b[31m\u{202e}b.md");
+        let run = check(&sandbox, &repo);
+        assert!(
+            run.stdout.contains(r"imports @a\u{1b}[31m\u{202e}b.md,"),
+            "{run:?}"
+        );
+        assert!(!run.stdout.contains(['\x1b', '\u{202e}']), "{run:?}");
+    }
+
+    /// E-001.
+    #[test]
+    fn line_endings_and_a_byte_order_mark_do_not_hide_imports() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        write(&repo, "AGENTS.md", "\u{feff}@a.md\r\n@b.md\r\n");
+        write(&repo, "a.md", "x".repeat(40));
+        write(&repo, "b.md", "x".repeat(400));
+        assert_ok(
+            &check(&sandbox, &repo),
+            "ok: AGENTS.md 113 tokens with 2 imports (limit 4,000, estimated)",
+        );
+    }
+
+    /// Creating symlinks on Windows needs a privilege that a user may not have.
+    #[cfg(unix)]
+    mod with_symlinks {
+        use super::*;
+        use std::os::unix::fs::symlink;
+
+        /// The file that contains the import is the real one.
+        #[test]
+        fn paths_are_relative_to_the_target_of_a_link() {
+            let sandbox = Sandbox::new();
+            let repo = sandbox.repo("repo");
+            write(&repo, "docs/agents.md", "@a.md @gone.md");
+            write(&repo, "docs/a.md", "x".repeat(400));
+            write(&repo, "a.md", "x".repeat(20_000));
+            symlink("docs/agents.md", repo.join("CLAUDE.md")).unwrap();
+            let run = check(&sandbox, &repo);
+            assert!(
+                run.stdout
+                    .starts_with("note: docs/agents.md imports @gone.md,"),
+                "{run:?}"
+            );
+            assert!(
+                run.stdout
+                    .contains("ok: CLAUDE.md 104 tokens with 1 import"),
+                "{run:?}"
+            );
+        }
+
+        #[test]
+        fn a_file_and_a_link_to_it_count_once() {
+            let sandbox = Sandbox::new();
+            let repo = sandbox.repo("repo");
+            write(&repo, "AGENTS.md", "x".repeat(400));
+            write(&repo, "docs/rules.md", "@../AGENTS.md @../CLAUDE.md");
+            symlink("AGENTS.md", repo.join("CLAUDE.md")).unwrap();
+            symlink("docs", repo.join("linked")).unwrap();
+            write(
+                &repo,
+                "GEMINI.md",
+                "@CLAUDE.md @AGENTS.md @linked/rules.md @docs/rules.md",
+            );
+            assert_ok(
+                &check(&sandbox, &repo),
+                "ok: GEMINI.md 121 tokens with 2 imports, AGENTS.md 100 tokens, \
+                 CLAUDE.md 100 tokens (limit 4,000, estimated)",
+            );
+        }
+
+        /// E-004 and E-024.
+        #[test]
+        fn links_that_lead_nowhere_or_outside_are_named() {
+            let sandbox = Sandbox::new();
+            let repo = sandbox.repo("repo");
+            fs::write(sandbox.path("secret.txt"), "x".repeat(400)).unwrap();
+            symlink("../secret.txt", repo.join("out")).unwrap();
+            symlink("gone", repo.join("broken")).unwrap();
+            symlink("loop", repo.join("loop")).unwrap();
+            let _socket = std::os::unix::net::UnixListener::bind(repo.join("socket")).unwrap();
+            write(&repo, "AGENTS.md", "@out @broken @loop @socket");
+            let run = check(&sandbox, &repo);
+            let lines: Vec<_> = run.stdout.lines().collect();
+            for (line, expected) in lines.iter().zip([
+                "imports @out, which is not counted: it is outside this repository",
+                "imports @broken, which is not counted: it leads to a symlink whose target",
+                "imports @loop, which is not counted: it cannot be read",
+                "imports @socket, which is not counted: it is not a regular file",
+                "ok: AGENTS.md 7 tokens (limit 4,000, estimated)",
+            ]) {
+                assert!(line.contains(expected), "{line:?}");
+            }
+            assert_eq!(lines.len(), 5, "{run:?}");
+        }
     }
 }
