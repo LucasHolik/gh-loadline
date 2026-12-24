@@ -1,6 +1,7 @@
 //! Finds the Git repository being checked, lists its files and reads them safely.
 
 use std::collections::{BTreeSet, HashMap};
+use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io;
@@ -130,10 +131,17 @@ impl Repo {
     /// are followed only while they stay inside the repository. This includes
     /// links that Git checked out as text files holding the target (E-008).
     pub fn read(&self, path: impl AsRef<Path>) -> Result<Vec<u8>, ReadError> {
+        let file = self.locate(path)?;
+        fs::read(self.root.join(file)).map_err(ReadError::Io)
+    }
+
+    /// Finds the file that `read` would read, after following symlinks. Every
+    /// path that leads to one file gives the same answer.
+    pub fn locate(&self, path: impl AsRef<Path>) -> Result<FilePath, ReadError> {
         self.follow(path.as_ref(), MAX_LINKS)
     }
 
-    fn follow(&self, path: &Path, links_left: usize) -> Result<Vec<u8>, ReadError> {
+    fn follow(&self, path: &Path, links_left: usize) -> Result<FilePath, ReadError> {
         if is_on_network(path) {
             return Err(ReadError::Outside);
         }
@@ -153,14 +161,13 @@ impl Repo {
         if !kind.is_file() {
             return Err(ReadError::NotAFile);
         }
-        let contents = fs::read(&target).map_err(ReadError::Io)?;
 
         // Real symlinks are resolved by now, so if Git tracks this file as one,
         // it is a stand-in, or somebody has replaced the link with a file.
         let link = target.strip_prefix(&self.root).unwrap_or(&target);
         match self.links.get(link) {
-            Some(objects) => self.follow_stand_in(link, objects, contents, links_left),
-            None => Ok(contents),
+            Some(objects) => self.follow_stand_in(link, objects, links_left),
+            None => Ok(FilePath::from_the_top(link)),
         }
     }
 
@@ -171,11 +178,11 @@ impl Repo {
         &self,
         link: &Path,
         objects: &[String],
-        contents: Vec<u8>,
         links_left: usize,
-    ) -> Result<Vec<u8>, ReadError> {
+    ) -> Result<FilePath, ReadError> {
+        let contents = fs::read(self.root.join(link)).map_err(ReadError::Io)?;
         let Some(target) = path_from_bytes(&contents) else {
-            return Ok(contents);
+            return Ok(FilePath::from_the_top(link));
         };
         let followed = match links_left.checked_sub(1) {
             Some(links_left) => {
@@ -193,7 +200,7 @@ impl Repo {
                     error => error,
                 })
             }
-            Err(_) => Ok(contents),
+            Err(_) => Ok(FilePath::from_the_top(link)),
             followed => followed,
         }
     }
@@ -211,6 +218,21 @@ impl Repo {
             }
         }
         ReadError::Missing
+    }
+}
+
+impl FilePath {
+    /// Takes a relative path that the file system gave, which has backslashes
+    /// on Windows.
+    fn from_the_top(path: &Path) -> Self {
+        let mut slashed = OsString::with_capacity(path.as_os_str().len());
+        for part in path.iter() {
+            if !slashed.is_empty() {
+                slashed.push("/");
+            }
+            slashed.push(part);
+        }
+        Self(PathBuf::from(slashed))
     }
 }
 
@@ -458,6 +480,17 @@ mod tests {
         let (_folder, repo) = sandbox();
         assert_eq!(repo.read("docs/a file.md").unwrap(), b"inside");
         assert_eq!(repo.read("docs/../docs/a file.md").unwrap(), b"inside");
+    }
+
+    #[test]
+    fn locates_a_file_by_its_path_from_the_top() {
+        let (_folder, repo) = sandbox();
+        let absolute = repo.root.join("docs/a file.md");
+        for path in ["docs/a file.md", "./docs/../docs/a file.md"] {
+            assert_eq!(repo.locate(path).unwrap().to_string(), "docs/a file.md");
+        }
+        assert_eq!(repo.locate(absolute).unwrap().to_string(), "docs/a file.md");
+        assert!(matches!(repo.locate("no.md"), Err(ReadError::Missing)));
     }
 
     #[test]

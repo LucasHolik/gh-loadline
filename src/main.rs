@@ -2,6 +2,7 @@
 //! and current.
 
 mod check;
+mod imports;
 mod repo;
 mod text;
 mod tokens;

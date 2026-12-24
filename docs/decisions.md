@@ -89,3 +89,18 @@ The starting decisions are in [spec.md](spec.md). This file records what has bee
 - **Choice**: files that Git tracks, or that are untracked and not ignored. `GIT_INDEX_FILE` is dropped along with `GIT_DIR` (extends D-012), because a hook's temporary index would hide files. An ignored entry file is left out, because it differs between machines.
 - **Tests changed**: `a_subfolder_gives_the_same_result` and `no_entry_files_is_fine`, because nested files now count and the message says so. `something_other_than_a_file_is_a_problem` now commits the file before replacing it with a socket, because Git never lists an untracked one. Its assertions are the same.
 - **Decided by**: overseer, 2026-12-24.
+
+### D-015. How imports are found and counted
+
+- **Choice**: follow the rules Claude Code documents for `@path` imports. Where its documentation is silent, the paths in a symlinked file are relative to the file it leads to, and `@a.md#heading` means `a.md`. Any imported text file is searched for further imports.
+- **Copilot**: `.github/copilot-instructions.md` follows no imports, because Copilot does not document any.
+- **Counting**: the total is the sum of the estimates for each file, so it always matches the sizes printed. Each file counts once for each entry file.
+- **Notes**: an import that is not counted is named once in the report, under the first entry file that reaches it. A word after `@` that matches no file is a mention unless it ends in `.md`.
+- **Tests changed**: `reports_both_entry_files_on_one_line` and `a_file_that_replaced_a_link_is_measured_itself` now expect the imports in the sizes. `a_file_just_over_the_limit_fails` no longer imports the file that is over, so that it still tests one problem.
+- **Decided by**: overseer, 2026-12-24.
+
+### D-016. Use pulldown-cmark to read Markdown
+
+- **Options**: `pulldown-cmark`, `comrak`, or a small scanner of our own for code and comments.
+- **Choice**: `pulldown-cmark` without default features, which adds two small dependencies. It reports where each element is in the source, so imports are searched for in the original text outside code and comments. A scanner of our own would get nested lists and fences wrong. Phase 2 needs it for links.
+- **Decided by**: overseer, 2026-12-24.
