@@ -87,7 +87,7 @@ Why this was chosen, and what was ruled out.
 - `paths` are globs from the top of the repository, using forward slashes on every platform.
 - Unknown fields are allowed and never removed.
 - The body is free-form. `new` starts it from a short template, which `_template.md` in the type's folder overrides.
-- A citation is an ID in any tracked text file, such as `// See D-012`: a configured prefix, a hyphen and three or more digits, as a whole word. Agents write these naturally, so `context` uses them as well as `paths`.
+- A citation is an ID in any tracked text file, such as `// See D-012`: a configured prefix, a hyphen and three or more digits, as a whole word, outside code spans and blocks if the file is Markdown. Agents write these naturally, so `context` uses them as well as `paths`.
 
 ## Commands
 
@@ -100,10 +100,10 @@ Commands that print data accept `--json`. Exit codes: 0 fine, 1 problems found, 
 - probable mistakes, such as an import of a missing file, as warnings (D-019)
 - other very large Markdown files, as notes that do not fail (D-024)
 
-With a config or records it also reports:
+With a `[records]` table in the config (D-027) it also reports:
 
-- errors: a file over its limit; invalid frontmatter or status; a file name that does not match its ID; duplicate IDs; `supersedes` that is missing, looped or not matched by a `superseded` status; a glob on an open or active record that matches nothing; a document citing a missing record; a broken relative link in a managed document
-- warnings: code citing a missing record, which may be unrelated text; code citing a superseded decision, naming its replacement
+- errors: a file over its limit; invalid frontmatter or status; a file name that does not match its ID; duplicate IDs; `supersedes` that is missing, looped or not matched by a `superseded` status; a glob on an open or active record that matches nothing; a managed document citing a missing record; a broken relative link in one. Managed means a record, an entry file or a file with a limit
+- warnings: any other file citing a missing record, which may be unrelated text; code citing a superseded decision, naming its replacement
 
 `--strict` makes warnings fail. A passing check prints one short line.
 

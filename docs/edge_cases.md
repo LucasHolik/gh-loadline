@@ -96,10 +96,12 @@ Numbers in brackets are parts of phase 2 in `docs/plan.md`.
 - **E-072. A pattern without quotes that starts with `*`.** YAML reads `- **/x.md` as an alias and fails. The error should say to put quotes around it. Not handled (1).
 - **E-073. A field given twice.** The parser does not notice, so Loadline must. Not handled (1).
 - **E-074. Frontmatter that never ends, or a rule (`---`) in the body.** Only a first line of `---` starts it. Not handled (1).
-- **E-075. A `docs/decisions` folder in another format.** Left alone (D-027). Not handled (1).
+- **E-075. A `docs/decisions` folder in another format, or another tool's records with the same kind of ID.** `check` never fails because of either without a `[records]` table (D-027). Not handled (1).
 - **E-076. Hostile YAML, such as deep nesting, aliases and tags.** An error, quickly and in little memory. Not handled (1).
 - **E-077. Text that looks like an ID, such as `COVID-019` or `RFD-0123`.** Not a citation, because the prefix is part of a longer word. `B-737` in code is why a missing record is only a warning there. Not handled (2).
 - **E-078. IDs in records and documents that are examples, as in this project's own specification.** An ID in a code span or block is not checked in Markdown. Not handled (2).
-- **E-079. Generated and vendored files full of text like IDs.** Not handled (2).
-- **E-080. Links with percent-encoding, spaces, brackets or a different letter case.** Not handled (2).
+- **E-079. Generated and vendored files full of text like IDs, such as `B-737`.** At most a warning, because they are not managed documents, and only if that type has a record. Not handled (2).
+- **E-080. Links with percent-encoding, spaces, brackets or a different letter case.** Read as GitHub does. A link that differs only in case is broken, because it is on GitHub and Linux. Not handled (2).
 - **E-081. Links out of the repository.** Not read, and not called broken. Not handled (2).
+- **E-082. Records next to a log that has not been imported.** `new` never gives out an ID that the log uses. With a `[records]` table, managed documents that cite entries of the log get errors, so the table should come after `import` (phase 3). Not handled (2, 5).
+- **E-083. A filter named in the repository's config.** `git diff` and `git status` run it to compare files. Tried with Git 2.43: `git diff-index` and `git diff-files` do not. No command that Loadline runs today does. Not handled (3).

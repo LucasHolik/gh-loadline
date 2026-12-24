@@ -2,7 +2,7 @@
 
 Goal of the phase: decisions, bugs and edge cases are one file each, `check` validates them and their links, and `loadline context <path>` hands an agent every record that applies to the code it is about to change, within a fixed size. Ships as v0.2.0.
 
-[spec.md](spec.md) sections "Records" and "Commands" have the format. D-026 and D-027 settle the parser and what counts as a record.
+[spec.md](spec.md) sections "Records" and "Commands" have the format. D-026 settles the parser, and D-027 what counts as a record and when `check` looks at them. Read both first.
 
 Every part keeps the output rules of phase 1. Whatever `check` finds is a `Finding`, so it appears in the text and in `--json` without more work. New JSON goes through `json::document`. Text from the repository is printed only through `text::printable` or `json`. Files are read only through `Repo`.
 
@@ -18,15 +18,27 @@ Tests with a time bound must leave room for the Intel macOS runner, where file s
 
 - New module `src/frontmatter.rs`: splits a file into frontmatter and body, and gives each field with its text, its line and its place in the file. It uses `saphyr-parser` and hides it. Unknown fields are allowed, whatever their shape. The places are there so that part 5 can change one value and leave every other byte alone.
 - New module `src/records.rs`: `Records::load(&Repo, &Config)` finds and reads every record once. Each has an ID, title, status, group (open, active or retired), date, paths, supersedes, body and file. Later parts ask this module, and never read a record themselves.
-- `src/config.rs`: a `[records]` table with `limit`, and one table for each type, such as `[records.decision]`, with `prefix`, `folder` and the statuses of each group. The three types in the specification are the defaults, of the same kind as a user's own (types are data, not code). Two types with one prefix or one folder are a mistake.
-- Errors: invalid frontmatter, a missing or repeated `id`, `title` or `status`, a status that the type lacks, a file name that does not start with its ID, two records with one ID, an invalid date, and a record over the limit of 1,500 tokens. That limit is a default like those of phase 1, so a key in `[limits]` can replace it.
-- `supersedes` that names a missing record, leads back to itself, or names a record whose status is not `superseded`, and a `superseded` record that nothing supersedes, are errors.
+- `src/config.rs`: a `[records]` table, which turns the checks on (D-027). It may have `limit`, and a table for each type that differs from the defaults or is new. A default type keeps what is not given, and a new one needs `prefix` and `folder`. Types are data, not code. Two types with one prefix or one folder are a mistake.
+
+  ```toml
+  [records]
+  limit = 1500
+
+  [records.decision]
+  prefix = "D"
+  folder = "docs/decisions"
+  open = ["open"]
+  active = ["accepted"]
+  retired = ["superseded", "withdrawn"]
+  ```
+- Errors: invalid frontmatter, a missing or repeated `id`, `title` or `status`, a status that the type lacks, a file name that does not start with its ID, two records with one ID, an invalid date, and a record over its limit. That is 1,500 tokens for records only, not for other files in the folder. Any key in `[limits]` that matches the record beats it.
+- `supersedes` that names a missing record, leads back to itself, or names a record whose status is not `superseded`, and a `superseded` record that nothing supersedes, are errors. A type without that status cannot use `supersedes`.
 
 **Tests**: E-070 to E-076, each error above with its line, CRLF, a byte order mark, a custom type, and 5,000 records in about a second.
 
-**Acceptance criteria**: tests pass, a repository with no records gives the same output as before, and one with its own `docs/decisions` in another format gets no new error.
+**Acceptance criteria**: tests pass, a repository with no records gives the same output as before, and none without a `[records]` table can get a new error or warning.
 
-**Existing tests affected**: those that list the valid keys of `loadline.toml`.
+**Existing tests affected**: those that list the valid keys of `loadline.toml`, and the one in `tests/config.rs` that uses `records` as its unknown key.
 
 ## Part 2: links and citations
 
@@ -37,13 +49,13 @@ Tests with a time bound must leave room for the Intel macOS runner, where file s
 **Changes**
 
 - New module `src/citations.rs`: finds IDs in the text of every listed file, as whole words: a configured prefix, a hyphen and three or more digits. It reads each file once, skips binary files and those over 10 MiB, and gives the file and line of each. Part 3 uses it too.
-- It runs only if the repository has at least one record, so that `check` stays fast and quiet elsewhere.
-- Errors: a Markdown document that cites a missing record, and a broken relative link in a managed document. Managed means a record, an entry file or a file with a limit.
-- Warnings: code that cites a missing record, which may be unrelated text, and code that cites a superseded decision, naming its replacement.
+- `check` looks at citations, links and patterns only with a `[records]` table, so that it stays fast and quiet elsewhere. Only prefixes that have at least one record count.
+- Errors: a missing record cited in a managed document, and a broken relative link in one. Managed means a record, an entry file or a file with a limit.
+- Warnings: a missing record cited in any other file, code or not, which may be unrelated text (E-079), and code that cites a superseded decision, naming its replacement.
 - A pattern in `paths` of an open or active record that matches no file is an error. Patterns follow the rules of `[limits]` (D-017), so move that matching to where both can use it.
 - Links: use `pulldown-cmark`, which gives their places. Check only relative links to files, with percent-encoding and without the part after `#`. Leave headings, web addresses and absolute paths alone.
 
-**Tests**: E-077 to E-081, a citation next to punctuation and inside longer words, IDs in code blocks, links with spaces, brackets and headings, and links out of the repository. Measure 5,000 files with records.
+**Tests**: E-077 to E-081, a citation next to punctuation and inside longer words, IDs in code blocks, links with spaces, brackets and headings, links out of the repository, and a broken link in an AGENTS.md without the table, which says nothing. Measure 5,000 files with records.
 
 **Acceptance criteria**: tests pass, and `check` on 5,000 files with 500 records takes about a second.
 
@@ -60,11 +72,12 @@ Tests with a time bound must leave room for the Intel macOS runner, where file s
 - `loadline context <path>...`: open and active records that apply to files or folders, because a pattern in `paths` matches or the file cites them. For a folder, everything in it counts. A path that does not exist yet is fine, because agents create files.
 - Order: open, cited, most specific pattern, newest. Records that fit in `--limit` (4,000 tokens) are printed whole, and the rest are listed by ID, title and file, with how to see them. The list counts towards the limit, and is itself cut if it must be, with a count.
 - A cited record that is superseded leads to its replacement.
-- `--changed` uses files changed on this branch since it left the default branch, and in the working tree. Work out the default branch without the network, and say which was used. Every Git command starts from `git()` in `src/repo.rs`. Check that diff commands cannot run a program that the repository names (E-018): external diff, textconv, filters.
-- `--all` includes retired records. `--json` gives each record with why it applies.
+- `--changed` uses files changed on this branch since it left the default branch, and in the working tree. Work out the default branch without the network, and say which was used. Every Git command starts from `git()` in `src/repo.rs`. `git diff` and `git status` can run a filter that the repository's config names, which `git()` does not stop (E-083). Use `git diff-index`, `git diff-files` and `git ls-files`, and test that nothing runs. They may list files that were only touched, which does no harm here.
+- A record that is invalid is never left out in silence: it is listed first, with the advice to run `check`.
+- `--all` includes retired records. `--json` gives each record with why it applies, within the same limit, and lists those left out.
 - If nothing applies, say so and exit with 0.
 
-**Tests**: the order, the limit at its edges, a folder, a missing path, a path outside the repository, running from a subfolder, Windows separators, `--changed` with no commits, on the default branch, detached and in a shallow clone.
+**Tests**: the order, the limit at its edges, a folder, a missing path, a path outside the repository, running from a subfolder, Windows separators, `--changed` with deleted and renamed files, no commits, on the default branch, detached and in a shallow clone.
 
 **Acceptance criteria**: tests pass, output never goes over the limit, and nothing left out goes unmentioned.
 
@@ -78,7 +91,7 @@ Tests with a time bound must leave room for the Intel macOS runner, where file s
 
 **Changes**
 
-- `loadline show <id>...` prints records whole, in the order asked. An unknown ID is an error that names the nearest.
+- `loadline show <id>...` prints records whole, in the order asked. An unknown ID is named with the nearest, the others are still printed, and the exit code is 1.
 - `loadline status`: open records by ID and title, counts by type and status, and the files nearest or over their limits. Long lists are cut with a count.
 - Both take `--json`. An invalid record does not stop either, and the output says to run `check`.
 
@@ -96,15 +109,16 @@ Tests with a time bound must leave room for the Intel macOS runner, where file s
 
 **Changes**
 
-- `loadline new <type> "<title>"` with `--path`, `--status` and `--supersedes`, as in the specification. It takes the next ID free in the working tree and in every local and remote-tracking branch, without fetching. It prints the path, never overwrites a file, and never writes through a symlink or out of the repository.
+- `loadline new <type> "<title>"` with `--path`, `--status` and `--supersedes`, as in the specification. It takes the next ID above every record and every citation in the working tree, so that IDs in a log that has not been imported are never given out again (E-082), and above every record in local and remote-tracking branches, without fetching. It prints the path, never overwrites a file, and never writes through a symlink or out of the repository.
 - The title is quoted whenever YAML would read it differently (E-070, E-071), and the result is read back before it is written.
-- `--supersedes` changes only the status of the old record. Every other byte stays.
+- The first status of the open group is the default. `--supersedes` needs an active one, and changes only the status of the old record. Every other byte stays. Positions count characters, not bytes (D-026).
+- A `--path` that matches nothing yet is allowed, with a warning that `check` will fail until it does.
 - `_template.md` in the type's folder replaces the body.
-- `loadline renumber <file>` gives a record the next free ID, renames it, and lists citations of the old ID for review.
+- `loadline renumber <file>` gives a record the next free ID, renames it, and lists citations of the old ID for review. It refuses if no other record has the same ID, because every citation would then lead nowhere.
 
 **Tests**: hostile titles, names that Windows reserves, two branches that take one ID, a template, CRLF records, a folder that is a symlink, and a write that fails half way.
 
-**Acceptance criteria**: tests pass, and `check` passes straight after each command.
+**Acceptance criteria**: tests pass, and `check` passes straight after each command, unless the command said that it would not.
 
 **Existing tests affected**: none.
 

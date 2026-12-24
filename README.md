@@ -16,14 +16,16 @@ In early development. One command works so far. Its text may change in any versi
 
 Loadline needs [Git](https://git-scm.com). It runs on Linux, macOS and Windows, on both Intel or AMD and ARM processors.
 
-With the [GitHub CLI](https://cli.github.com):
+With the [GitHub CLI](https://cli.github.com), signed in with `gh auth login`:
 
 ```sh
 gh extension install LucasHolik/gh-loadline
 gh loadline check
 ```
 
-With Rust 1.88 or later, which gives you the command `loadline` that the examples below use:
+The examples below use `loadline`, so write `gh loadline` instead.
+
+With Rust 1.88 or later:
 
 ```sh
 cargo install loadline

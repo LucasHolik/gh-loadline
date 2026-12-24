@@ -173,11 +173,16 @@ None.
 
 - **Context**: closes D-003. Loadline needs a flat list of fields, the line of each mistake, and the place of a value so that it can change one without touching the rest.
 - **Options**: `saphyr` 0.4.1, `yaml-rust2` 0.13.2, or `saphyr-parser` 0.4.1, the part of `saphyr` that only reports what it reads.
-- **Choice**: `saphyr-parser`. Tried on 2026-12-24: it gives the line and the exact place of every value. It leaves values as text, so a title of `2024` or `no` stays as written, while the others turn them into numbers and booleans. Aliases are not expanded, so they cannot fill the memory. 200,000 open brackets were refused in under a millisecond, and 200,000 nested lists took 44. It brings `arraydeque` and `thiserror`, and `saphyr` itself would add several more. It works with Rust 1.85.
+- **Choice**: `saphyr-parser`. Tried on 2026-12-24: it gives the line and the exact place of every value. It leaves values as text, so a title of `2024` or `true` stays as written, while the others turn them into a number and a boolean. Aliases are not expanded, so they cannot fill the memory. 200,000 open brackets were refused in under a millisecond, and 200,000 nested lists took 44. It brings `arraydeque` and `thiserror`, and `saphyr` itself would add several more. It works with Rust 1.85.
+- **Take care**: positions count characters, not bytes, even where its own errors say "byte", and a byte order mark is one character. The place of a value includes its tag, and the last new line of a block.
 - **Decided by**: overseer, 2026-12-24.
 
-### D-027. What counts as a record
+### D-027. What counts as a record, and when `check` looks
 
-- **Context**: many repositories already have a `docs/decisions` folder in another format. `check` must not start to fail there.
-- **Choice**: a Markdown file in a type's folder, or in a folder below it, is a record if its frontmatter has an `id` with the prefix of the type. If only its name has such an ID, it is a malformed record, but that counts only where `loadline.toml` has a `[records]` table or the folder already has a record. Files whose names start with `_`, and any others, are left alone. No setup is needed: writing the first record is enough.
+- **Context**: many repositories already have a `docs/decisions` folder in another format, and `check` must never start to fail in one that has not asked for more than size limits. But a malformed record must not be skipped in silence either.
+- **ID**: the prefix of a type, a hyphen and three or more digits.
+- **Record**: a Markdown file in the folder of a type, or below it, that starts with a line `---` and has either a name that starts with an ID or a line `id:` in its frontmatter whose value starts with the prefix and a hyphen. That line is found in the text, before any YAML is read, so a mistake elsewhere cannot hide a record. `id: D-12` is therefore a record with an invalid ID. Files whose names start with `_`, and all others, are left alone.
+- **`check`** validates records, citations and links only if `loadline.toml` has a `[records]` table, which may be empty. Without it, `check` gives one note that there are records it does not check, and how to turn that on. This replaces "with a config or records" in the specification. With the table, a file whose name starts with an ID but that has no frontmatter is an error.
+- **`context`, `show`, `status` and `new`** need no table.
+- **Alternatives**: checking wherever records exist, which could fail a repository whose other tool uses `id: D-001`, or making the errors warnings there, which would give one kind of finding two severities (D-019).
 - **Decided by**: overseer, 2026-12-24.
