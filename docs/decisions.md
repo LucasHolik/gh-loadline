@@ -4,12 +4,7 @@ The starting decisions are in [spec.md](spec.md). This file records what has bee
 
 ## Open
 
-### D-003. Which YAML parser to use for frontmatter
-
-- **Context**: `serde_yaml` is no longer maintained. Needed at the start of phase 2.
-- **Findings, 2026-12-24** (crates.io and the RustSec database): `serde_yml` and `libyml` have advisories (RUSTSEC-2025-0068, RUSTSEC-2025-0067), so they are ruled out, as is `yaml-rust` (RUSTSEC-2024-0320). `serde_norway` and `serde_yaml_ng` are forks with no release since 2024. `saphyr` 0.4.1 (November 2026) and `yaml-rust2` 0.13.2 (November 2026) are active and small. `serde-saphyr` 3.1.0 (December 2026) is active, but much larger and needs Rust 1.89.
-- **Options**: one of the active parsers, or a small parser for a documented subset of YAML. The last adds no dependency, but would reject valid YAML that people write by hand.
-- **Leaning towards**: `saphyr`, reading into a generic value so that unknown fields are kept and errors can name a line. Compare it with `yaml-rust2` on error positions, nesting limits and dependency tree before closing this.
+None.
 
 ## Closed
 
@@ -23,6 +18,14 @@ The starting decisions are in [spec.md](spec.md). This file records what has bee
 
 - **Options**: a library with a thin binary, a workspace, or one binary crate.
 - **Choice**: one binary crate with internal modules. A public library would be an interface to keep stable that nobody has asked for. A library target can be added later without breaking anyone.
+- **Decided by**: overseer, 2026-12-24.
+
+### D-003. Which YAML parser to use for frontmatter
+
+- **Context**: `serde_yaml` is no longer maintained. Needed at the start of phase 2.
+- **Findings, 2026-12-24** (crates.io and the RustSec database): `serde_yml` and `libyml` have advisories (RUSTSEC-2025-0068, RUSTSEC-2025-0067), so they are ruled out, as is `yaml-rust` (RUSTSEC-2024-0320). `serde_norway` and `serde_yaml_ng` are forks with no release since 2024. `saphyr` 0.4.1 (November 2026) and `yaml-rust2` 0.13.2 (November 2026) are active and small. `serde-saphyr` 3.1.0 (December 2026) is active, but much larger and needs Rust 1.89.
+- **Options**: one of the active parsers, or a small parser for a documented subset of YAML. The last adds no dependency, but would reject valid YAML that people write by hand.
+- **Choice**: neither. See D-026.
 - **Decided by**: overseer, 2026-12-24.
 
 ### D-004. How to count estimated tokens
@@ -164,4 +167,17 @@ The starting decisions are in [spec.md](spec.md). This file records what has bee
 - **Choice**: a file over its limit gets no error of its own if it is a link to, or loads, another file that has an error, its limit is no stricter, and it would be within its limit without that file. The error of the other file names it, and JSON lists both under `files`. Copies of a text get an error each, because each has to be edited. A missing import that Git ignores is a note.
 - **Asking Git**: `git check-ignore --no-index`, once for all missing imports. With the index, one path inside a submodule makes Git refuse them all. It runs no program (E-018).
 - **Tests changed**: `the_target_is_measured` in `links_checked_out_as_files` expects one error that names the other three files, instead of four. `files_outside_the_repository_are_named_but_not_read` also expects the advice to correct the path. Tests of the note about large files have sizes to match 25,000 tokens (D-024).
+- **Decided by**: overseer, 2026-12-24.
+
+### D-026. Read frontmatter with saphyr-parser alone
+
+- **Context**: closes D-003. Loadline needs a flat list of fields, the line of each mistake, and the place of a value so that it can change one without touching the rest.
+- **Options**: `saphyr` 0.4.1, `yaml-rust2` 0.13.2, or `saphyr-parser` 0.4.1, the part of `saphyr` that only reports what it reads.
+- **Choice**: `saphyr-parser`. Tried on 2026-12-24: it gives the line and the exact place of every value. It leaves values as text, so a title of `2024` or `no` stays as written, while the others turn them into numbers and booleans. Aliases are not expanded, so they cannot fill the memory. 200,000 open brackets were refused in under a millisecond, and 200,000 nested lists took 44. It brings `arraydeque` and `thiserror`, and `saphyr` itself would add several more. It works with Rust 1.85.
+- **Decided by**: overseer, 2026-12-24.
+
+### D-027. What counts as a record
+
+- **Context**: many repositories already have a `docs/decisions` folder in another format. `check` must not start to fail there.
+- **Choice**: a Markdown file in a type's folder, or in a folder below it, is a record if its frontmatter has an `id` with the prefix of the type. If only its name has such an ID, it is a malformed record, but that counts only where `loadline.toml` has a `[records]` table or the folder already has a record. Files whose names start with `_`, and any others, are left alone. No setup is needed: writing the first record is enough.
 - **Decided by**: overseer, 2026-12-24.

@@ -38,4 +38,4 @@ Import this repository's own logs, replace the matching rules in AGENTS.md with 
 
 ### Later, only if wanted
 
-npm, a GitHub Action, Homebrew, and a Claude Code hook that supplies `context` when an agent opens a file.
+npm, a GitHub Action, Homebrew, and a Claude Code hook that supplies `context` when an agent opens a file. Default limits for skills and other agent files, such as `SKILL.md` (E-064).
