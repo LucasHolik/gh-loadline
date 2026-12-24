@@ -74,7 +74,10 @@ jobs:
         run: |
           id="$(cargo pkgid)" # Ends in #loadline@1.2.3 or #1.2.3.
           version="${id##*[#@]}"
-          published="$(.github/scripts/published-commit.sh "$version")"
+          if ! published="$(.github/scripts/published-commit.sh "$version")"; then
+            echo "::error::Could not find out from crates.io whether it has version $version. The reason is above. This is not about the change, so re-run this job."
+            exit 1
+          fi
           if [ -n "$published" ]; then
             echo "Version $version is already published, so it needs no new notes."
           else

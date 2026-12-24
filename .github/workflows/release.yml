@@ -222,7 +222,7 @@ jobs:
           # gh changes control characters in answers that are JSON.
           notes="$RUNNER_TEMP/release-notes.md"
           if ! gh api "repos/$GH_REPO/contents/docs/releases/$TAG.md?ref=$GITHUB_SHA" --jq .content | base64 --decode > "$notes" || [ ! -s "$notes" ]; then
-            echo "::error::The crate is published, but docs/releases/$TAG.md could not be read from commit $GITHUB_SHA. Re-run the failed jobs."
+            echo "::error::The crate is published, but docs/releases/$TAG.md could not be read from commit $GITHUB_SHA. Re-run the failed jobs. If that keeps failing, make release $TAG by hand on that commit, with the text of that file, and attach the 6 binaries of this run and a SHA256SUMS file of them."
             exit 1
           fi
 

@@ -251,6 +251,23 @@ fn the_best_records_come_first() {
     assert_eq!(applying(&sandbox, &repo, &["a.rs", "--all"]), expected);
 }
 
+/// An edge case that will stay as it is does not come before what needs attention or
+/// what the file cites, however well its pattern matches.
+#[test]
+fn an_accepted_edge_case_is_active() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    record(&repo, "E-001", "status: open\npaths: ['*']", "");
+    record(&repo, "D-001", "", "");
+    record(&repo, "E-002", "status: accepted\npaths: [a.rs]", "");
+    write(&repo, "a.rs", "// D-001");
+    let json = context_json(&sandbox, &repo, &["a.rs"]);
+    assert_eq!(ids(&json, "records"), ["E-001", "D-001", "E-002"]);
+    assert_eq!(json["records"][2]["status"], "accepted");
+    assert_eq!(json["records"][2]["group"], "active");
+    assert_eq!(json["retired_left_out"], 0);
+}
+
 /// Two records with one ID are a mistake, but either may be the one that matters.
 #[test]
 fn a_record_with_an_error_elsewhere_is_used() {
