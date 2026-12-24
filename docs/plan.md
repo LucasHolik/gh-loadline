@@ -47,7 +47,7 @@ Every part keeps the output rules in the specification: a passing check prints o
 
 ## Part 3: limits from `loadline.toml`
 
-**Status**: in progress
+**Status**: done
 
 **Goal**: a repository can set its own limits for any file.
 
@@ -80,9 +80,11 @@ Every part keeps the output rules in the specification: a passing check prints o
 - One internal list of findings, each with a severity (error, warning or note), a path, a message and a next step. Text and JSON are two renderings of it, so that phase 2 only adds findings.
 - `--json`: a stable, documented object with a `version` field, on stdout, including for a passing check. Exit codes do not change.
 - `--strict`: warnings fail. Notes never do.
+- Cap how many notes of one kind are printed, and say how many were left out and how to see them (E-039).
+- Pass on Git's warning about folders it could not read (E-031).
 - A note for other very large Markdown files. Choose the threshold in part 6. Files over a safe size are not read into memory (E-003).
 
-**Tests**: JSON parsed and checked for pass, fail, note and config error; E-002 and E-003.
+**Tests**: JSON parsed and checked for pass, fail, note and config error; E-002, E-003, E-031 and E-039. Two small gaps from the part 3 review: an unknown key 3 or 4 edits away from a valid one gets no suggestion, and a file whose first zero byte comes just after the sample of `tokens::is_binary`.
 
 **Acceptance criteria**: tests pass, and the JSON format is described in the README.
 
