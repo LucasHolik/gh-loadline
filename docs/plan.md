@@ -42,7 +42,7 @@ Tests with a time bound must leave room for the Intel macOS runner, where file s
 
 ## Part 2: links and citations
 
-**Status**: todo
+**Status**: in progress
 
 **Goal**: `check` finds links and citations that lead nowhere.
 
@@ -63,7 +63,7 @@ Tests with a time bound must leave room for the Intel macOS runner, where file s
 
 ## Part 3: `context`
 
-**Status**: todo
+**Status**: in progress
 
 **Goal**: one lookup from a path to every record that applies. This is the centre of Loadline, so give it the most care.
 

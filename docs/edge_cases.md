@@ -73,7 +73,7 @@ Entries that are not handled say in which phase that is expected, if any.
 - **E-062. AGENTS.md inside a skill, a template or vendored code.** Checked like any other, though agents may never load it. A key such as `".agents/**/AGENTS.md"` can set its own limit. Not handled further, low priority.
 - **E-063. An entry file in the wrong case, such as `claude.md`.** Not checked, without a word. Agents find it on macOS and Windows but not on Linux. Not handled, low priority.
 - **E-064. Skills, rules and commands, such as `SKILL.md`.** Not checked by default. `SKILL.md` was in 188 of 309 repositories, and is the best candidate for a new default. Any of them can have a limit in `loadline.toml`.
-- **E-067. An import that a sparse checkout left out.** Reported as missing, with advice to correct the path. Not handled, low priority.
+- **E-067. An import that a sparse checkout left out.** Reported as missing, with advice to correct the path. Not handled for imports, low priority. For patterns, links and citations such files exist: `files_that_a_sparse_checkout_left_out_exist`.
 - **E-068. A named pipe as `core.excludesFile`.** Git waits for it for ever, and so does Loadline. A clone cannot bring that setting with it. Not handled, no plan to.
 
 ## Releases
@@ -98,14 +98,19 @@ Numbers in brackets are parts of phase 2 in `docs/plan.md`.
 - **E-074. Frontmatter that never ends, or a rule (`---`) in the body.** Only a first line of `---` starts it. Handled: `frontmatter_that_is_not_valid_names_the_line`.
 - **E-075. A `docs/decisions` folder in another format, or another tool's records with the same kind of ID.** `check` never fails because of either without a `[records]` table (D-027). Handled: `without_the_table_there_is_one_note_and_nothing_else`, `decisions_in_another_format_are_left_alone`.
 - **E-076. Hostile YAML, such as deep nesting, aliases and tags.** An error, quickly and in little memory. Handled: `hostile_yaml_is_read_quickly`.
-- **E-077. Text that looks like an ID, such as `COVID-019` or `RFD-0123`.** Not a citation, because the prefix is part of a longer word. `B-737` in code is why a missing record is only a warning there. Not handled (2).
-- **E-078. IDs in records and documents that are examples, as in this project's own specification.** An ID in a code span or block is not checked in Markdown. Not handled (2).
-- **E-079. Generated and vendored files full of text like IDs, such as `B-737`.** At most a warning, because they are not managed documents, and only if that type has a record. Not handled (2).
-- **E-080. Links with percent-encoding, spaces, brackets or a different letter case.** Read as GitHub does. A link that differs only in case is broken, because it is on GitHub and Linux. Not handled (2).
-- **E-081. Links out of the repository.** Not read, and not called broken. Not handled (2).
-- **E-082. Records next to a log that has not been imported.** `new` never gives out an ID that the log uses. With a `[records]` table, managed documents that cite entries of the log get errors, so the table should come after `import` (phase 3). Not handled (2, 5).
+- **E-077. Text that looks like an ID, such as `COVID-019` or `RFD-0123`.** Not a citation, because the prefix is part of a longer word. `B-737` in code is why a missing record is only a warning there. Handled: `an_id_is_a_whole_word`.
+- **E-078. IDs in records and documents that are examples, as in this project's own specification.** An ID in a code span or block is not checked in Markdown. Handled: `code_in_markdown_cites_nothing`, `backticks_around_an_id_work_everywhere_in_a_document`.
+- **E-079. Generated and vendored files full of text like IDs, such as `B-737`.** At most a warning, because they are not managed documents, and only if that type has a record. Handled: `text_that_only_looks_like_a_citation_is_left_alone`. Nothing can silence such a warning in code yet, so `--strict` fails for ever on one.
+- **E-080. Links with percent-encoding, spaces, brackets or a different letter case.** Read as GitHub does. A link that differs only in case is broken, because it is on GitHub and Linux. Handled: `links_that_lead_to_files_are_fine`, `a_link_in_the_wrong_case_is_broken_everywhere`.
+- **E-081. Links out of the repository.** Not read, and not called broken. Handled: `links_that_are_not_to_files_here_are_left_alone`.
+- **E-082. Records next to a log that has not been imported.** `new` never gives out an ID that the log uses. With a `[records]` table, managed documents that cite entries of the log get errors, so the table should come after `import` (phase 3). Not handled (5).
 - **E-083. A filter named in the repository's config.** Git runs it whenever it compares the content of a file on disk. `git diff`, `git status` and `git ls-files -m` do. So do `git diff-index` and `git diff-files`, if a file is as new as the index, when looking for renames, and inside submodules (tried with Git 2.43). `git ls-files` with `--stage` or `--others`, the only listings Loadline uses today, does not. Not handled (3).
 - **E-084. A mistyped optional field, such as `path:` or `supercedes:`.** An unknown field, which is allowed, so nothing is said. Not handled, low priority.
 - **E-085. A mistyped `folder` in `[records.<type>]`.** No file is in it, so nothing is said. Not handled, low priority.
 - **E-086. A record with several paths, through symlinks.** One record, not a duplicate. Handled: `a_record_with_several_paths_is_no_duplicate`. A symlink to a folder is ignored.
 - **E-087. Thousands of records near 10 MiB each.** The text of every record stays in memory. Not handled, low priority.
+- **E-088. Links to files that a site generator makes, and that Git ignores.** Broken for everyone who has not built the site, so an error in a document with a limit. Handled: `a_link_to_an_ignored_file_is_broken`.
+- **E-089. Links into submodules and nested repositories.** Not checked, even if they are not cloned. Handled: `links_into_other_repositories_are_left_alone`.
+- **E-090. Links in raw HTML, such as `<img src>`, and headings after a `#`.** Not checked. Not handled, low priority.
+- **E-091. A link such as `main.rs:12`, without a folder.** Reads as a web address, so nothing is said. With a folder, the error says to write `#L12`: `a_link_to_a_line_says_how_to_write_it`.
+- **E-092. An address without `https://`, such as `www.example.com/D-101`.** GitHub links it, but its ID counts as a citation. Not handled, low priority.
