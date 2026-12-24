@@ -878,6 +878,35 @@ mod links_checked_out_as_files {
         }
     }
 
+    /// Following a chain of any length from each of its links would be slow.
+    #[test]
+    fn a_chain_of_more_than_40_links_is_a_problem() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        write(&repo, "AGENTS.md", "x".repeat(400));
+        let mut links = vec![
+            ("CLAUDE.md".to_owned(), "link-1".to_owned()),
+            ("GEMINI.md".to_owned(), "link-2".to_owned()),
+            ("link-40".to_owned(), "AGENTS.md".to_owned()),
+        ];
+        links.extend((1..40).map(|link| (format!("link-{link}"), format!("link-{}", link + 1))));
+        // One command for all, because starting Git is slow on Windows. Git does
+        // not check that this object exists.
+        let mut update = vec!["update-index".to_owned(), "--add".to_owned()];
+        for (path, target) in &links {
+            write(&repo, path, target);
+            let entry = format!("120000,{},{path}", "1".repeat(40));
+            update.extend(["--cacheinfo".to_owned(), entry]);
+        }
+        let update: Vec<_> = update.iter().map(String::as_str).collect();
+        sandbox.git(&repo, &update);
+        let run = check(&sandbox, &repo);
+        assert_problem(&run, &["CLAUDE.md cannot be measured", "too many levels"]);
+        let last = run.stdout.lines().last().unwrap();
+        assert!(last.starts_with("failed: 1 problem,"), "{run:?}");
+        assert!(last.contains("GEMINI.md 100 tokens"), "{run:?}");
+    }
+
     /// Asking Git what a link held starts a process, which is slow.
     #[test]
     fn git_is_asked_about_a_loop_only_once_per_file() {
