@@ -65,7 +65,7 @@ $ loadline check
 ok: AGENTS.md 2,900 of 3,000 tokens, CLAUDE.md 2,903 of 4,000 tokens with 1 import, docs/plan.md 2,320 of 5,000 tokens and 1 more (estimated)
 ```
 
-A mistake in `loadline.toml` stops the check with exit code 2, and the message gives the line. A key that matches no file only gets a note, with or without wildcards. So does a key that names a folder instead of the files in it, and a `loadline.toml` that Git ignores, which still applies, because other machines would not have it. A key that matches files but always loses to a more specific one gets no note.
+A mistake in `loadline.toml` stops the check with exit code 2, and the message gives the line. A key that matches no file only gets a warning, with or without wildcards. So does a key that names a folder instead of the files in it, and a `loadline.toml` that Git ignores, which still applies, because other machines would not have it. A key that matches files but always loses to a more specific one gets no warning.
 
 ### Imports
 
@@ -76,17 +76,47 @@ Agents such as Claude Code and Gemini CLI replace `@docs/rules.md` in an entry f
 - Up to four imports in a row are followed. Each file counts once for each entry file, and files that Git ignores count too.
 - Imports are not followed from `.github/copilot-instructions.md`, because Copilot does not document them.
 
-A line starting with `note:` names each import that is not counted, and why. Examples are a missing Markdown file, a binary file, and anything in the home folder or elsewhere outside the repository. Notes do not make the check fail. Other text after an `@` that matches no file, such as `@name`, is ignored.
+Each import that is not counted is named, with the reason. One that is probably a mistake, such as a missing Markdown file, is a warning. One in the home folder, or elsewhere outside the repository, is a note. Other text after an `@` that matches no file, such as `@name`, is ignored.
+
+### Errors, warnings and notes
+
+- `error:` fails the check. A file is over its limit, or cannot be measured.
+- `warning:` is probably a mistake that somebody can fix. It fails the check only with `--strict`, which suits CI.
+- `note:` is only information, such as very large Markdown files that have no limit. It never fails the check.
+
+At most ten of each kind are shown, and a line says how many more there are. `--json` has them all.
+
+Loadline reads no file over 10 MiB. A larger text file is an error if it has a limit or an entry file imports it.
 
 | Exit code | Meaning |
 | --- | --- |
 | 0 | Everything is fine, or there is nothing to check |
-| 1 | Problems were found |
+| 1 | Errors were found, or warnings with `--strict` |
 | 2 | Wrong usage, a mistake in `loadline.toml`, or a failure such as no Git repository |
+
+### JSON
+
+`loadline check --json` prints one JSON object on one line, even if the check cannot run. Only wrong usage of the command line prints none. The exit codes are the same.
+
+| Field | Meaning |
+| --- | --- |
+| `version` | The version of this format, now 1. It changes only if a field or kind is removed or changes meaning. New ones may appear without it, so ignore any that you do not know. |
+| `status` | `passed`, `failed`, or `error` if the check could not run. |
+| `findings` | Each has a `severity`, a `kind`, a `message` and a `next_step`. Most have the `path` of the file to change. Those about an import have the `import`, without the `@` or the punctuation after it, and those about a limit in `loadline.toml` have the `line`. |
+| `files` | The `path`, `tokens`, `limit` and `import_count` of each file measured. `tokens` includes the imports. A file is left out if its size is unknown, because it or something it imports is too large to read. |
+| `binary_files_skipped` | How many binary files only a key with a wildcard matched. |
+| `error` | Only with the status `error`, in place of the last three. It has a `message`, and for a mistake in `loadline.toml` also the `path` and usually the `line`. |
+
+Fields that do not apply are left out. A `path` is the real one, except that bytes that are not Unicode are replaced. A `message` has control characters replaced, so that it is safe to print.
+
+| Severity | Kinds |
+| --- | --- |
+| `error` | `file-over-limit`, `file-too-large-to-read`, `file-unreadable`, `import-too-large-to-read` |
+| `warning` | `import-missing`, `import-broken-link`, `import-backslash`, `import-too-deep`, `import-not-a-file`, `import-unreadable`, `limit-matches-nothing`, `limit-on-folder`, `config-ignored` |
+| `note` | `import-binary`, `import-from-home`, `import-from-outside`, `large-file`, `git-warning` |
 
 ## Not done yet
 
-- Output for other programs to read, such as JSON.
 - Checks of structure and links.
 
 The [rough plan](https://github.com/LucasHolik/gh-loadline/blob/main/docs/rough_plan.md) says what is coming, and the [specification](https://github.com/LucasHolik/gh-loadline/blob/main/docs/spec.md) says how it should behave.

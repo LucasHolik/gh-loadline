@@ -8,22 +8,24 @@ Loadline is one Rust crate that builds one binary, `loadline`. It has no library
 
 | Module | Responsibility | Interface |
 | --- | --- | --- |
-| `src/main.rs` | Parses the command line, prints the result and chooses the exit code: 0 fine, 1 problems found, 2 wrong usage or failure. | none |
-| `src/check.rs` | The `check` command. Measures every file that has a limit, and words each problem and note. | `run(&Repo, &Config) -> Report`. `Report::passed()`, and `Display` gives the text to print. |
-| `src/config.rs` | Reads `loadline.toml`, holds the defaults, and decides which limit applies to a file (D-017). The only module that knows the format or the precedence rule. | `Config::load(&Repo)`, `limit_for(&FilePath) -> Option<Limit>`, `notes()`, `has_file()` |
+| `src/main.rs` | Parses the command line, prints the result as text or JSON, and chooses the exit code: 0 fine, 1 problems found, 2 wrong usage or failure. | none |
+| `src/check.rs` | The `check` command. Measures every file that has a limit, words what it finds, and writes the last line of the report. | `run(&Repo, &Config, strict) -> Report`. `Report::passed()`, `to_json()`, and `Display` for the text. |
+| `src/findings.rs` | Everything a command finds, as text or JSON. A finding's `Kind` decides its severity and its name in JSON (D-019). The only module that knows how many are shown and in what order. | `Finding::new(kind, message, next_step)` with `in_file`, `on_line` and `about_import`. `Findings::add`, `add_group` for several on one line of text, `count(severity)`, `to_json()` and `Display`. |
+| `src/json.rs` | Writes JSON that is safe to print in a terminal (D-020). | `Value`, which displays as JSON, and `document(status, fields)` for the object that a command prints. |
+| `src/config.rs` | Reads `loadline.toml`, holds the defaults, and decides which limit applies to a file (D-017). The only module that knows the format or the precedence rule. | `Config::load(&Repo)`, `limit_for(&FilePath) -> Option<Limit>`, `findings()`, `has_file()` |
 | `src/entry.rs` | The names of the files that agents load without being asked, and which of them follow imports. | `NAMES`, `COPILOT_FILE`, `loads_imports(path)` |
-| `src/imports.rs` | Finds everything an agent loads with an entry file, by following `@path` imports (D-015). Reads each file once per run. | `Imports::new(&Repo)`, `follow(entry) -> Result<Load, ReadError>`. `Load` has the files counted, those not counted and why, and `tokens()`. |
-| `src/repo.rs` | The only module that runs Git or reads the repository's files. Finds the working tree, lists its files, and refuses to read anything outside it. Its `git()` function holds the protections that stop Git running programs named by the repository (E-018). | `Repo::discover()`, `Repo::files() -> &[FilePath]`, `Repo::locate(path) -> Result<FilePath, ReadError>` for the real file after symlinks, `Repo::read(path) -> Result<Vec<u8>, ReadError>`. `FilePath` displays as text that is safe to print. |
+| `src/imports.rs` | Finds everything an agent loads with an entry file, by following `@path` imports (D-015). Reads each file once per run. | `Imports::new(&Repo)`, `follow(entry) -> Result<Load, ReadError>`. `Load` has the files counted, those not counted and why, those too large to read, and `tokens()`. |
+| `src/repo.rs` | The only module that runs Git or reads the repository's files. Finds the working tree, lists its files, and refuses to read anything outside it. It reads at most 10 MiB of a file. Its `git()` function holds the protections that stop Git running programs named by the repository (E-018). | `Repo::discover()`, `Repo::files() -> &[FilePath]`, `Repo::locate(path) -> Result<FilePath, ReadError>` for the real file after symlinks, `Repo::read(path) -> Result<Vec<u8>, ReadError>`, `Repo::size(path)`, `Repo::git_warnings()`. `FilePath` displays as text that is safe to print. |
 | `src/tokens.rs` | Estimates tokens the same way on every platform (D-004). | `estimate(&[u8]) -> usize` |
-| `src/text.rs` | Makes text from outside safe to print, and formats numbers. | `printable(&str)`, `thousands(usize)` |
+| `src/text.rs` | Makes text from outside safe to print, and formats numbers. | `printable(&str)`, `is_unsafe(char)`, `thousands(usize)` |
 
-`main` opens a `Repo`, loads its `Config` and passes both to `check::run`, which finds the files in `Repo::files` that have a limit. Entry files go through `Imports`, which gives their load. Other files are measured alone. `Imports` reads through `Repo` and measures with `tokens::estimate`.
+`main` opens a `Repo`, loads its `Config` and passes both to `check::run`, which finds the files in `Repo::files` that have a limit. Entry files go through `Imports`, which gives their load. Other files are measured alone. Markdown files without a limit are only looked at to note the very large ones. `Imports` reads through `Repo` and measures with `tokens::estimate`.
 
-Two rules keep this safe. Files are read only through `Repo`, and any text that came from the repository, the file system or Git passes through `text::printable` before it is printed.
+Two rules keep this safe. Files are read only through `Repo`, and any text that came from the repository, the file system or Git passes through `text::printable` before it is printed, or through `json`, which escapes the same characters.
 
 ## Tests
 
-`tests/check.rs` and `tests/cli.rs` run the built binary. `tests/common/mod.rs` provides `Sandbox`, which makes temporary repositories cut off from the Git settings of whoever runs the tests. Unit tests sit in the modules.
+The files in `tests/` run the built binary. `tests/common/mod.rs` provides `Sandbox`, which makes temporary repositories cut off from the Git settings of whoever runs the tests. Unit tests sit in the modules.
 
 ## Workflows
 

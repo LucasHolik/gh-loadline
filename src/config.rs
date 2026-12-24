@@ -12,10 +12,12 @@ use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
 use crate::entry;
+use crate::findings::{Finding, Kind as FindingKind};
 use crate::repo::{FilePath, ReadError, Repo};
 use crate::text::printable;
 
-const FILE: &str = "loadline.toml";
+/// The path of the config from the top of the repository.
+pub const FILE: &str = "loadline.toml";
 /// The version of the file's format, not of Loadline.
 const VERSION: usize = 1;
 const KEYS: [&str; 2] = ["version", "limits"];
@@ -26,7 +28,7 @@ const DEFAULT_LIMIT: usize = 4_000;
 pub struct Config {
     /// For each listed file that has one.
     limits: HashMap<FilePath, Limit>,
-    notes: Vec<String>,
+    findings: Vec<Finding>,
     has_file: bool,
 }
 
@@ -92,7 +94,7 @@ impl Config {
         Ok(Self {
             limits,
             has_file: entries.is_some(),
-            notes: entries.map_or_else(Vec::new, |entries| notes(repo, &entries, &matched)),
+            findings: entries.map_or_else(Vec::new, |entries| review(repo, &entries, &matched)),
         })
     }
 
@@ -102,9 +104,9 @@ impl Config {
         self.limits.get(path).copied()
     }
 
-    /// Settings that may not do what their author meant, as text to print.
-    pub fn notes(&self) -> &[String] {
-        &self.notes
+    /// Settings that may not do what their author meant.
+    pub fn findings(&self) -> &[Finding] {
+        &self.findings
     }
 
     /// Whether the repository has a config, rather than only the defaults.
@@ -177,51 +179,65 @@ fn apply(
 }
 
 /// Finds settings that may not do what their author meant.
-fn notes(repo: &Repo, entries: &[Entry], matched: &HashSet<usize>) -> Vec<String> {
+fn review(repo: &Repo, entries: &[Entry], matched: &HashSet<usize>) -> Vec<Finding> {
     let files: HashSet<&Path> = repo.files().iter().map(AsRef::as_ref).collect();
     let folders: HashSet<&Path> = files
         .iter()
         .flat_map(|file| file.ancestors().skip(1))
         .collect();
-    let mut notes = Vec::new();
+    let mut findings = Vec::new();
     if !files.contains(Path::new(FILE)) {
-        notes.push(format!(
+        let message = format!(
             "Git ignores {FILE}, or has it with other upper and lower case letters, so other \
-             machines may use the default limits. Commit it with exactly this name."
-        ));
+             machines may use the default limits."
+        );
+        let next_step = "Commit it with exactly this name.";
+        findings.push(Finding::new(FindingKind::ConfigIgnored, message, next_step).in_file(FILE));
     }
     for (index, Entry { line, key, .. }) in entries.iter().enumerate() {
         let is_glob = key.contains('*');
         // Git lists a symlink to a folder as a file, so this comes first.
-        let problem = if !is_glob && matches!(repo.locate(key), Err(ReadError::Folder)) {
+        let (kind, problem, next_step) = if !is_glob
+            && matches!(repo.locate(key), Err(ReadError::Folder))
+        {
             if folders.contains(Path::new(key)) {
-                format!(
-                    "is a folder, so its limit applies to no file. Write \"{key}/**\" to limit \
-                     each file in it."
+                (
+                    FindingKind::LimitOnFolder,
+                    "is a folder, so its limit applies to no file.",
+                    format!("Write \"{key}/**\" to limit each file in it."),
                 )
             } else {
-                "is a folder, and Loadline checks no file under that path. Correct any upper and \
-                 lower case. If it is a symlink, write the path that it leads to. If it is a \
-                 submodule, put the limit in a loadline.toml inside it. Otherwise, remove the \
-                 line."
-                    .to_owned()
+                (
+                    FindingKind::LimitOnFolder,
+                    "is a folder, and Loadline checks no file under that path.",
+                    "Correct any upper and lower case. If it is a symlink, write the path that it \
+                     leads to. If it is a submodule, put the limit in a loadline.toml inside it. \
+                     Otherwise, remove the line."
+                        .to_owned(),
+                )
             }
         } else if matched.contains(&index) {
             continue;
-        } else if is_glob {
-            "matches no file. Correct it, including upper and lower case, or remove the line. `*` \
-             stays within one file or folder name, and `**` is any number of folders. Files that \
-             Git ignores, and those in submodules or symlinked folders, are not checked."
-                .to_owned()
         } else {
-            "matches no file. Correct the path, including upper and lower case, or remove the \
-             line. Files that Git ignores, and those in submodules or symlinked folders, are not \
-             checked."
-                .to_owned()
+            let next_step = if is_glob {
+                "Correct it, including upper and lower case, or remove the line. `*` stays within \
+                 one file or folder name, and `**` is any number of folders. Files that Git \
+                 ignores, and those in submodules or symlinked folders, are not checked."
+            } else {
+                "Correct the path, including upper and lower case, or remove the line. Files that \
+                 Git ignores, and those in submodules or symlinked folders, are not checked."
+            };
+            (
+                FindingKind::LimitMatchesNothing,
+                "matches no file.",
+                next_step.to_owned(),
+            )
         };
-        notes.push(printable(&format!("{FILE}:{line}: \"{key}\" {problem}")));
+        let message = printable(&format!("{FILE}:{line}: \"{key}\" {problem}"));
+        let finding = Finding::new(kind, message, printable(&next_step));
+        findings.push(finding.in_file(FILE).on_line(*line));
     }
-    notes
+    findings
 }
 
 /// Reads the file's text into the limits that it sets.
@@ -230,8 +246,11 @@ fn parse(contents: &[u8]) -> Result<Vec<Entry>, ConfigError> {
         line: Some(line_at(contents, error.valid_up_to())),
         message: "this line is not valid UTF-8. Save the file as UTF-8.".to_owned(),
     })?;
+    // Counting the lines before every key would be slow in a long file.
+    let line_ends: Vec<usize> = text.match_indices('\n').map(|(end, _)| end).collect();
+    let line_of = |span: Range<usize>| line_ends.partition_point(|&end| end < span.start) + 1;
     let error_at = |span: Range<usize>, message: String| ConfigError {
-        line: Some(line_at(contents, span.start)),
+        line: Some(line_of(span)),
         message,
     };
     let document = DeTable::parse(text).map_err(|error| {
@@ -299,7 +318,7 @@ fn parse(contents: &[u8]) -> Result<Vec<Entry>, ConfigError> {
                     let tokens = limit(key.get_ref(), is_quoted, value.get_ref())
                         .map_err(|message| error_at(key.span(), message))?;
                     entries.push(Entry {
-                        line: line_at(contents, key.span().start),
+                        line: line_of(key.span()),
                         key: key.get_ref().to_string(),
                         tokens,
                     });
@@ -491,6 +510,13 @@ fn check_key(key: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+impl ConfigError {
+    /// The line of `FILE` that has the mistake, if it is on one.
+    pub fn line(&self) -> Option<usize> {
+        self.line
+    }
 }
 
 impl fmt::Display for ConfigError {
