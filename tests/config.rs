@@ -112,7 +112,11 @@ fn nothing_to_check_mentions_the_config() {
     limits(&repo, "\"docs/**\" = 100");
     assert_ok(
         &check(&sandbox, &repo),
-        "ok: nothing to check, because this repository has no AGENTS.md, CLAUDE.md, GEMINI.md \
+        "note: loadline.toml:4: \"docs/**\" matches no file. Correct it, including upper and \
+         lower case, or remove the line. `*` stays within one file or folder name, and `**` is \
+         any number of folders. Files that Git ignores, and those in submodules or symlinked \
+         folders, are not checked.\n\
+         ok: nothing to check, because this repository has no AGENTS.md, CLAUDE.md, GEMINI.md \
          or .github/copilot-instructions.md, and no text file matches a limit in loadline.toml \
          (files that Git ignores are not checked)",
     );
@@ -276,6 +280,34 @@ fn binary_files_are_skipped_unless_a_key_names_them() {
     );
 }
 
+/// E-002. Such a key may match several files, so it does not name one.
+#[test]
+fn a_glob_that_ends_in_a_full_name_skips_binary_files() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    write(&repo, "a.md", "x");
+    write(&repo, "docs/logo.png", b"\x89PNG\0".repeat(100));
+    limits(&repo, "\"a.md\" = 10\n\"**/logo.png\" = 10");
+    assert_ok(
+        &check(&sandbox, &repo),
+        "ok: a.md 1 token (limit 10, estimated, 1 binary file skipped)",
+    );
+}
+
+/// Agents look for the exact name, so this is an ordinary file.
+#[test]
+fn an_entry_file_name_in_lower_case_follows_no_imports() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    write(&repo, "rules.md", "x".repeat(400));
+    write(&repo, "agents.md", "@rules.md");
+    limits(&repo, "\"agents.md\" = 10");
+    assert_ok(
+        &check(&sandbox, &repo),
+        "ok: agents.md 3 tokens (limit 10, estimated)",
+    );
+}
+
 /// E-010.
 #[test]
 fn a_subfolder_uses_the_config_at_the_top() {
@@ -315,32 +347,66 @@ fn a_byte_order_mark_and_windows_line_endings_are_fine() {
 }
 
 #[test]
-fn an_exact_key_that_matches_no_file_is_a_note() {
+fn a_key_that_matches_no_file_is_a_note() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo("repo");
     write(&repo, "AGENTS.md", "x");
     write(&repo, "docs/plan.md", "x");
     write(&repo, "ignored.md", "x");
     write(&repo, ".gitignore", "ignored.md");
-    // A glob may match nothing yet, so only the rest are likely to be mistakes.
+    // The last three match, although only one of them sets the limit.
     limits(
         &repo,
         "\"docs/plna.md\" = 9\n\"agents.md\" = 9\n\"ignored.md\" = 9\n\"docs\" = 9\n\
-         \"later/*.md\" = 9\n\"[later]/**\" = 9",
+         \"doc/**\" = 9\n\"[later]/*.md\" = 9\n\
+         \"docs/plan.md\" = 4000\n\"docs/**\" = 9\n\"**/plan.md\" = 9",
     );
     let run = check(&sandbox, &repo);
     assert_eq!(run.code, Some(0));
     let lines: Vec<_> = run.stdout.lines().collect();
-    assert_eq!(lines.len(), 5, "{lines:?}");
+    assert_eq!(lines.len(), 7, "{lines:?}");
     for (line, start) in lines.iter().zip([
         "note: loadline.toml:4: \"docs/plna.md\" matches no file. Correct the path",
         "note: loadline.toml:5: \"agents.md\" matches no file. ",
         "note: loadline.toml:6: \"ignored.md\" matches no file. ",
         "note: loadline.toml:7: \"docs\" is a folder, so its limit applies to no file. \
          Write \"docs/**\"",
-        "ok: AGENTS.md 1 token (limit 4,000, estimated)",
+        "note: loadline.toml:8: \"doc/**\" matches no file. Correct it, ",
+        "note: loadline.toml:9: \"[later]/*.md\" matches no file. ",
+        "ok: AGENTS.md 1 token, docs/plan.md 1 token (limit 4,000, estimated)",
     ]) {
         assert!(line.starts_with(start), "{start:?} does not start {line:?}");
+    }
+}
+
+/// Asserts that a key names a folder where `/**` would not help either.
+#[track_caller]
+fn assert_folder_without_files(sandbox: &Sandbox, repo: &Path, key: &str) {
+    limits(repo, &format!("\"{key}\" = 9"));
+    let run = check(sandbox, repo);
+    let note = format!(
+        "note: loadline.toml:4: \"{key}\" is a folder, and Loadline checks no file under that path. "
+    );
+    assert!(run.stdout.starts_with(&note), "{run:?}");
+    assert!(!run.stdout.contains("/**"), "{run:?}");
+}
+
+#[test]
+fn a_folder_without_files_to_check_is_not_given_a_glob() {
+    let sandbox = Sandbox::new();
+    let library = sandbox.repo("library");
+    write(&library, "AGENTS.md", "x");
+    sandbox.commit(&library);
+    let repo = sandbox.repo("repo");
+    write(&repo, "AGENTS.md", "x");
+    write(&repo, "ignored/a.md", "x");
+    write(&repo, ".gitignore", "ignored");
+    // By default, Git does not clone submodules from a local path.
+    let allow = ["-c", "protocol.file.allow=always"];
+    let add = ["submodule", "--quiet", "add", "../library", "module"];
+    sandbox.git(&repo, &[&allow[..], &add[..]].concat());
+    for key in ["ignored", "module"] {
+        assert_folder_without_files(&sandbox, &repo, key);
     }
 }
 
@@ -407,6 +473,73 @@ fn mistakes_in_the_config_name_the_line_and_the_next_step() {
         write(&repo, "loadline.toml", config);
         assert_failure(&check(&sandbox, &repo), expected);
     }
+}
+
+#[test]
+fn a_byte_order_mark_does_not_move_the_line_of_a_mistake() {
+    for (config, line) in [
+        ("version = = 1", 1),
+        ("vresion = 1", 1),
+        ("version = 1\n[limits", 2),
+        ("version = 1\n[limits]\n\"a.md\" = 0", 3),
+        ("version = 1\n[limits]\n\"a.md\" = 5,000", 3),
+    ] {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        write(&repo, "loadline.toml", format!("\u{feff}{config}"));
+        let place = format!("loadline.toml:{line}: ");
+        assert_failure(&check(&sandbox, &repo), &[&place]);
+    }
+}
+
+#[test]
+fn only_a_similar_key_is_suggested() {
+    for (config, suggestion) in [
+        ("VERSION = 1", Some("Did you mean `version`?")),
+        ("version = 1\n[LIMITS]", Some("Did you mean `limits`?")),
+        ("version = 1\n[Limit]", Some("Did you mean `limits`?")),
+        ("version = 1\n[records]", None),
+        ("version = 1\n[RECORDS]", None),
+    ] {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        write(&repo, "loadline.toml", config);
+        let run = check(&sandbox, &repo);
+        assert_failure(&run, &["unknown key", suggestion.unwrap_or("only keys")]);
+        assert_eq!(
+            run.stderr.contains("Did you mean"),
+            suggestion.is_some(),
+            "{run:?}"
+        );
+    }
+}
+
+#[test]
+fn a_number_with_commas_is_told_to_use_digits() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    for value in ["5,000", "5,000,000 # tokens"] {
+        limits(&repo, &format!("\"a.md\" = {value}"));
+        let expected = ["toml:4: ", "digits only, such as `5000` or `5_000`"];
+        assert_failure(&check(&sandbox, &repo), &expected);
+    }
+    // Another mistake with a comma.
+    limits(&repo, "\"a.md\" = 5, \"b.md\" = 6");
+    let run = check(&sandbox, &repo);
+    assert_failure(&run, &["toml:4: ", "A limit is a line such as"]);
+}
+
+#[test]
+fn a_table_for_a_folder_is_told_to_use_full_paths() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    write(
+        &repo,
+        "loadline.toml",
+        "version = 1\n[limits.\"docs\"]\n\"plan.md\" = 5",
+    );
+    let expected = ["toml:2: ", "\"docs\"", "full path as one key"];
+    assert_failure(&check(&sandbox, &repo), &expected);
 }
 
 #[test]
@@ -538,6 +671,18 @@ mod symlinks {
                 &["loadline.toml cannot be read: ", expected],
             );
         }
+    }
+
+    /// Git lists such a link as a file.
+    #[test]
+    fn a_link_to_a_folder_is_not_given_a_glob() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        write(&repo, "docs/a.md", "x");
+        symlink("docs", repo.join("link")).unwrap();
+        assert_folder_without_files(&sandbox, &repo, "link");
+        sandbox.commit(&repo);
+        assert_folder_without_files(&sandbox, &repo, "link");
     }
 
     #[test]

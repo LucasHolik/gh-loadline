@@ -58,7 +58,7 @@ Every part keeps the output rules in the specification: a passing check prints o
 - The most specific key wins: an exact path, then a glob whose last part names the file without a wildcard (`**/AGENTS.md`), then any other glob. Between two of the same kind, the one with more literal characters wins, then a user's key beats a default, then the smaller limit wins.
 - A file matched by a limit is checked even if it is not Markdown. Entry files include their imports, and other files do not.
 - Errors in the config exit with 2, because the check could not run. They name the file, the line, the problem and the next step: invalid TOML, an unknown key (with the nearest valid one), a missing or newer `version`, a bad glob, a key with backslashes, a limit that is not a positive whole number.
-- An exact key that matches no file is a note, because it is often a typing mistake.
+- A key that matches no file is a note, because it is often a typing mistake. This includes globs.
 - `Config` is loaded once in `main` and passed to `check`. `Report` no longer holds a single limit, so each problem names the limit that applies to it, and the passing line stays short.
 - This repository gets a `loadline.toml` with the limits in AGENTS.md section 5, and CI runs `cargo run -- check`.
 - New dependencies: `toml`, only its parser, and `globset` (D-018).
@@ -100,7 +100,7 @@ Every part keeps the output rules in the specification: a passing check prints o
 - Asset names end in gh's `OS-ARCHITECTURE` suffix, such as `gh-loadline-linux-amd64` and `gh-loadline-windows-amd64.exe`. gh picks the first asset whose name ends with the suffix, so checksums go in one `SHA256SUMS` file.
 - Order: test, build and smoke test each binary, publish the crate, then tag and create the release. Each step first checks whether it is already done, so that a re-run finishes a partial release.
 - Only the last job gets `contents: write`.
-- Check that the repository has been renamed to `gh-loadline` (D-013). If it has, change `repository` in `Cargo.toml` and the links in the README, and test `gh extension install` once v0.1.0 is out. If not, release anyway, leave the gh route out of the README, and tell the user.
+- The repository is now `gh-loadline` (D-013), and `Cargo.toml` and the README link to it. Test `gh extension install` once v0.1.0 is out, and only then put it in the README as the main route.
 - Add the metadata that `cargo binstall` needs to find the assets, checked against its current documentation. It costs a few lines and gives Rust users the binaries too.
 - macOS arm64 is the Mac build that matters most, and an Intel runner can build it but not run it. Add a job on `macos-latest` that runs the tests and smoke tests that binary. GitHub is short of those runners (D-009), so it does not block a merge or a release, but the run says clearly when it did not happen, and so does the session report. Make it the required Mac job, in place of Intel, once its queue is reliable.
 

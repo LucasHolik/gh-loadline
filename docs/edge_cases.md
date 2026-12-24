@@ -53,4 +53,7 @@ Phase numbers say when each one is expected to be handled.
 - **E-041. Brackets in a path, such as `app/[id]/notes.md`.** Ordinary characters. Handled: `brackets_are_ordinary_characters`.
 - **E-042. A binary file matched by a glob.** Skipped, and counted on the last line. Handled: `binary_files_are_skipped_unless_a_key_names_them`.
 - **E-043. A config that Git ignores.** Applies, with a note that other machines will not have it. Handled: `a_config_that_git_ignores_applies_with_a_note`.
-- **E-044. `Loadline.toml` or another spelling.** Ignored on Linux without a word. Not handled, low priority.
+- **E-044. `Loadline.toml` or another spelling, or a `loadline.toml` in a subfolder.** Ignored without a word. Not handled, low priority.
+- **E-045. A key that matches no file.** Named in a note, so that a limit never applies to nothing silently. Handled: `a_key_that_matches_no_file_is_a_note`.
+- **E-046. Accented names in decomposed form, as some macOS tools write them.** They do not match a key typed in composed form. The key gets the note of E-045, which does not say why. Not handled, low priority.
+- **E-047. UTF-16 text matched only by a glob.** Skipped as binary, and counted on the last line. Not handled, no plan to (see E-009).

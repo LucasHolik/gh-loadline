@@ -24,7 +24,8 @@ const INTERNAL_FAILURE: u8 = 2;
 #[derive(Parser)]
 #[command(
     version,
-    after_help = "Exit codes: 0 fine, 1 problems found, 2 wrong usage or internal failure."
+    after_help = "Exit codes: 0 fine, 1 problems found, 2 wrong usage, a mistake in \
+                  loadline.toml, or a failure such as no Git repository."
 )]
 struct Cli {
     #[command(subcommand)]

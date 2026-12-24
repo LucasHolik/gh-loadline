@@ -2,7 +2,7 @@
 //! limit applies to a file.
 
 use std::cmp::Reverse;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::ops::Range;
 use std::path::Path;
@@ -24,15 +24,14 @@ const DEFAULT_LIMIT: usize = 4_000;
 
 /// The settings of a repository: its own from `loadline.toml`, and the defaults.
 pub struct Config {
-    /// The path or glob of each rule.
-    keys: GlobSet,
-    /// In the order of `keys`.
-    rules: Vec<Rule>,
+    /// For each listed file that has one.
+    limits: HashMap<FilePath, Limit>,
     notes: Vec<String>,
     has_file: bool,
 }
 
 /// The limit that applies to a file.
+#[derive(Clone, Copy)]
 pub struct Limit {
     pub tokens: usize,
     /// Whether a key names this one file, rather than matching it with a glob.
@@ -78,60 +77,29 @@ struct Entry {
 impl Config {
     /// Reads the config, or gives the defaults if there is none.
     pub fn load(repo: &Repo) -> Result<Self, ConfigError> {
-        match repo.read(FILE) {
-            Ok(contents) => {
-                let entries = parse(&contents)?;
-                let notes = notes(repo, &entries);
-                Self::new(entries, notes, true)
-            }
-            Err(ReadError::Missing) => Self::new(Vec::new(), Vec::new(), false),
+        let entries = match repo.read(FILE) {
+            Ok(contents) => Some(parse(&contents)?),
+            Err(ReadError::Missing) => None,
             Err(error) => {
                 let (reason, next_step) = error.explain();
-                Err(ConfigError {
+                return Err(ConfigError {
                     line: None,
                     message: format!("cannot be read: {reason}. {next_step}"),
-                })
+                });
             }
-        }
-    }
-
-    fn new(entries: Vec<Entry>, notes: Vec<String>, has_file: bool) -> Result<Self, ConfigError> {
-        let in_any_folder = entry::NAMES.map(|name| format!("**/{name}"));
-        let defaults = in_any_folder
-            .into_iter()
-            .chain([entry::COPILOT_FILE.to_owned()])
-            .map(|key| (key, DEFAULT_LIMIT, false));
-        let own = entries
-            .into_iter()
-            .map(|entry| (entry.key, entry.tokens, true));
-        let (globs, rules): (Vec<_>, Vec<_>) = defaults
-            .chain(own)
-            .map(|(key, tokens, is_from_user)| (glob(&key), Rule::new(&key, tokens, is_from_user)))
-            .unzip();
-        let globs: Result<Vec<_>, _> = globs.into_iter().collect();
-        let keys = globs.and_then(GlobSet::new).map_err(|error| ConfigError {
-            line: None,
-            message: format!(
-                "has globs that cannot be used together: {}. Use fewer or shorter ones.",
-                error.kind()
-            ),
-        })?;
+        };
+        let (limits, matched) = apply(repo, entries.as_deref().unwrap_or_default())?;
         Ok(Self {
-            keys,
-            rules,
-            notes,
-            has_file,
+            limits,
+            has_file: entries.is_some(),
+            notes: entries.map_or_else(Vec::new, |entries| notes(repo, &entries, &matched)),
         })
     }
 
-    /// The limit that applies to a file, if any. The most specific key wins.
+    /// The limit that applies to a listed file, if any. The most specific key
+    /// wins.
     pub fn limit_for(&self, path: &FilePath) -> Option<Limit> {
-        let matches = self.keys.matches(path).into_iter();
-        let rule = matches.map(|index| self.rules[index]).max()?;
-        Some(Limit {
-            tokens: rule.tokens.0,
-            is_exact: rule.kind == Kind::Path,
-        })
+        self.limits.get(path).copied()
     }
 
     /// Settings that may not do what their author meant, as text to print.
@@ -164,8 +132,57 @@ impl Rule {
     }
 }
 
-fn notes(repo: &Repo, entries: &[Entry]) -> Vec<String> {
+/// Finds the limit of each listed file, and which entries match any file, by
+/// their position. One pass gives both, because matching is the slow part.
+fn apply(
+    repo: &Repo,
+    entries: &[Entry],
+) -> Result<(HashMap<FilePath, Limit>, HashSet<usize>), ConfigError> {
+    let in_any_folder = entry::NAMES.map(|name| format!("**/{name}"));
+    let defaults = in_any_folder
+        .iter()
+        .map(String::as_str)
+        .chain([entry::COPILOT_FILE])
+        .map(|key| (key, DEFAULT_LIMIT, false));
+    let own = entries
+        .iter()
+        .map(|entry| (entry.key.as_str(), entry.tokens, true));
+    let (globs, rules): (Vec<_>, Vec<_>) = own
+        .chain(defaults)
+        .map(|(key, tokens, is_from_user)| (glob(key), Rule::new(key, tokens, is_from_user)))
+        .unzip();
+    let globs: Result<Vec<_>, _> = globs.into_iter().collect();
+    let keys = globs.and_then(GlobSet::new).map_err(|error| ConfigError {
+        line: None,
+        message: format!(
+            "has globs that cannot be used together: {}. Use fewer or shorter ones.",
+            error.kind()
+        ),
+    })?;
+
+    let mut limits = HashMap::new();
+    let mut matched = HashSet::new();
+    for path in repo.files() {
+        let matches = keys.matches(path);
+        if let Some(rule) = matches.iter().map(|&index| rules[index]).max() {
+            let limit = Limit {
+                tokens: rule.tokens.0,
+                is_exact: rule.kind == Kind::Path,
+            };
+            limits.insert(path.clone(), limit);
+        }
+        matched.extend(matches);
+    }
+    Ok((limits, matched))
+}
+
+/// Finds settings that may not do what their author meant.
+fn notes(repo: &Repo, entries: &[Entry], matched: &HashSet<usize>) -> Vec<String> {
     let files: HashSet<&Path> = repo.files().iter().map(AsRef::as_ref).collect();
+    let folders: HashSet<&Path> = files
+        .iter()
+        .flat_map(|file| file.ancestors().skip(1))
+        .collect();
     let mut notes = Vec::new();
     if !files.contains(Path::new(FILE)) {
         notes.push(format!(
@@ -173,20 +190,34 @@ fn notes(repo: &Repo, entries: &[Entry]) -> Vec<String> {
              machines may use the default limits. Commit it with exactly this name."
         ));
     }
-    for Entry { line, key, .. } in entries {
-        if key.contains('*') {
+    for (index, Entry { line, key, .. }) in entries.iter().enumerate() {
+        let is_glob = key.contains('*');
+        // Git lists a symlink to a folder as a file, so this comes first.
+        let problem = if !is_glob && matches!(repo.locate(key), Err(ReadError::Folder)) {
+            if folders.contains(Path::new(key)) {
+                format!(
+                    "is a folder, so its limit applies to no file. Write \"{key}/**\" to limit \
+                     each file in it."
+                )
+            } else {
+                "is a folder, and Loadline checks no file under that path. Correct any upper and \
+                 lower case. If it is a symlink, write the path that it leads to. If it is a \
+                 submodule, put the limit in a loadline.toml inside it. Otherwise, remove the \
+                 line."
+                    .to_owned()
+            }
+        } else if matched.contains(&index) {
             continue;
-        }
-        let problem = if matches!(repo.locate(key), Err(ReadError::Folder)) {
-            format!(
-                "is a folder, so its limit applies to no file. Write \"{key}/**\" to limit each file in it."
-            )
-        } else if !files.contains(Path::new(key)) {
-            "matches no file. Correct the path, including upper and lower case, or remove the \
-             line. Files that Git ignores are not checked."
+        } else if is_glob {
+            "matches no file. Correct it, including upper and lower case, or remove the line. `*` \
+             stays within one file or folder name, and `**` is any number of folders. Files that \
+             Git ignores, and those in submodules or symlinked folders, are not checked."
                 .to_owned()
         } else {
-            continue;
+            "matches no file. Correct the path, including upper and lower case, or remove the \
+             line. Files that Git ignores, and those in submodules or symlinked folders, are not \
+             checked."
+                .to_owned()
         };
         notes.push(printable(&format!("{FILE}:{line}: \"{key}\" {problem}")));
     }
@@ -195,7 +226,6 @@ fn notes(repo: &Repo, entries: &[Entry]) -> Vec<String> {
 
 /// Reads the file's text into the limits that it sets.
 fn parse(contents: &[u8]) -> Result<Vec<Entry>, ConfigError> {
-    let contents = contents.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(contents);
     let text = std::str::from_utf8(contents).map_err(|error| ConfigError {
         line: Some(line_at(contents, error.valid_up_to())),
         message: "this line is not valid UTF-8. Save the file as UTF-8.".to_owned(),
@@ -204,13 +234,18 @@ fn parse(contents: &[u8]) -> Result<Vec<Entry>, ConfigError> {
         line: Some(line_at(contents, span.start)),
         message,
     };
-    let document = DeTable::parse(text).map_err(|error| ConfigError {
-        line: error.span().map(|span| line_at(contents, span.start)),
-        message: format!(
-            "this is not valid TOML: {}. Correct it. A limit is a line such as \
-             `\"docs/plan.md\" = 5000`, with quotes and forward slashes.",
-            error.message()
-        ),
+    let document = DeTable::parse(text).map_err(|error| {
+        let start = error.span().map(|span| span.start);
+        let next_step = if start.is_some_and(|start| is_separator(contents, start)) {
+            "Write a number with digits only, such as `5000` or `5_000`, not `5,000`."
+        } else {
+            "Correct it. A limit is a line such as `\"docs/plan.md\" = 5000`, with quotes and \
+             forward slashes."
+        };
+        ConfigError {
+            line: start.map(|start| line_at(contents, start)),
+            message: format!("this is not valid TOML: {}. {next_step}", error.message()),
+        }
     })?;
     let document = document.get_ref();
 
@@ -276,6 +311,14 @@ fn parse(contents: &[u8]) -> Result<Vec<Entry>, ConfigError> {
     Ok(entries)
 }
 
+/// Whether this byte is a comma between digits, as in `5,000`.
+fn is_separator(contents: &[u8], position: usize) -> bool {
+    let is_digit = |byte: Option<&u8>| byte.is_some_and(u8::is_ascii_digit);
+    contents.get(position) == Some(&b',')
+        && is_digit(contents[..position].last())
+        && is_digit(contents.get(position + 1))
+}
+
 /// The number of the line that holds this byte, counting from 1.
 fn line_at(contents: &[u8], position: usize) -> usize {
     let before = contents.iter().take(position);
@@ -314,9 +357,15 @@ fn limit(key: &str, is_quoted: bool, value: &DeValue) -> Result<usize, String> {
     }
     check_key(key)?;
     positive(value).map_err(|actual| {
+        let hint = if let DeValue::Table(_) = value {
+            " To limit a file in a folder, write its full path as one key, directly under \
+             `[limits]`, as in `\"docs/plan.md\" = 5000`."
+        } else {
+            ""
+        };
         format!(
             "the limit of \"{key}\" is {actual}. It must be a whole number of tokens above zero, \
-             written without quotes, such as 5000."
+             written without quotes, such as 5000.{hint}"
         )
     })
 }
@@ -355,7 +404,8 @@ fn unknown_key(unknown: &str) -> String {
 
 /// The valid key that an unknown one was probably meant to be.
 fn nearest_key(unknown: &str) -> Option<&'static str> {
-    let nearest = KEYS.iter().map(|key| (distance(unknown, key), *key)).min();
+    let unknown = unknown.to_lowercase();
+    let nearest = KEYS.iter().map(|key| (distance(&unknown, key), *key)).min();
     nearest
         .filter(|&(distance, _)| distance <= 2)
         .map(|(_, key)| key)

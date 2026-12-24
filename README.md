@@ -65,7 +65,7 @@ $ loadline check
 ok: AGENTS.md 2,900 of 3,000 tokens, CLAUDE.md 2,903 of 4,000 tokens with 1 import, docs/plan.md 2,320 of 5,000 tokens and 1 more (estimated)
 ```
 
-A mistake in `loadline.toml` stops the check with exit code 2, and the message gives the line. A path that matches no file only gets a note. So does a `loadline.toml` that Git ignores, which still applies, because other machines would not have it.
+A mistake in `loadline.toml` stops the check with exit code 2, and the message gives the line. A key that matches no file only gets a note, with or without wildcards. So does a key that names a folder instead of the files in it, and a `loadline.toml` that Git ignores, which still applies, because other machines would not have it. A key that matches files but always loses to a more specific one gets no note.
 
 ### Imports
 
