@@ -25,7 +25,7 @@ Every part keeps the output rules in the specification: a passing check prints o
 
 ## Part 2: follow imports
 
-**Status**: in progress
+**Status**: done
 
 **Goal**: an entry file's size includes everything it imports with `@path`, because agents load that too.
 
@@ -47,7 +47,7 @@ Every part keeps the output rules in the specification: a passing check prints o
 
 ## Part 3: limits from `loadline.toml`
 
-**Status**: todo
+**Status**: in progress
 
 **Goal**: a repository can set its own limits for any file.
 
@@ -59,6 +59,7 @@ Every part keeps the output rules in the specification: a passing check prints o
 - A file matched by a limit is checked even if it is not Markdown. Entry files include their imports, and other files do not.
 - Errors in the config exit with 2, because the check could not run. They name the file, the line, the problem and the next step: invalid TOML, an unknown key (with the nearest valid one), a missing or newer `version`, a bad glob, a key with backslashes, a limit that is not a positive whole number.
 - An exact key that matches no file is a note, because it is often a typing mistake.
+- `Config` is loaded once in `main` and passed to `check`. `Report` no longer holds a single limit, so each problem names the limit that applies to it, and the passing line stays short.
 - This repository gets a `loadline.toml` with the limits in AGENTS.md section 5, and CI runs `cargo run -- check`.
 - New dependencies: `toml` with `serde`, and `globset`.
 
