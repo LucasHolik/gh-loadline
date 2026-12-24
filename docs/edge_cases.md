@@ -67,3 +67,7 @@ Phase numbers say when each one is expected to be handled.
 - **E-051. A half-finished release after the workflow files on main have changed.** GitHub does not let a workflow tag a commit whose workflow files differ from those on main. The error says to push the tag by hand or release a new version. Do not merge workflow changes until a release has finished.
 - **E-052. No free runner for Apple Silicon.** The job stays queued and holds nothing up (D-023). Handled: its own workflows.
 - **E-053. A pre-release version.** Marked as one on GitHub, so gh does not install it, and `after-release.yml` does not check it. Not handled further, no plan to.
+- **E-054. An older release finished after a newer one.** It does not become the latest, which is what gh installs. Handled in `release.yml`.
+- **E-055. crates.io answering with an index from before a publish.** It may be ten minutes old. A second commit with the same version then does nothing if the release exists. If only the tag exists, it stops, and says to wait before deleting the tag. Handled in `release.yml`.
+- **E-056. Two version changes merged close together.** GitHub keeps only the newest waiting run, so the older version may be skipped. The newer one is released as usual. Not handled, no plan to.
+- **E-057. 0.0.1 has no tag, release or binaries.** It was published before the workflow could make them, and never will have.

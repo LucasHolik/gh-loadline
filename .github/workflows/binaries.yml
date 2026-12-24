@@ -1,8 +1,9 @@
 name: Binaries
 
 # Builds and smoke tests the six binaries of a release. release.yml calls this
-# workflow, and a pull request that could change the result runs the same jobs as
-# a rehearsal. Nothing here has or needs a credential.
+# workflow, and a pull request that changes how they are built runs the same jobs
+# as a rehearsal. Every release changes Cargo.toml, so it is always rehearsed.
+# Nothing here has or needs a credential.
 
 on:
   workflow_call:

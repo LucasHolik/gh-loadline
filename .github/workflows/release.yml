@@ -58,14 +58,17 @@ jobs:
           release=false
           if [ "$version" = 0.0.0 ]; then
             echo "::notice::Version 0.0.0 is never released."
+          # The index can be 10 minutes old, so a tag may know more than crates.io.
+          elif [ -n "$released" ] && [ "${published:-$tagged}" != "$GITHUB_SHA" ]; then
+            echo "::notice::Nothing to do: version $version is already released. To release this commit, change the version in Cargo.toml."
           elif [ -n "$published" ] && [ "$published" != "$GITHUB_SHA" ]; then
-            if [ -n "$released" ]; then
-              echo "::notice::Nothing to do: version $version is already released. To release this commit, change the version in Cargo.toml."
-            else
-              echo "::notice::Nothing to do: version $version was published from commit $published, not from this one, and has no GitHub release. To finish that release, re-run the Release run of that commit, which GitHub allows for 30 days. To release this commit, change the version in Cargo.toml."
-            fi
+            echo "::notice::Nothing to do: version $version was published from commit $published, not from this one, and has no GitHub release. To finish that release, re-run the Release run of that commit, which GitHub allows for 30 days and which works only if its workflow already made GitHub releases (0.0.1's did not). To release this commit, change the version in Cargo.toml."
           elif [ -n "$tagged" ] && [ "$tagged" != "$GITHUB_SHA" ]; then
-            echo "::error::Tag $TAG already exists on commit $tagged, not on this one, so this run stops before changing anything. Delete the tag and re-run, or change the version in Cargo.toml."
+            if [ -n "$published" ]; then
+              echo "::error::Tag $TAG is on commit $tagged, but crates.io has this version from this commit. Delete the tag, then re-run."
+            else
+              echo "::error::Tag $TAG is on commit $tagged, not on this one, and has no GitHub release, so this run stops before changing anything. If version $version was published in the last few minutes, re-run this later. If not, change the version in Cargo.toml, or, only if crates.io does not have the version, delete the tag and re-run."
+            fi
             exit 1
           elif [ -n "$published" ] && [ -n "$released" ]; then
             echo "::notice::Nothing to do: this commit is already released as $released"
@@ -220,8 +223,14 @@ jobs:
 
           options=(--title "$TAG" --generate-notes)
           if [ -z "$tagged" ]; then options+=(--target "$GITHUB_SHA"); fi
-          # gh installs the latest release, which a pre-release never is.
-          if [[ "$TAG" = *-* ]]; then options+=(--prerelease); fi
+          # gh installs the latest release. That is never a pre-release, and must not
+          # become this one if a newer version is already out.
+          if [[ "$TAG" = *-* ]]; then
+            options+=(--prerelease)
+          else
+            newest="$({ echo "$TAG"; gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | select((.draft or .prerelease) | not) | .tag_name'; } | sort -V | tail -n 1)"
+            if [ "$newest" != "$TAG" ]; then options+=(--latest=false); fi
+          fi
           # With files, gh makes a draft, uploads them and then publishes it, which
           # also creates the tag. So the release appears complete or not at all.
           if ! gh release create "$TAG" "${options[@]}" -- *; then

@@ -27,8 +27,8 @@ Two rules keep this safe. Files are read only through `Repo`, and any text that 
 
 ## Workflows
 
-- `ci.yml`: formatting, clippy, the minimum Rust version, tests on Linux, macOS and Windows, and Loadline's own check of this repository, for every PR. All of it must pass before a merge.
-- `binaries.yml`: builds and smoke tests the binaries for six platforms (D-022). `release.yml` calls it, and PRs that could change the result run it as a rehearsal.
+- `ci.yml`: formatting, clippy, the minimum Rust version, tests on Linux, macOS and Windows, and Loadline's own check of this repository, for every PR. By our own rule, all of it must pass before a merge.
+- `binaries.yml`: builds and smoke tests the binaries for six platforms (D-022). `release.yml` calls it, and PRs that change how the binaries are built, including every version change, run it as a rehearsal.
 - `release.yml`: when a push to main brings a version that crates.io lacks, tests it, builds the binaries, publishes the crate, then creates the tag and the GitHub release (D-010, D-021). `.github/scripts/published-commit.sh` tells it which commit a version came from.
 - `after-release.yml`: installs a new release on six platforms the way users do. It holds nothing up.
 - `macos-arm64.yml`: the tests on Apple Silicon, whenever GitHub has a runner. It holds nothing up (D-023).
