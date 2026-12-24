@@ -1,6 +1,6 @@
 [package]
 name = "loadline"
-version = "0.0.0"
+version = "0.0.1"
 edition = "2024"
 rust-version = "1.88"
 description = "Keeps the documents that AI coding agents rely on small, linked and current"
@@ -13,6 +13,9 @@ include = ["/src/**/*.rs", "/README.md", "/LICENSE"]
 
 [dependencies]
 clap = { version = "4.6", features = ["derive"] }
+
+[dev-dependencies]
+tempfile = "3.27"
 
 [lints.rust]
 unsafe_code = "forbid"

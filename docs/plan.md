@@ -1,10 +1,10 @@
 # Plan: phase 0, name claim
 
-Phase 1 is planned here once 0.0.1 is published.
+Phase 1 is planned here once 0.0.1 is published. Both parts are in one PR.
 
 ## Part 1: a small, useful `loadline check`
 
-**Status**: todo
+**Status**: in progress
 
 **Goal**: `loadline check` reports the estimated tokens in the AGENTS.md and CLAUDE.md at the top of the repository, and fails if either is over 4,000.
 
