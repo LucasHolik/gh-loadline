@@ -4,6 +4,7 @@
 mod check;
 mod citations;
 mod config;
+mod context;
 mod entry;
 mod findings;
 mod frontmatter;
@@ -20,11 +21,13 @@ mod text;
 mod tokens;
 
 use std::io::{self, Write};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
 use config::{Config, ConfigError};
+use context::Question;
 use json::Value;
 use records::Records;
 use repo::{DiscoverError, Repo};
@@ -58,13 +61,66 @@ enum Command {
         #[arg(long)]
         strict: bool,
     },
-    /// List the files changed on this branch
-    #[command(hide = true)]
+    /// Print every open and active record that applies to files or folders: decisions, bugs, edge
+    /// cases and any other type. Run it before you change them
+    #[command(
+        after_help = CONTEXT_EXIT_CODES,
+        after_long_help = CONTEXT_HELP,
+        override_usage = "loadline context [OPTIONS] <PATH>...\n       \
+                          loadline context [OPTIONS] --changed [PATH]..."
+    )]
     Context {
-        /// Use the files changed since this branch left the default branch
-        #[arg(long, required = true)]
+        /// Files or folders, which need not exist yet. A folder stands for everything in it
+        #[arg(value_name = "PATH", required_unless_present = "changed")]
+        paths: Vec<PathBuf>,
+        /// Add the files changed since this branch left the default branch, committed or not
+        #[arg(long)]
         changed: bool,
+        /// Include retired records, such as fixed bugs and superseded decisions
+        #[arg(long)]
+        all: bool,
+        /// The most tokens to print, counted as 4 characters each, and at least 500
+        #[arg(long, value_name = "TOKENS", default_value_t = context::DEFAULT_LIMIT)]
+        #[arg(value_parser = parse_limit)]
+        limit: usize,
+        /// Print one JSON object within the same limit, even if the command fails
+        #[arg(long)]
+        json: bool,
     },
+}
+
+const CONTEXT_EXIT_CODES: &str = "Exit codes: 0 whether or not a record applies, 2 wrong usage, a \
+                                  mistake in loadline.toml, or a failure such as no Git \
+                                  repository.";
+
+/// What `--help` says after the options.
+const CONTEXT_HELP: &str = "\
+Examples:
+  loadline context src/auth/login.rs
+  loadline context src/auth docs/api.md --limit 8000
+  loadline context --changed
+
+A record applies if a file cites its ID, as in `// See D-012`, or if a pattern in its `paths`
+matches. A citation of a superseded record leads to the one that replaced it.
+
+Open records come first, then those that a file cites, those with the most specific pattern, and the
+newest. Each is printed whole if it fits in the limit. Its own text is indented, and all other lines
+are Loadline's. The rest are listed with their files, and whatever is cut from a list is counted.
+
+Exit codes: 0 whether or not a record applies, 2 wrong usage, a mistake in loadline.toml, or a
+failure such as no Git repository.";
+
+fn parse_limit(text: &str) -> Result<usize, String> {
+    let limit = text.parse().ok();
+    limit
+        .filter(|&limit| limit >= context::LOWEST_LIMIT)
+        .ok_or_else(|| {
+            format!(
+                "write a whole number of tokens, such as {}, and at least {}",
+                context::DEFAULT_LIMIT,
+                context::LOWEST_LIMIT
+            )
+        })
 }
 
 /// Why a command could not do its work.
@@ -75,21 +131,29 @@ struct Failure {
     line: Option<usize>,
 }
 
+/// What a command prints, and its exit code.
+type Outcome = Result<(String, u8), Failure>;
+
 fn main() -> ExitCode {
-    let (json, result) = match Cli::parse().command {
-        Command::Check { json, strict } => (json, check(strict)),
-        Command::Context { .. } => return context_of_changes(),
-    };
-    let (output, code) = match result {
-        Ok(report) => {
-            let output = if json {
-                report.to_json().to_string()
-            } else {
-                report.to_string()
+    let (json, outcome) = match Cli::parse().command {
+        Command::Check { json, strict } => (json, check(strict, json)),
+        Command::Context {
+            paths,
+            changed,
+            all,
+            limit,
+            json,
+        } => {
+            let question = Question {
+                paths,
+                changed,
+                all,
             };
-            let code = if report.passed() { 0 } else { PROBLEMS_FOUND };
-            (Some(output), code)
+            (json, find_context(&question, limit, json))
         }
+    };
+    let (output, code) = match outcome {
+        Ok((output, code)) => (Some(output), code),
         Err(failure) => {
             print_error(&failure.message);
             let output = json.then(|| failure.to_json().to_string());
@@ -105,33 +169,34 @@ fn main() -> ExitCode {
     }
 }
 
-fn check(strict: bool) -> Result<check::Report, Failure> {
+fn check(strict: bool, json: bool) -> Outcome {
     let repo = Repo::discover()?;
     let config = Config::load(&repo)?;
     let records = Records::load(&repo, &config);
-    Ok(check::run(&repo, &config, &records, strict))
+    let report = check::run(&repo, &config, &records, strict);
+    let output = if json {
+        report.to_json().to_string()
+    } else {
+        report.to_string()
+    };
+    Ok((output, if report.passed() { 0 } else { PROBLEMS_FOUND }))
 }
 
-/// Prints what the changed files were compared with, one path on each line, then
-/// what could not be compared.
-fn context_of_changes() -> ExitCode {
-    let changed = match Repo::discover().and_then(|repo| repo.changed()) {
-        Ok(changed) => changed,
-        Err(error) => {
-            print_error(&error.to_string());
-            return ExitCode::from(INTERNAL_FAILURE);
-        }
+fn find_context(question: &Question, limit: usize, json: bool) -> Outcome {
+    let repo = Repo::discover()?;
+    let config = Config::load(&repo)?;
+    let records = Records::load(&repo, &config);
+    let context = context::find(&repo, &records, question).map_err(|message| Failure {
+        message,
+        path: None,
+        line: None,
+    })?;
+    let output = if json {
+        context.to_json(limit).to_string()
+    } else {
+        context.to_text(limit)
     };
-    let mut output = vec![format!("compared with {}", changed.compared_with)];
-    output.extend(changed.paths.iter().map(ToString::to_string));
-    output.extend(changed.gaps.iter().map(|gap| format!("note: {gap}")));
-    match print(&output.join("\n")) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            print_error(&message);
-            ExitCode::from(INTERNAL_FAILURE)
-        }
-    }
+    Ok((output, 0))
 }
 
 impl Failure {

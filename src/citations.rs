@@ -36,7 +36,6 @@ impl<'r> Citations<'r> {
     }
 
     /// Reads one file, and finds the IDs that it cites. A binary file has none.
-    #[allow(dead_code, reason = "for `context`")]
     pub fn in_file(&self, repo: &Repo, path: &FilePath) -> Result<Vec<Citation>, ReadError> {
         let (real, contents) = repo.locate_and_read(path)?;
         // Git may list only a symlink to it.

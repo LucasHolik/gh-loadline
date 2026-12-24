@@ -119,9 +119,30 @@ impl Patterns {
                 found.extend(positions.flatten());
             }
         }
-        found.sort_unstable();
-        let found = found.into_iter();
-        found
+        self.with_specificities(found)
+    }
+
+    /// The patterns that can only match something in a folder, given its path from
+    /// the top, in the same form. Nothing needs to exist there.
+    pub fn inside(&self, folder: impl AsRef<Path>) -> Vec<(usize, Specificity)> {
+        let folder = folder.as_ref();
+        let exact = self
+            .exact
+            .iter()
+            .filter(|(path, _)| path.starts_with(folder));
+        let mut found: Vec<_> = exact.flat_map(|(_, own)| own).copied().collect();
+        let globs = self
+            .folders
+            .iter()
+            .filter(|(path, _)| path.starts_with(folder));
+        found.extend(globs.flat_map(|(_, own)| own.values().flatten()));
+        self.with_specificities(found)
+    }
+
+    fn with_specificities(&self, mut positions: Vec<usize>) -> Vec<(usize, Specificity)> {
+        positions.sort_unstable();
+        let positions = positions.into_iter();
+        positions
             .map(|position| (position, self.specificities[position]))
             .collect()
     }
@@ -276,6 +297,27 @@ mod tests {
         assert_eq!(positions(&["*/[id]/*"], "src/[id]/a.rs"), [0]);
         assert_eq!(positions(&["*/[id]/*"], "src/i/a.rs"), [0; 0]);
         assert_eq!(positions(&[], "a.rs"), [0; 0]);
+    }
+
+    #[test]
+    fn patterns_for_what_is_in_a_folder_are_found_before_it_exists() {
+        let patterns = [
+            "src/a/**",
+            "src/a/new.rs",
+            "src/*.rs",
+            "src/ab/x",
+            "src/a",
+            "**",
+        ];
+        let inside = |folder: &str| {
+            let patterns = Patterns::new(patterns).unwrap();
+            let found = patterns.inside(folder).into_iter();
+            found.map(|(position, _)| position).collect::<Vec<_>>()
+        };
+        assert_eq!(inside("src/a"), [0, 1, 4]);
+        assert_eq!(inside("src"), [0, 1, 2, 3, 4]);
+        assert_eq!(inside(""), [0, 1, 2, 3, 4, 5]);
+        assert_eq!(inside("src/a/b"), [0; 0]);
     }
 
     #[test]

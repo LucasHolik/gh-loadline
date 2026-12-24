@@ -1,5 +1,6 @@
 //! Finds the Git repository being checked, lists its files and reads them safely.
 
+mod asked;
 mod changed;
 
 use std::borrow::Cow;
@@ -14,6 +15,8 @@ use std::thread;
 
 use crate::text::{mebibytes, printable};
 use crate::tokens;
+
+pub use asked::Asked;
 
 /// The largest file that is read, in bytes, to bound the memory used (E-003).
 const MAX_SIZE: u64 = 10 << 20;
@@ -445,9 +448,9 @@ impl ReadError {
 }
 
 impl FilePath {
-    /// Takes a relative path that the file system gave, which has backslashes
-    /// on Windows.
-    fn from_the_top(path: &Path) -> Self {
+    /// Takes a path from the top that the file system gave or that was put
+    /// together, which has backslashes on Windows.
+    pub fn from_the_top(path: &Path) -> Self {
         let mut slashed = OsString::with_capacity(path.as_os_str().len());
         for part in path.iter() {
             if !slashed.is_empty() {

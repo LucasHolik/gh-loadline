@@ -22,19 +22,25 @@ fn changed(sandbox: &Sandbox, folder: &Path) -> Changes {
     changed_by(&mut sandbox.loadline(folder, &["context", "--changed"]))
 }
 
-/// The only function that knows how the command prints its result.
+/// The only function that knows how the command prints its result. The limit is high
+/// enough for every path and gap.
 #[track_caller]
 fn changed_by(command: &mut Command) -> Changes {
-    let run = run(command);
+    let run = run(command.args(["--json", "--limit=1000000"]));
     assert_eq!((run.code, run.stderr.as_str()), (Some(0), ""), "{run:?}");
-    let mut lines = run.stdout.lines();
-    let first = lines.next().unwrap_or_default();
-    let compared_with = first.strip_prefix("compared with ").expect(first);
-    let (gaps, paths): (Vec<_>, Vec<_>) = lines.partition(|line| line.starts_with("note: "));
+    let is_unsafe = |letter: char| letter.is_control() && letter != '\n';
+    assert!(!run.stdout.contains(is_unsafe), "{run:?}");
+    assert_eq!(run.stdout.lines().count(), 1, "{run:?}");
+    let json: serde_json::Value = serde_json::from_str(&run.stdout).unwrap();
+    assert_eq!(json["cut"], serde_json::json!({}), "{run:?}");
+    let texts = |name: &str| {
+        let list = json[name].as_array().unwrap().iter();
+        list.map(|text| text.as_str().unwrap().to_owned()).collect()
+    };
     Changes {
-        compared_with: compared_with.to_owned(),
-        paths: paths.into_iter().map(str::to_owned).collect(),
-        gaps: gaps.into_iter().map(str::to_owned).collect(),
+        compared_with: json["compared_with"].as_str().unwrap().to_owned(),
+        paths: texts("paths"),
+        gaps: texts("gaps"),
     }
 }
 
@@ -310,7 +316,7 @@ mod default_branch {
         }
     }
 
-    /// The main branch of a fork often stays behind.
+    /// The main branch of a fork often stays behind, and then nothing is missed.
     #[test]
     fn in_a_fork_the_nearer_of_origin_and_upstream_is_used() {
         let sandbox = Sandbox::new();
@@ -320,22 +326,26 @@ mod default_branch {
         move_default_branch(&sandbox, "upstream", "later.md");
         sandbox.git(&repo, &["reset", "--quiet", "--hard", "upstream/main"]);
         commit_file(&sandbox, &repo, "new.md");
-        assert_nearer(&changed(&sandbox, &repo), "upstream/main", "origin/main");
+        let nearer = "shared with upstream/main";
+        assert_changed(&changed(&sandbox, &repo), nearer, &["new.md"]);
 
-        // The same the other way round, when work was pushed to the fork's own main.
-        sandbox.git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD~1"]);
-        sandbox.git(
-            &repo,
-            &["update-ref", "refs/remotes/upstream/main", "HEAD~2"],
-        );
+        // Work was pushed to the fork's own main, so upstream lacks it.
+        let origin = ["update-ref", "refs/remotes/origin/main"];
+        let upstream = ["update-ref", "refs/remotes/upstream/main"];
+        sandbox.git(&repo, &[&origin[..], &["HEAD~1"]].concat());
+        sandbox.git(&repo, &[&upstream[..], &["HEAD~2"]].concat());
         assert_nearer(&changed(&sandbox, &repo), "origin/main", "upstream/main");
 
-        sandbox.git(
-            &repo,
-            &["update-ref", "refs/remotes/upstream/main", "HEAD~1"],
-        );
+        sandbox.git(&repo, &[&upstream[..], &["HEAD~1"]].concat());
         let both = "shared with origin/main and upstream/main";
         assert_changed(&changed(&sandbox, &repo), both, &["new.md"]);
+
+        // The fork's main is behind, but it also has a commit of its own.
+        sandbox.git(&repo, &["checkout", "--quiet", "--detach", "HEAD~2"]);
+        commit_file(&sandbox, &repo, "only-in-the-fork.md");
+        sandbox.git(&repo, &[&origin[..], &["HEAD"]].concat());
+        sandbox.git(&repo, &["checkout", "--quiet", "feature"]);
+        assert_nearer(&changed(&sandbox, &repo), "upstream/main", "origin/main");
     }
 
     #[track_caller]
@@ -594,7 +604,7 @@ fn file_names_cannot_break_the_output() {
         sandbox.commit(&repo);
         write(&repo, name, "changed since");
     }
-    let expected = [":(top)d.md", r"a\nb.md", "c\\u{1b}[31m\".md"];
+    let expected = [":(top)d.md", "a\nb.md", "c\x1b[31m\".md"];
     assert_changed(&changed(&sandbox, &repo), "origin/main", &expected);
 }
 

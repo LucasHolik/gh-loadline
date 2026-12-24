@@ -2,9 +2,10 @@
 
 mod common;
 
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use common::{Sandbox, check, write};
+use common::{Sandbox, check, run, write};
 
 /// A check takes about a tenth of a second here on a computer that does
 /// nothing else, so this fails only if something has become much slower, such as
@@ -91,10 +92,8 @@ fn five_thousand_records_are_checked_quickly() {
     assert!(times[2] < MOST, "{times:?}");
 }
 
-#[test]
-#[ignore = "a benchmark, which writes 5,000 files and needs a computer that is not busy"]
-fn citations_and_links_in_five_thousand_files_are_checked_quickly() {
-    let sandbox = Sandbox::new();
+/// A repository with 500 records and 4,500 files that each cite one of them.
+fn with_citations(sandbox: &Sandbox) -> PathBuf {
     let repo = sandbox.repo("repo");
     write(&repo, "loadline.toml", "version = 1\n[records]\n");
     let line = "    let non_goal = well - known(1, 2, 3); // a comment\n";
@@ -121,6 +120,14 @@ fn citations_and_links_in_five_thousand_files_are_checked_quickly() {
         write(&repo, path, text);
     }
     sandbox.commit(&repo);
+    repo
+}
+
+#[test]
+#[ignore = "a benchmark, which writes 5,000 files and needs a computer that is not busy"]
+fn citations_and_links_in_five_thousand_files_are_checked_quickly() {
+    let sandbox = Sandbox::new();
+    let repo = with_citations(&sandbox);
     let mut times = [Duration::ZERO; 6].map(|_| {
         let started = Instant::now();
         let run = check(&sandbox, &repo);
@@ -133,6 +140,30 @@ fn citations_and_links_in_five_thousand_files_are_checked_quickly() {
         times[0], times[5]
     );
     assert!(times[2] < MOST, "{times:?}");
+}
+
+#[test]
+#[ignore = "a benchmark, which writes 5,000 files and needs a computer that is not busy"]
+fn what_applies_in_five_thousand_files_is_found_quickly() {
+    let sandbox = Sandbox::new();
+    let repo = with_citations(&sandbox);
+    let context = |folder: &Path, path: &str, records: &str, most: Duration| {
+        let mut times = [Duration::ZERO; 6].map(|_| {
+            let started = Instant::now();
+            let run = run(&mut sandbox.loadline(folder, &["context", path]));
+            assert!(run.stdout.starts_with(records), "{run:?}");
+            started.elapsed()
+        });
+        times.sort_unstable();
+        eprintln!(
+            "the context of {path} took {:?} to {:?}",
+            times[0], times[5]
+        );
+        assert!(times[2] < most, "{times:?}");
+    };
+    // This cites D-1100, and 12 or 13 records match each of 40 folders.
+    context(&repo, "src/part0/600.md", "14 records apply", MOST / 4);
+    context(&repo, ".", "500 records apply", MOST);
 }
 
 /// Every file cites every record in one long chain, all of which the last replaced.

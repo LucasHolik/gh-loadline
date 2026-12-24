@@ -194,6 +194,11 @@ impl Finding {
         self
     }
 
+    /// What is wrong and what to do about it, safe to print.
+    pub fn explain(&self) -> String {
+        format!("{} {}", self.message, self.next_step)
+    }
+
     fn to_json(&self) -> Value {
         let (severity, kind) = self.kind.describe();
         let mut fields: Fields = vec![("severity", severity.name().into()), ("kind", kind.into())];

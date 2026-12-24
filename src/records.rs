@@ -18,7 +18,8 @@ const OPTIONAL: [&str; 3] = ["date", "paths", "supersedes"];
 /// The fewest digits in an ID.
 pub const FEWEST_DIGITS: usize = 3;
 
-/// Every record of a repository, each read once.
+/// Every record of a repository. The text after the frontmatter is not kept,
+/// because thousands of records could fill the memory with it.
 pub struct Records {
     records: Vec<Record>,
     unreadable: Vec<Unreadable>,
@@ -54,12 +55,10 @@ struct Ids {
 /// may still be wrong.
 pub struct Record {
     pub id: String,
-    #[allow(dead_code, reason = "for `context`, `show` and `status`")]
     pub title: String,
     pub status: String,
     pub group: Group,
     /// As `YYYY-MM-DD`, so later ones compare as greater.
-    #[allow(dead_code, reason = "for `context`")]
     pub date: Option<String>,
     /// Patterns for the files that it applies to, as they were written.
     pub paths: Vec<Text>,
@@ -70,8 +69,6 @@ pub struct Record {
     record_type: usize,
     status_line: usize,
     supersedes_line: usize,
-    text: String,
-    body_start: usize,
 }
 
 /// A file that is a record, but not a readable one.
@@ -79,6 +76,9 @@ pub struct Unreadable {
     pub file: FilePath,
     /// From the `id` field, or else the name of the file.
     pub id: Option<String>,
+    /// What is wrong, with the file and what to do, whether or not records are
+    /// checked. Safe to print.
+    pub problem: String,
 }
 
 /// The types, with quick ways to find one.
@@ -111,24 +111,27 @@ impl Records {
         let mut sizes = HashMap::new();
         let mut unreadable = Vec::new();
         let mut sources = Vec::new();
+        let mut problems = HashMap::new();
         for (path, folder_type) in candidates(repo, &types) {
             let name_id = types.id_at_start(&file_name(path)).map(str::to_owned);
             let contents = match repo.read(path) {
                 Ok(contents) => contents,
                 // A link to a folder, or a file deleted a moment ago.
                 Err(ReadError::Missing | ReadError::Folder) => continue,
-                Err(_) => {
+                Err(error) => {
                     if name_id.is_some() {
                         // The check reports it when it tries to measure it.
                         sizes.insert(path.clone(), None);
                         unreadable.push(Unreadable {
                             file: path.clone(),
                             id: name_id,
+                            problem: cannot_be_read(path, &error),
                         });
                     }
                     continue;
                 }
             };
+            let known = findings.len();
             let reader = Reader {
                 path,
                 types: &types,
@@ -139,12 +142,16 @@ impl Records {
             match reader.read(contents) {
                 Found::Record(source, tokens) => {
                     sizes.insert(path.clone(), Some(tokens));
+                    if source.record.is_none() {
+                        problems.insert(path, first_problem(&findings[known..]));
+                    }
                     sources.push(*source);
                 }
                 // Without the table, this is an ordinary file.
                 Found::NoFrontmatter(id) if is_checked => unreadable.push(Unreadable {
                     file: path.clone(),
                     id: Some(id),
+                    problem: first_problem(&findings[known..]),
                 }),
                 Found::NoFrontmatter(_) | Found::Other => {}
             }
@@ -170,6 +177,7 @@ impl Records {
                 records.push(record);
             } else {
                 unreadable.push(Unreadable {
+                    problem: problems.remove(&source.file).unwrap_or_default(),
                     file: source.file,
                     id: source.id.map(|(id, _)| id).or(source.name_id),
                 });
@@ -193,7 +201,6 @@ impl Records {
     }
 
     /// The records with this ID: one, unless two files share it by mistake.
-    #[allow(dead_code, reason = "for the commands that print records")]
     pub fn with_id(&self, id: &str) -> impl Iterator<Item = &Record> {
         let positions = self.by_id.get(id).map_or(&[][..], Vec::as_slice);
         positions.iter().map(|&position| &self.records[position])
@@ -201,7 +208,6 @@ impl Records {
 
     /// The records that `all` leaves out, because they cannot be read or lack
     /// what every record needs. Name them wherever records are left out.
-    #[allow(dead_code, reason = "for the commands that print records")]
     pub fn unreadable(&self) -> &[Unreadable] {
         &self.unreadable
     }
@@ -278,10 +284,14 @@ impl Records {
 }
 
 impl Record {
-    /// Everything after the frontmatter.
-    #[allow(dead_code, reason = "for the commands that print records")]
-    pub fn body(&self) -> &str {
-        &self.text[self.body_start..]
+    /// Reads everything after the frontmatter. Bytes that are not valid UTF-8 are
+    /// replaced.
+    pub fn body(&self, repo: &Repo) -> Result<String, ReadError> {
+        let contents = repo.read(&self.file)?;
+        let text = String::from_utf8_lossy(&contents);
+        // If someone has just removed the frontmatter, all of it is the body.
+        let body = frontmatter::split(&text).map_or(&*text, |document| document.body());
+        Ok(body.to_owned())
     }
 }
 
@@ -500,10 +510,6 @@ impl Reader<'_> {
                 }
             }
         }
-        if let Some(record) = &mut source.record {
-            record.body_start = body_start;
-            record.text = text;
-        }
         Found::Record(Box::new(source), tokens)
     }
 
@@ -640,8 +646,6 @@ impl Reader<'_> {
                 supersedes: supersedes.unwrap_or_default(),
                 file: self.path.clone(),
                 record_type,
-                text: String::new(),
-                body_start: 0,
             });
         }
     }
@@ -938,6 +942,20 @@ impl Reader<'_> {
 
     fn add_mistake(&mut self, kind: Kind, mistake: Mistake) {
         self.findings.push(finding(kind, self.path, mistake));
+    }
+}
+
+fn cannot_be_read(path: &FilePath, error: &ReadError) -> String {
+    let (reason, next_step) = error.explain();
+    format!("{path} cannot be read: {reason}. {next_step}")
+}
+
+/// Explains the first of the findings about one file, and counts the others.
+fn first_problem(findings: &[Finding]) -> String {
+    let first = findings.first().map(Finding::explain).unwrap_or_default();
+    match findings.len() {
+        0 | 1 => first,
+        all => format!("{first} (and {} there)", count(all - 1, "more problem")),
     }
 }
 
@@ -1311,7 +1329,6 @@ mod tests {
         assert_eq!(&text[record.paths[1].place.clone()], "\"*.md\"");
         assert_eq!(record.supersedes, ["D-004", "D-003"]);
         assert_eq!(record.file.to_string(), "docs/decisions/old/D-012.md");
-        assert_eq!(record.body(), "\r\nWhy.\r\n");
         assert!(records.unreadable().is_empty());
         assert_eq!(records.with_id("D-012").count(), 1);
         assert_eq!(records.with_id("D-004").count(), 0);

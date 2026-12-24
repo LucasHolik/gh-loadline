@@ -274,16 +274,21 @@ fn find_base(head: &str, gaps: &mut Vec<String>) -> Result<Option<Base>, Discove
     if answer.status.success() {
         let commit = first_line(&answer.stdout);
         let short = commit.get(..10).unwrap_or(&commit);
+        // The main branch of a fork is often only behind that of the original, and
+        // then nothing is missed.
+        let is_stale_fork = match defaults[..] {
+            [origin, upstream] => is_ancestor(&origin.commit, &upstream.commit)? == Some(true),
+            _ => false,
+        };
         let (mut sharing, mut lacking) = (Vec::new(), Vec::new());
         for branch in &defaults {
-            let question = ["merge-base", "--is-ancestor", &commit, &branch.commit];
-            if run_git(&question)?.status.code() == Some(1) {
+            if is_ancestor(&commit, &branch.commit)? == Some(false) {
                 lacking.push(branch.short_name());
             } else {
                 sharing.push(branch.short_name());
             }
         }
-        let gap = (!lacking.is_empty()).then(|| {
+        let gap = (!lacking.is_empty() && !is_stale_fork).then(|| {
             format!(
                 "Commit {short} is not in {}, which shares at most an older one with this branch. \
                  Changes between the two are not included.",
@@ -316,6 +321,16 @@ fn find_base(head: &str, gaps: &mut Vec<String>) -> Result<Option<Base>, Discove
              {name} may be listed too: {reason}"
         )),
     }))
+}
+
+/// Whether one commit is another or came before it, or nothing if Git cannot say.
+fn is_ancestor(older: &str, newer: &str) -> Result<Option<bool>, DiscoverError> {
+    let answer = run_git(&["merge-base", "--is-ancestor", older, newer])?;
+    Ok(match answer.status.code() {
+        Some(0) => Some(true),
+        Some(1) => Some(false),
+        _ => None,
+    })
 }
 
 /// How to get the default branch from `origin`, or else from the first remote.
