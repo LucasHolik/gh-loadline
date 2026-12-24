@@ -1,0 +1,100 @@
+//! Temporary Git repositories, and a way to run Loadline in them without the
+//! settings of the person or machine running the tests.
+
+use std::ffi::OsStr;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use tempfile::TempDir;
+
+/// A temporary folder that Git treats as the whole file system.
+pub struct Sandbox {
+    folder: TempDir,
+}
+
+/// What a user would see after running a command.
+#[derive(Debug)]
+pub struct Run {
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl Sandbox {
+    pub fn new() -> Self {
+        let folder = tempfile::tempdir().expect("a temporary folder should be created");
+        fs::create_dir(folder.path().join("home")).unwrap();
+        Self { folder }
+    }
+
+    pub fn path(&self, relative: impl AsRef<Path>) -> PathBuf {
+        self.folder.path().join(relative)
+    }
+
+    /// Creates a repository with no commits, in a folder with this name.
+    pub fn repo(&self, name: impl AsRef<OsStr>) -> PathBuf {
+        let repo = self.path(Path::new(name.as_ref()));
+        fs::create_dir(&repo).unwrap();
+        self.git(&repo, &["init", "--quiet"]);
+        repo
+    }
+
+    pub fn git(&self, folder: &Path, args: &[&str]) {
+        let output = self
+            .command("git", folder)
+            .args(args)
+            .output()
+            .expect("Git should run");
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+    }
+
+    /// Commits everything in a repository.
+    pub fn commit(&self, repo: &Path) {
+        self.git(repo, &["add", "."]);
+        let identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+        let commit = ["commit", "--quiet", "--message=Test"];
+        self.git(repo, &[&identity[..], &commit[..]].concat());
+    }
+
+    /// Loadline, ready to run in a folder. Add to it to change its environment.
+    pub fn loadline(&self, folder: &Path, args: &[&str]) -> Command {
+        let mut command = self.command(env!("CARGO_BIN_EXE_loadline"), folder);
+        command.args(args);
+        command
+    }
+
+    fn command(&self, program: &str, folder: &Path) -> Command {
+        let mut command = Command::new(program);
+        command.current_dir(folder);
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("GIT_") {
+                command.env_remove(name);
+            }
+        }
+        let home = self.path("home");
+        command
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", &home)
+            .env("GIT_CONFIG_GLOBAL", home.join("gitconfig"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            // The temporary folder might itself be inside a repository.
+            .env("GIT_CEILING_DIRECTORIES", self.folder.path());
+        command
+    }
+}
+
+pub fn run(command: &mut Command) -> Run {
+    let output = command.output().expect("the command should run");
+    Run::from(output)
+}
+
+impl From<Output> for Run {
+    fn from(output: Output) -> Self {
+        Self {
+            code: output.status.code(),
+            stdout: String::from_utf8(output.stdout).expect("stdout should be UTF-8"),
+            stderr: String::from_utf8(output.stderr).expect("stderr should be UTF-8"),
+        }
+    }
+}

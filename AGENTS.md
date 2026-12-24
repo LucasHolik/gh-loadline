@@ -128,5 +128,5 @@ Only if a secret has been committed or exposed, or if something would cost money
 - **Run tests**: `cargo test --locked`
 - **Lint and format**: `cargo clippy --locked --all-targets -- -D warnings` and `cargo fmt --check`
 - **Type check**: part of `cargo clippy`
-- **Build or run**: `cargo run -- check` (the command arrives in phase 0, part 1)
+- **Build or run**: `cargo run -- check`
 - **Unusual**: cloud sessions reach GitHub through a proxy that may refuse tags, secrets and settings, so releases run entirely in Actions.

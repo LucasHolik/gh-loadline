@@ -1,0 +1,283 @@
+//! Finds the Git repository being checked and reads files from it safely.
+
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::text::printable;
+
+/// The working tree of a Git repository.
+pub struct Repo {
+    /// Always canonical. On Windows, canonical paths have a `\\?\` prefix that
+    /// Git's paths lack, so the two kinds must not be compared.
+    root: PathBuf,
+}
+
+/// Why no repository could be opened. Displays as the problem and the next step.
+#[derive(Debug)]
+pub enum DiscoverError {
+    GitNotFound,
+    NotARepository,
+    NoWorkingTree,
+    /// Any other failure, with Git's explanation.
+    Git(String),
+    Io(&'static str, io::Error),
+}
+
+/// Why a file could not be read.
+#[derive(Debug)]
+pub enum ReadError {
+    /// Nothing exists at the path.
+    Missing,
+    /// A symlink in the path leads to something that does not exist.
+    BrokenLink,
+    /// The path leads out of the repository, so it was not read.
+    Outside,
+    Folder,
+    /// Something else that has no fixed contents, such as a named pipe.
+    NotAFile,
+    Io(io::Error),
+}
+
+impl Repo {
+    /// Opens the repository that contains the current folder.
+    pub fn discover() -> Result<Self, DiscoverError> {
+        Self::at(&top_level()?)
+            .map_err(|error| DiscoverError::Io("open the top folder of this repository", error))
+    }
+
+    fn at(root: &Path) -> io::Result<Self> {
+        Ok(Self {
+            root: root.canonicalize()?,
+        })
+    }
+
+    /// Reads a file, given its path from the top of the repository. Symlinks
+    /// are followed only while they stay inside the repository.
+    pub fn read(&self, path: impl AsRef<Path>) -> Result<Vec<u8>, ReadError> {
+        let path = path.as_ref();
+        let target = match self.root.join(path).canonicalize() {
+            Ok(target) => target,
+            Err(error) if is_absent(&error) => return Err(self.explain_absence(path)),
+            Err(error) => return Err(ReadError::Io(error)),
+        };
+        if !target.starts_with(&self.root) {
+            return Err(ReadError::Outside);
+        }
+        // Checked before opening, because opening a named pipe can wait forever.
+        let kind = fs::metadata(&target).map_err(ReadError::Io)?;
+        if kind.is_dir() {
+            return Err(ReadError::Folder);
+        }
+        if !kind.is_file() {
+            return Err(ReadError::NotAFile);
+        }
+        fs::read(&target).map_err(ReadError::Io)
+    }
+
+    /// Finds the first part of an absent path that does not resolve.
+    fn explain_absence(&self, path: &Path) -> ReadError {
+        let mut so_far = self.root.clone();
+        for component in path.components() {
+            so_far.push(component);
+            match so_far.canonicalize() {
+                Ok(target) if !target.starts_with(&self.root) => return ReadError::Outside,
+                Ok(_) => {}
+                Err(_) if so_far.symlink_metadata().is_ok() => return ReadError::BrokenLink,
+                Err(_) => return ReadError::Missing,
+            }
+        }
+        ReadError::Missing
+    }
+}
+
+/// Whether an error means that nothing is there, including a path that treats
+/// a file as a folder.
+fn is_absent(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
+/// Asks Git for the top of the working tree that contains the current folder.
+fn top_level() -> Result<PathBuf, DiscoverError> {
+    let output = git()
+        .args(["rev-parse", "--is-inside-work-tree", "--show-toplevel"])
+        .output()
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::NotFound => DiscoverError::GitNotFound,
+            _ => DiscoverError::Io("run Git", error),
+        })?;
+
+    // Git answers the first question even when it then fails on the second.
+    let mut answers = output.stdout.splitn(2, |&byte| byte == b'\n');
+    let inside_work_tree = answers.next().unwrap_or_default().trim_ascii();
+    let top_level = answers.next().unwrap_or_default();
+
+    if output.status.success() {
+        return path_from_git(top_level);
+    }
+    if inside_work_tree == b"false" {
+        return Err(DiscoverError::NoWorkingTree);
+    }
+    let message = String::from_utf8_lossy(&output.stderr);
+    // Git says "(or any of the parent directories)" only when it found nothing.
+    // Without that, it found something broken, and its own words matter.
+    if message.contains("fatal: not a git repository (or any") {
+        return Err(DiscoverError::NotARepository);
+    }
+    Err(DiscoverError::Git(if message.trim().is_empty() {
+        format!("Git stopped without a message ({})", output.status)
+    } else {
+        message.into_owned()
+    }))
+}
+
+/// The installed `git`, set up to work on the repository of the current folder.
+fn git() -> Command {
+    let mut command = Command::new("git");
+    // Messages are recognised by their English text.
+    command.env("LC_ALL", "C");
+    // Git hooks run with GIT_DIR set. On its own, it makes Git treat the current
+    // folder as the top of the working tree, which is wrong in a subfolder. With
+    // GIT_WORK_TREE, someone has chosen both, so Git should respect them.
+    if std::env::var_os("GIT_WORK_TREE").is_none() {
+        command.env_remove("GIT_DIR").env_remove("GIT_COMMON_DIR");
+    }
+    command
+}
+
+/// Reads one path printed by Git and ended with a new line. Only that new line
+/// is removed, because a folder name may end with one too.
+#[cfg(unix)]
+fn path_from_git(line: &[u8]) -> Result<PathBuf, DiscoverError> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = line.strip_suffix(b"\n").unwrap_or(line);
+    Ok(PathBuf::from(std::ffi::OsStr::from_bytes(path)))
+}
+
+/// Reads one path printed by Git, which uses UTF-8 whatever the code page.
+#[cfg(not(unix))]
+fn path_from_git(line: &[u8]) -> Result<PathBuf, DiscoverError> {
+    match std::str::from_utf8(line) {
+        Ok(path) => Ok(PathBuf::from(path.trim_end_matches(['\r', '\n']))),
+        Err(_) => Err(DiscoverError::Git(format!(
+            "the path of this repository is not valid Unicode: {}",
+            String::from_utf8_lossy(line)
+        ))),
+    }
+}
+
+impl fmt::Display for DiscoverError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::GitNotFound => f.write_str(
+                "could not find Git. Install it from https://git-scm.com, or add it to \
+                 your PATH, then try again.",
+            ),
+            Self::NotARepository => f.write_str(
+                "this folder is not in a Git repository. Change to a folder inside the \
+                 repository you want to check, or run `git init` to create one here.",
+            ),
+            Self::NoWorkingTree => f.write_str(
+                "this is a bare repository or the inside of a .git folder, so there are no \
+                 files to check. Change to a normal clone, or to a folder made with \
+                 `git worktree add`.",
+            ),
+            Self::Git(message) => {
+                f.write_str(
+                    "Git could not open this repository. Fix what Git reports here, then try again:",
+                )?;
+                for line in message
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                {
+                    write!(f, "\n  {}", printable(line))?;
+                }
+                Ok(())
+            }
+            Self::Io(action, error) => write!(
+                f,
+                "could not {action}: {}. Check that it exists and that you have permission to \
+                 use it, then try again.",
+                printable(&error.to_string())
+            ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A folder with a repository at `repo`, and `outside.md` next to it.
+    fn sandbox() -> (tempfile::TempDir, Repo) {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("repo");
+        fs::create_dir_all(root.join("docs")).unwrap();
+        fs::write(root.join("docs/a file.md"), "inside").unwrap();
+        fs::write(folder.path().join("outside.md"), "outside").unwrap();
+        let repo = Repo::at(&root).unwrap();
+        (folder, repo)
+    }
+
+    #[test]
+    fn reads_paths_with_forward_slashes() {
+        let (_folder, repo) = sandbox();
+        assert_eq!(repo.read("docs/a file.md").unwrap(), b"inside");
+        assert_eq!(repo.read("docs/../docs/a file.md").unwrap(), b"inside");
+    }
+
+    #[test]
+    fn tells_apart_missing_files_and_folders() {
+        let (_folder, repo) = sandbox();
+        assert!(matches!(repo.read("no.md"), Err(ReadError::Missing)));
+        assert!(matches!(repo.read("no/no.md"), Err(ReadError::Missing)));
+        assert!(matches!(
+            repo.read("docs/a file.md/no.md"),
+            Err(ReadError::Missing)
+        ));
+        assert!(matches!(repo.read("docs"), Err(ReadError::Folder)));
+    }
+
+    #[test]
+    fn refuses_paths_that_lead_outside() {
+        let (folder, repo) = sandbox();
+        let absolute = folder.path().join("outside.md");
+        assert!(matches!(repo.read(absolute), Err(ReadError::Outside)));
+        assert!(matches!(
+            repo.read("../outside.md"),
+            Err(ReadError::Outside)
+        ));
+        assert!(matches!(repo.read("../no.md"), Err(ReadError::Outside)));
+    }
+
+    // Creating symlinks on Windows needs a privilege that a user may not have.
+    #[cfg(unix)]
+    #[test]
+    fn checks_symlinks_in_every_part_of_a_path() {
+        use std::os::unix::fs::symlink;
+
+        let (folder, repo) = sandbox();
+        symlink("docs", repo.root.join("inside")).unwrap();
+        symlink("gone", repo.root.join("broken")).unwrap();
+        symlink(folder.path(), repo.root.join("out")).unwrap();
+
+        assert_eq!(repo.read("inside/a file.md").unwrap(), b"inside");
+        assert!(matches!(repo.read("inside/no.md"), Err(ReadError::Missing)));
+        assert!(matches!(
+            repo.read("broken/a.md"),
+            Err(ReadError::BrokenLink)
+        ));
+        assert!(matches!(
+            repo.read("out/outside.md"),
+            Err(ReadError::Outside)
+        ));
+        assert!(matches!(repo.read("out/no.md"), Err(ReadError::Outside)));
+        assert!(matches!(repo.read("out"), Err(ReadError::Outside)));
+    }
+}

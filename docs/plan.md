@@ -1,10 +1,10 @@
 # Plan: phase 0, name claim
 
-Phase 1 is planned here once 0.0.1 is published.
+Phase 1 is planned here once 0.0.1 is published. Both parts are in one PR.
 
 ## Part 1: a small, useful `loadline check`
 
-**Status**: todo
+**Status**: in progress
 
 **Goal**: `loadline check` reports the estimated tokens in the AGENTS.md and CLAUDE.md at the top of the repository, and fails if either is over 4,000.
 
@@ -37,7 +37,7 @@ Phase 1 is planned here once 0.0.1 is published.
 
 **Goal**: merging a version change publishes the crate.
 
-**Changes**: the version in `Cargo.toml` becomes 0.0.1 in the same PR that adds the workflow, so that 0.0.0 is never published, and the workflow refuses to publish 0.0.0. `.github/workflows/release.yml` runs on pushes to main. It asks crates.io whether the version in `Cargo.toml` is already published. If it is not, the workflow runs the tests on all three platforms and publishes. Safe to re-run. The token reaches only the publishing step. If the secret is missing, the run fails with a message naming it. The first publish needs the token, because trusted publishing only works for a crate that already exists. Phase 1 extends this file with binaries, tags and GitHub releases.
+**Changes**: the version in `Cargo.toml` becomes 0.0.1 in the same PR that adds the workflow, so that 0.0.0 is never published, and the workflow refuses to publish 0.0.0. `.github/workflows/release.yml` runs on pushes to main. It asks crates.io whether the version in `Cargo.toml` is already published. If it is not, the workflow runs the tests on all three platforms and publishes. Safe to re-run. The token reaches only the publishing step. If the secret is missing, the run says so and tries trusted publishing (D-010). The first publish needs the token, because trusted publishing only works for a crate that already exists. Phase 1 extends this file with binaries, tags and GitHub releases.
 
 **Tests**: `cargo publish --dry-run`, a review of the workflow, and the release itself.
 

@@ -1,0 +1,134 @@
+name: Release
+
+# Publishes the crate when a push to main contains a version that is not on
+# crates.io yet. Every other push stops after the first job. Safe to re-run.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  plan:
+    name: Is there a new version?
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      publish: ${{ steps.version.outputs.publish }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: version
+        name: Compare Cargo.toml with crates.io
+        run: |
+          version="$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[0].version')"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$version" = 0.0.0 ]; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Version 0.0.0 is never published."
+            exit 0
+          fi
+          # 404 means that the crate does not exist yet. Any other failure stops the run.
+          status="$(curl -sS --retry 3 -o index.json -w '%{http_code}' https://index.crates.io/lo/ad/loadline)"
+          case "$status" in
+            200) published="$(jq -r --arg v "$version" 'select(.vers == $v) | .vers' index.json)" ;;
+            404) published="" ;;
+            *) echo "::error::crates.io answered $status. Re-run this workflow later."; exit 1 ;;
+          esac
+          if [ -n "$published" ]; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Version $version is already on crates.io, so there is nothing to release."
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Version $version is not on crates.io yet, so this run releases it."
+          fi
+
+  test:
+    name: Tests on ${{ matrix.os }}
+    needs: plan
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # Intel, because GitHub is short of arm64 macOS runners (D-009).
+        os: [ubuntu-latest, macos-26-intel, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --no-self-update --profile minimal
+      - run: cargo +stable test --locked
+
+  # Builds the package here, away from the credentials, so that no build script
+  # of any dependency ever runs in a job that could publish.
+  package:
+    name: Check the package
+    needs: plan
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --no-self-update --profile minimal
+      - run: cargo +stable package --locked --list
+      - run: cargo +stable publish --locked --dry-run
+
+  publish:
+    name: Publish to crates.io
+    needs: [plan, test, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # for trusted publishing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --no-self-update --profile minimal
+      # Uses the token while the secret exists. Deleting the secret switches to
+      # trusted publishing, which needs no stored credential.
+      - id: method
+        name: Choose how to sign in
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          if [ -n "$CARGO_REGISTRY_TOKEN" ]; then
+            echo "trusted=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "trusted=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::The secret CARGO_REGISTRY_TOKEN is not set, so this run uses trusted publishing. If signing in fails, add release.yml as a trusted publisher in the crate's settings on crates.io, or add the secret, then re-run. The first version of a crate always needs the secret."
+          fi
+      - id: auth
+        name: Sign in with trusted publishing
+        if: steps.method.outputs.trusted == 'true'
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      - name: Publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        # The package job has already built this commit. A re-run may find that
+        # an earlier attempt uploaded the version and then failed, so ask again.
+        run: |
+          if curl -sSf --retry 3 https://index.crates.io/lo/ad/loadline | jq -e --arg v "$VERSION" 'select(.vers == $v)' > /dev/null; then
+            echo "::notice::Version $VERSION is already on crates.io."
+            exit 0
+          fi
+          cargo +stable publish --locked --no-verify

@@ -58,3 +58,20 @@ The starting decisions are in [spec.md](spec.md). This file records what has bee
 - **Context**: GitHub is short of arm64 macOS runners. On 2026-12-24 a `macos-latest` job here waited 15 minutes and was cancelled without starting, and other projects have reported the same since November. A missing runner would block every merge and release.
 - **Choice**: run the macOS tests on `macos-26-intel`, a standard runner that is free for public repositories. Loadline has no code that depends on the processor, so this still covers how macOS behaves. Return to `macos-latest` when its queue is reliable.
 - **Decided by**: overseer, 2026-12-24.
+
+### D-010. How the crate is published
+
+- **Choice**: `release.yml` runs on every push to main and stops at once unless `Cargo.toml` has a version that crates.io lacks. It uses `CARGO_REGISTRY_TOKEN` while that secret exists, and trusted publishing when it does not, so deleting the secret is the whole switch. Version 0.0.0 is never published.
+- **Reason**: trusted publishing needs no stored credential, but only works for a crate that already exists. The package is built in a job without credentials, and published with `--no-verify` in one that has them, so no dependency's build script runs near the token.
+- **Decided by**: overseer, 2026-12-24.
+
+### D-011. Use tempfile in tests
+
+- **Choice**: `tempfile`, for tests only. It gives each test its own folder and removes it even when the test fails. The standard library has no safe equivalent.
+- **Decided by**: overseer, 2026-12-24.
+
+### D-012. Ignore GIT_DIR unless GIT_WORK_TREE is also set
+
+- **Context**: Git sets `GIT_DIR` when it runs hooks. On its own it makes Git treat the current folder as the top of the working tree, which is wrong in a subfolder.
+- **Choice**: remove `GIT_DIR` and `GIT_COMMON_DIR` when `GIT_WORK_TREE` is not set, and let Git find the repository from the current folder. When both are set, someone chose them, so respect them.
+- **Decided by**: overseer, 2026-12-24.
