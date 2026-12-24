@@ -7,8 +7,8 @@ use std::fmt::Display;
 
 use super::{Applying, Citing, Context, Unreplaced};
 use crate::json::{self, Fields, Value};
-use crate::repo::Repo;
-use crate::text::{count, excerpt, is_unsafe, list_in_words, printable, thousands};
+use crate::layout::{self, and_more, texts};
+use crate::text::{count, excerpt, list_in_words, printable, thousands};
 use crate::tokens::CHARACTERS_PER_TOKEN;
 
 /// One group of notes, or the list of records that are not printed, gets this
@@ -16,7 +16,7 @@ use crate::tokens::CHARACTERS_PER_TOKEN;
 const SHARE: usize = 8;
 /// Enough for one ordinary note, however low the limit is.
 const LEAST_SHARE: usize = 400;
-/// The most characters of a path in the first line, and of a title in a list.
+/// The most characters of a path in the first line.
 const LONGEST_NAME: usize = 120;
 /// More than the headings and counts of all groups of notes in text take, with those
 /// of the list of records.
@@ -211,26 +211,6 @@ fn end_of(path: &str) -> String {
     format!("…{}", end.collect::<String>())
 }
 
-/// The start of a long text.
-fn start_of(text: &str) -> String {
-    let mut characters = text.chars();
-    let mut start: String = characters.by_ref().take(LONGEST_NAME).collect();
-    if characters.next().is_some() {
-        start.push('…');
-    }
-    start
-}
-
-/// The text of a record without empty lines around it, and with the same line
-/// endings on every platform. Nothing if its file cannot be read any more.
-fn body(repo: &Repo, own: &Applying) -> Option<String> {
-    let body = own.record.body(repo).ok()?.replace("\r\n", "\n");
-    let body = body.trim_end();
-    let blank = body.len() - body.trim_start().len();
-    let start = body[..blank].rfind('\n').map_or(0, |end| end + 1);
-    Some(body[start..].to_owned())
-}
-
 impl Context<'_> {
     /// Writes everything as text. With the new line that ends it, it is never over
     /// the limit, which is at least `LOWEST_LIMIT` tokens.
@@ -251,8 +231,8 @@ impl Context<'_> {
             characters.saturating_sub(short(limit) + notes.size),
             frame,
             2,
-            |own| Some(own.to_text(&body(self.repo, own)?)),
-            Applying::to_line,
+            |own| Some(own.to_text(&layout::body(self.repo, own.record).ok()?)),
+            |own| layout::line(own.record),
         );
 
         let is_whole = fit.listed.is_empty() && fit.more == 0;
@@ -456,7 +436,7 @@ impl Context<'_> {
             characters.saturating_sub(others),
             0,
             1,
-            |own| Some(own.to_json(Some(body(self.repo, own)?))),
+            |own| Some(own.to_json(Some(layout::body(self.repo, own.record).ok()?))),
             |own| own.to_json(None),
         );
         let is_whole = fit.listed.is_empty() && fit.more == 0;
@@ -482,25 +462,15 @@ impl Context<'_> {
         let characters = characters_in(limit).saturating_sub(self.empty_size(limit));
         let mut room = Room::new(characters, 0);
         let mut take = |entries| room.take(entries, usize::MAX);
-        let texts = |texts: &[String]| texts.iter().map(|text| text.as_str().into()).collect();
         // What matters most takes its room first.
-        let unreadable = self.unreadable.iter().map(|own| {
-            let mut fields: Fields = own.id.map(|id| ("id", id.into())).into_iter().collect();
-            fields.push(("path", own.file.exact().as_ref().into()));
-            let problem = &own.problem;
-            fields.extend(problem.line.map(|line| ("line", Value::Number(line))));
-            fields.push(("message", problem.message.as_str().into()));
-            fields.push(("next_step", problem.next_step.as_str().into()));
-            let more = (problem.more > 0).then_some(problem.more);
-            fields.extend(more.map(|more| ("more_problems", Value::Number(more))));
-            Value::Object(fields)
-        });
+        let unreadable = self.unreadable.iter();
+        let unreadable = unreadable.map(|own| layout::unusable(own.id, own.file, &own.problem));
         let unreadable = take(unreadable.collect());
         let gaps = take(texts(&self.gaps));
         let missing = self.missing_records.iter().map(|own| {
             Value::Object(vec![
                 ("id", own.id.as_str().into()),
-                ("path", own.file.exact().as_ref().into()),
+                ("path", layout::path(&own.file)),
                 ("line", Value::Number(own.line)),
             ])
         });
@@ -614,72 +584,33 @@ impl Unreplaced<'_> {
         if let Some(old) = &self.citing.replaced {
             place.push_str(&format!(" cites {old}, which this replaced"));
         }
-        if !self.perhaps_by.is_empty() {
-            let files = list_in_words(self.perhaps_by, ToString::to_string);
+        let files = list_in_words(self.lost.perhaps_by, ToString::to_string);
+        let id = &self.lost.record.id;
+        // The heading says that it is not known, which is not so if one of them is.
+        if !self.lost.known.is_empty() {
+            let known = list_in_words(&self.lost.known, |own| own.id.clone());
+            return format!(
+                "perhaps {id} ({place}, superseded by {known}, and perhaps by {files})"
+            );
+        }
+        if !files.is_empty() {
             place.push_str(&format!(", perhaps by {files}"));
         }
-        format!("{} ({place})", self.id)
+        format!("{id} ({place})")
     }
 
     fn to_json(&self) -> Value {
-        let mut fields: Fields = vec![("id", self.id.into())];
+        let mut fields: Fields = vec![("id", self.lost.record.id.as_str().into())];
         fields.extend(self.citing.place());
-        if !self.perhaps_by.is_empty() {
-            let files = self
-                .perhaps_by
-                .iter()
-                .map(|file| file.exact().as_ref().into());
-            fields.push(("perhaps_by", Value::List(files.collect())));
-        }
+        fields.extend(layout::lost(&self.lost));
         Value::Object(fields)
     }
-}
-
-fn and_more(number: usize) -> String {
-    format!("- and {} more", thousands(number))
 }
 
 impl Applying<'_> {
     /// The record whole, with this body.
     fn to_text(&self, body: &str) -> String {
-        let record = self.record;
-        let mut text = format!("## {}: {}\n", record.id, printable(&record.title));
-        text.push_str(&printable(&record.status));
-        if let Some(date) = &record.date {
-            text.push_str(&format!(", {date}"));
-        }
-        text.push_str(&format!(", {}\nWhy: {}", record.file, self.why()));
-        if !body.is_empty() {
-            text.push('\n');
-        }
-        for line in body.lines() {
-            text.push('\n');
-            // Other white space is escaped, so it must be indented too.
-            let line = line.trim_end_matches([' ', '\t']);
-            if !line.is_empty() {
-                text.push_str("  ");
-            }
-            for letter in line.chars() {
-                if letter != '\t' && is_unsafe(letter) {
-                    text.extend(letter.escape_default());
-                } else {
-                    text.push(letter);
-                }
-            }
-        }
-        text
-    }
-
-    /// Only what is needed to find the record and to judge whether to read it.
-    fn to_line(&self) -> String {
-        let record = self.record;
-        format!(
-            "- {}: {} ({}, {})",
-            record.id,
-            printable(&start_of(&record.title)),
-            printable(&record.status),
-            record.file
-        )
+        layout::whole(self.record, &[format!("Why: {}", self.why())], body)
     }
 
     fn why(&self) -> String {
@@ -698,21 +629,12 @@ impl Applying<'_> {
     }
 
     fn to_json(&self, body: Option<String>) -> Value {
-        let record = self.record;
         let title = if body.is_some() {
-            record.title.clone()
+            self.record.title.clone()
         } else {
-            start_of(&record.title)
+            layout::short_title(self.record)
         };
-        let mut fields: Fields = vec![
-            ("id", record.id.as_str().into()),
-            ("title", Value::Text(title)),
-            ("status", record.status.as_str().into()),
-            ("group", record.group.key().into()),
-        ];
-        fields.extend(record.date.as_deref().map(|date| ("date", date.into())));
-        fields.push(("path", record.file.exact().as_ref().into()));
-        fields.extend(self.tokens.map(|tokens| ("tokens", Value::Number(tokens))));
+        let mut fields = layout::fields(self.record, title, self.tokens);
         let patterns = self.patterns.iter().map(|&(_, text)| {
             Value::Object(vec![("kind", "pattern".into()), ("pattern", text.into())])
         });
@@ -743,7 +665,7 @@ impl Citing {
 
     fn place(&self) -> Fields {
         let mut fields: Fields = vec![
-            ("path", self.file.exact().as_ref().into()),
+            ("path", layout::path(&self.file)),
             ("line", Value::Number(self.line)),
         ];
         let replaced = self.replaced.as_deref();

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use crate::citations::Citations;
 use crate::config::Group;
 use crate::patterns::{self, Patterns, Specificity};
-use crate::records::{Problem, Record, Records, Successors};
+use crate::records::{Lost, Problem, Record, Records, Successors};
 use crate::repo::{Asked, FilePath, ReadError, Repo};
 use crate::text::{count, excerpt, list, list_in_words, printable};
 
@@ -95,13 +95,11 @@ struct Unreadable<'r> {
 }
 
 /// A superseded record that a file cites, or that a citation leads to, if nobody can
-/// tell what replaced it.
+/// tell what replaced it, or whether that is all.
 struct Unreplaced<'r> {
-    id: &'r str,
+    lost: Lost<'r>,
     /// The first citation.
     citing: Citing,
-    /// Files that may supersede it, but have a mistake.
-    perhaps_by: &'r [FilePath],
 }
 
 /// An ID without a record, and the first place that has it.
@@ -247,6 +245,24 @@ pub fn find<'r>(
         missing_paths,
         gaps,
     })
+}
+
+/// Finds the open and active records that no question leads to, whatever it is about:
+/// those without `paths` that no file cites, and none that replaced one either. Also
+/// gives a sentence about files that could not be searched, if any.
+pub fn out_of_reach<'r>(repo: &Repo, records: &'r Records) -> (Vec<&'r Record>, Option<String>) {
+    let all = records.all().iter();
+    let mut alone: Vec<_> = all
+        .filter(|own| own.group != Group::Retired && own.paths.is_empty())
+        .collect();
+    if alone.is_empty() {
+        return (alone, None);
+    }
+    let files = repo.files().iter().map(|file| (file.clone(), false));
+    let mut found = Found::default();
+    let gap = search(repo, records, &files.collect(), &mut found);
+    alone.retain(|own| !found.applying.contains_key(&own.file));
+    (alone, gap)
 }
 
 /// The path of what was asked about, as JSON gives it.
@@ -468,13 +484,12 @@ fn search<'r>(
             for record in &newer.known {
                 found.cite(record, citing(Some(citation.id.clone())));
             }
-            for record in &newer.unknown {
-                if unreplaced.insert(&*record.id) {
-                    let is_other = record.id != citation.id;
+            for lost in &newer.unknown {
+                if unreplaced.insert(&*lost.record.id) {
+                    let is_other = lost.record.id != citation.id;
                     found.unreplaced.push(Unreplaced {
-                        id: &record.id,
+                        lost: lost.clone(),
                         citing: citing(is_other.then(|| citation.id.clone())),
-                        perhaps_by: records.may_replace(&record.id),
                     });
                 }
             }
@@ -618,16 +633,15 @@ impl Applying<'_> {
     /// comes first.
     fn order(&self) -> impl Ord {
         let record = self.record;
-        let (prefix, number) = record.id.split_once('-').unwrap_or_default();
-        let number = number.trim_start_matches('0');
         (
             record.group,
             self.citations.is_empty(),
             Reverse(self.patterns.first().map(|&(specificity, _)| specificity)),
             // Nothing is less than any date.
             Reverse(record.date.as_deref()),
-            Reverse((number.len(), number)),
-            prefix,
+            Reverse(record.number()),
+            // Now this compares the prefixes.
+            &record.id,
             &record.file,
         )
     }

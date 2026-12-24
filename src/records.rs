@@ -82,8 +82,8 @@ pub struct Record {
     /// The IDs of the records that it replaces.
     pub supersedes: Vec<String>,
     pub file: FilePath,
-    /// The position of its type in the config.
-    record_type: usize,
+    /// The position of its type in those of the config.
+    pub record_type: usize,
     status_line: usize,
     supersedes_line: usize,
 }
@@ -111,9 +111,21 @@ pub struct Problem {
 pub struct Successors<'r> {
     /// The records at the end of each chain, which are not superseded themselves.
     pub known: Vec<&'r Record>,
-    /// The superseded records, perhaps the first, of which nobody can tell what
-    /// replaced them, or whether that is all.
-    pub unknown: Vec<&'r Record>,
+    /// Where the trail is lost, perhaps already at the first record.
+    pub unknown: Vec<Lost<'r>>,
+}
+
+/// A superseded record of which nobody can tell what replaced it, or whether that is
+/// all.
+#[derive(Clone)]
+pub struct Lost<'r> {
+    pub record: &'r Record,
+    /// The records that supersede it for certain. Empty if none of them leads to a
+    /// record that is not superseded.
+    pub known: Vec<&'r Record>,
+    /// Up to three files that may supersede it, but have a mistake in their
+    /// frontmatter that hides it.
+    pub perhaps_by: &'r [FilePath],
 }
 
 /// The types, with quick ways to find one.
@@ -159,7 +171,7 @@ impl Records {
                         unreadable.push(Unreadable {
                             file: path.clone(),
                             id: name_id,
-                            problem: cannot_be_read(path, &error),
+                            problem: Problem::cannot_be_read(path, &error),
                         });
                     }
                     continue;
@@ -326,15 +338,9 @@ impl Records {
         self.ids.of_files.get(path).map(Vec::as_slice)
     }
 
-    /// The records that took the place of a superseded one, however many steps
-    /// away, that are not superseded themselves. None if the record is not
-    /// superseded, or if a mistake in the records hides what replaced it.
-    pub fn replacements(&self, id: &str) -> Vec<&Record> {
-        self.successors(id).known
-    }
-
-    /// The same, with the records after which the trail is lost. Both are empty if
-    /// the record is not superseded.
+    /// What took the place of a superseded record, however many steps away, and where
+    /// a mistake in the records hides it. Both are empty if the record is not
+    /// superseded, or shares its ID with one that is not.
     pub fn successors(&self, id: &str) -> Successors<'_> {
         let mut known = Vec::new();
         let mut unknown = Vec::new();
@@ -347,8 +353,8 @@ impl Records {
             }
             match &self.ids.replaced_by[position] {
                 Some(newer) => {
-                    if newer.is_empty() || !self.may_replace(&self.records[position].id).is_empty()
-                    {
+                    let id = &self.records[position].id;
+                    if newer.is_empty() || self.ids.may_replace.contains_key(id) {
                         unknown.push(position);
                     }
                     next.extend(newer.iter().filter(|&&newer| !seen[newer]));
@@ -362,21 +368,27 @@ impl Records {
         if known.is_empty() && unknown.is_empty() {
             unknown.extend(start.filter(is_lost));
         }
-        let records = |mut positions: Vec<usize>| {
+        let records = |positions: &[usize]| -> Vec<&Record> {
+            let mut positions = positions.to_vec();
             positions.sort_unstable();
-            let records = positions.into_iter().map(|own| &self.records[own]);
-            records.collect()
+            positions.dedup();
+            positions.iter().map(|&own| &self.records[own]).collect()
         };
+        let leads_somewhere = !known.is_empty();
+        unknown.sort_unstable();
+        let unknown = unknown.into_iter().map(|position| {
+            let record = &self.records[position];
+            let newer = self.ids.replaced_by[position].as_deref();
+            Lost {
+                record,
+                known: records(newer.filter(|_| leads_somewhere).unwrap_or_default()),
+                perhaps_by: (self.ids.may_replace.get(&record.id)).map_or(&[], Vec::as_slice),
+            }
+        });
         Successors {
-            known: records(known),
-            unknown: records(unknown),
+            unknown: unknown.collect(),
+            known: records(&known),
         }
-    }
-
-    /// Up to three files that may supersede this superseded record, but have a
-    /// mistake in their frontmatter that hides it.
-    pub fn may_replace(&self, id: &str) -> &[FilePath] {
-        self.ids.may_replace.get(id).map_or(&[], Vec::as_slice)
     }
 
     /// What is wrong with the records, or a note that they are not checked. Those
@@ -412,6 +424,18 @@ impl Record {
         // If someone has just removed the frontmatter, all of it is the body.
         let body = frontmatter::split(&text).map_or(&*text, |document| document.body());
         Ok(body.to_owned())
+    }
+
+    /// The number in its ID, to compare with others. It may have any number of digits.
+    pub fn number(&self) -> impl Ord + use<'_> {
+        let (_, number) = self.id.split_once('-').unwrap_or_default();
+        let number = number.trim_start_matches('0');
+        (number.len(), number)
+    }
+
+    /// Whether another record takes its place, by its status.
+    pub fn is_superseded(&self) -> bool {
+        self.status == SUPERSEDED
     }
 }
 
@@ -1173,6 +1197,15 @@ impl Reader<'_, '_> {
 }
 
 impl Problem {
+    pub fn cannot_be_read(path: &FilePath, error: &ReadError) -> Self {
+        let (reason, next_step) = error.explain();
+        Self {
+            message: format!("{path} cannot be read: {reason}."),
+            next_step: next_step.to_owned(),
+            ..Self::default()
+        }
+    }
+
     /// All of it on one line.
     pub fn explain(&self) -> String {
         let more = match self.more {
@@ -1180,15 +1213,6 @@ impl Problem {
             more => format!(" (and {} there)", count(more, "more problem")),
         };
         format!("{} {}{more}", self.message, self.next_step)
-    }
-}
-
-fn cannot_be_read(path: &FilePath, error: &ReadError) -> Problem {
-    let (reason, next_step) = error.explain();
-    Problem {
-        message: format!("{path} cannot be read: {reason}."),
-        next_step: next_step.to_owned(),
-        ..Problem::default()
     }
 }
 

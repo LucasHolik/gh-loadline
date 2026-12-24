@@ -147,7 +147,7 @@ fn check_files<'r>(
             } else if is_entry || !path.is_markdown() {
                 let newer = replacements
                     .entry(citation.id.clone())
-                    .or_insert_with(|| records.replacements(&citation.id));
+                    .or_insert_with(|| records.successors(&citation.id).known);
                 let Some(finding) = superseded(path, &citation, newer) else {
                     continue;
                 };

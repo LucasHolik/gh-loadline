@@ -394,6 +394,37 @@ mod superseded_by_what_is_not_known {
         assert_eq!(json[0]["perhaps_by"].as_array().unwrap().len(), 3);
     }
 
+    /// B-003. The one that is known must not be called unknown.
+    #[test]
+    fn is_only_perhaps_so_if_a_replacement_is_known() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        record(&repo, "D-001", "status: superseded", "");
+        record(&repo, "D-002", "supersedes: D-001", "");
+        record(&repo, "D-003", "supersedes: {by: D-001}", "");
+        write(&repo, "a.rs", "// D-001");
+        let three = "docs/decisions/D-003.md";
+        let (line, json) = unreplaced(&sandbox, &repo);
+        let expected =
+            format!("perhaps D-001 (a.rs:1, superseded by D-002, and perhaps by {three}).");
+        assert_eq!(line, expected);
+        let expected = json!([{
+            "id": "D-001",
+            "path": "a.rs",
+            "line": 1,
+            "replaced_by": ["D-002"],
+            "perhaps_by": [three],
+        }]);
+        assert_eq!(json, expected);
+
+        // This leads nowhere, so nothing is known.
+        record(&repo, "D-002", "status: superseded\nsupersedes: D-001", "");
+        let (line, json) = unreplaced(&sandbox, &repo);
+        let start = format!("D-001 (a.rs:1, perhaps by {three}), D-002 (a.rs:1 cites D-001");
+        assert!(line.starts_with(&start), "{line}");
+        assert_eq!(json[0].get("replaced_by"), None);
+    }
+
     #[test]
     fn is_counted_if_there_are_many() {
         let sandbox = Sandbox::new();
@@ -895,6 +926,25 @@ mod paths {
         let json = context_json(&sandbox, &repo, &["src/auth2/a.rs"]);
         let gap = "1 file (src/auth2/a.rs) that a sparse checkout left out could not be \
                    searched for citations.";
+        assert_eq!(json["gaps"], json!([gap]));
+    }
+
+    /// Git does list the files in it.
+    #[test]
+    fn a_folder_that_a_sparse_checkout_left_out_is_not_called_empty() {
+        let sandbox = Sandbox::new();
+        let repo = with_folders(&sandbox);
+        sandbox.commit(&repo);
+        let set = ["sparse-checkout", "set", "--cone", "docs"];
+        sandbox.git(&repo, &set);
+        // Something that Git ignores may keep the folder there.
+        write(&repo, ".git/info/exclude", "*.log\n");
+        write(&repo, "src/auth2/x.log", "");
+        let json = context_json(&sandbox, &repo, &["src/auth2"]);
+        assert_eq!(json["paths"], json!(["src/auth2/"]));
+        assert_eq!(json["missing_paths"], json!([]));
+        let gap = "1 file in src/auth2/ that a sparse checkout left out could not be searched for \
+                   citations.";
         assert_eq!(json["gaps"], json!([gap]));
     }
 
