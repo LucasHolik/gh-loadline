@@ -1,4 +1,5 @@
-//! The `check` command: is every file that has a limit small enough?
+//! The `check` command: is every file that has a limit small enough, and is every
+//! record as it should be?
 
 use std::cmp::Reverse;
 use std::collections::HashSet;
@@ -11,6 +12,7 @@ use crate::entry;
 use crate::findings::{Finding, Findings, Kind, Severity};
 use crate::imports::{Imports, Load, NotCounted, Reason};
 use crate::json::{self, Value};
+use crate::records::Records;
 use crate::repeats::{self, Over};
 use crate::repo::{FilePath, ReadError, Repo};
 use crate::text::{count, list, list_in_words, mebibytes, printable, thousands};
@@ -57,9 +59,10 @@ struct OverLimit {
     next_step: &'static str,
 }
 
-/// Checks every file in the repository that has a limit. With `strict`, warnings
+/// Checks every file in the repository that has a limit, and adds what was found
+/// about its records. With `strict`, warnings
 /// fail the check.
-pub fn run(repo: &Repo, config: &Config, strict: bool) -> Report {
+pub fn run(repo: &Repo, config: &Config, records: &Records, strict: bool) -> Report {
     let mut report = Report {
         findings: Findings::default(),
         files: Vec::new(),
@@ -70,15 +73,17 @@ pub fn run(repo: &Repo, config: &Config, strict: bool) -> Report {
     for finding in config.findings() {
         report.findings.add(finding.clone());
     }
+    // Any limit in the config, or its defaults, comes before that of all records.
+    let limit_for = |path: &FilePath| config.limit_for(path).or_else(|| records.limit_for(path));
     let mut imports = Imports::new(repo);
     let mut found = Vec::new();
     // The files that the report already covers, although they have no limit.
     let mut imported = HashSet::new();
     for path in repo.files() {
-        let Some(limit) = config.limit_for(path) else {
+        let Some(limit) = limit_for(path) else {
             continue;
         };
-        let mut load = match measure(repo, &mut imports, path, &limit) {
+        let mut load = match measure(repo, records, &mut imports, path, &limit) {
             Ok(Some(load)) => load,
             Ok(None) => {
                 report.binary_files_skipped += 1;
@@ -109,6 +114,9 @@ pub fn run(repo: &Repo, config: &Config, strict: bool) -> Report {
         }
     }
     add_found(&mut report.findings, repo, &imports, found);
+    for finding in records.findings() {
+        report.findings.add(finding.clone());
+    }
     for warning in repo.git_warnings() {
         report.findings.add(Finding::new(
             Kind::GitWarning,
@@ -117,7 +125,7 @@ pub fn run(repo: &Repo, config: &Config, strict: bool) -> Report {
              checked.",
         ));
     }
-    add_large_files(&mut report.findings, repo, config, &imported);
+    add_large_files(&mut report.findings, repo, limit_for, &imported);
     report
 }
 
@@ -174,12 +182,23 @@ fn add_found(findings: &mut Findings, repo: &Repo, imports: &Imports, found: Vec
 /// is about the documents, not the images among them.
 fn measure(
     repo: &Repo,
+    records: &Records,
     imports: &mut Imports,
     path: &FilePath,
     limit: &Limit,
 ) -> Result<Option<Load>, ReadError> {
     if entry::loads_imports(path) {
         return imports.follow(path).map(Some);
+    }
+    let load = |tokens| {
+        Some(Load {
+            files: vec![(path.clone(), tokens)],
+            not_counted: Vec::new(),
+            too_large: Vec::new(),
+        })
+    };
+    if let Some(tokens) = records.tokens(path) {
+        return Ok(load(tokens));
     }
     let contents = match repo.read(path) {
         Ok(contents) if tokens::is_binary(&contents) && !limit.is_exact => return Ok(None),
@@ -188,11 +207,7 @@ fn measure(
         }
         contents => contents?,
     };
-    Ok(Some(Load {
-        files: vec![(path.clone(), tokens::estimate(&contents))],
-        not_counted: Vec::new(),
-        too_large: Vec::new(),
-    }))
+    Ok(load(tokens::estimate(&contents)))
 }
 
 /// Describes a file that is over its limit, and what to cut. If it loads files
@@ -347,7 +362,7 @@ fn cannot_measure(path: &FilePath, error: &ReadError) -> Option<Finding> {
 fn add_large_files(
     findings: &mut Findings,
     repo: &Repo,
-    config: &Config,
+    limit_for: impl Fn(&FilePath) -> Option<Limit>,
     imported: &HashSet<FilePath>,
 ) {
     // A character has at least one byte, so a smaller file cannot have enough
@@ -356,7 +371,7 @@ fn add_large_files(
     let mut large: Vec<_> = repo
         .files()
         .iter()
-        .filter(|path| is_markdown(path) && config.limit_for(path).is_none())
+        .filter(|path| path.is_markdown() && limit_for(path).is_none())
         .filter(|path| repo.size(path).is_ok_and(|bytes| bytes > fewest_bytes))
         .filter_map(|path| Some((path, repo.locate(path).ok()?)))
         .filter(|(_, file)| !is_changelog(file))
@@ -370,7 +385,7 @@ fn add_large_files(
     let mut covered: HashSet<FilePath> = repo
         .files()
         .iter()
-        .filter(|path| config.limit_for(path).is_some())
+        .filter(|path| limit_for(path).is_some())
         .filter_map(|path| repo.locate(path).ok())
         .collect();
     let mut sizes: Vec<_> = large
@@ -420,15 +435,6 @@ fn large_size(repo: &Repo, path: &FilePath) -> Option<(u64, String)> {
         }) => Some((bytes, mebibytes(bytes))),
         _ => None,
     }
-}
-
-fn is_markdown(path: impl AsRef<Path>) -> bool {
-    let extension = path.as_ref().extension();
-    extension.is_some_and(|extension| {
-        ["md", "markdown"]
-            .iter()
-            .any(|markdown| extension.eq_ignore_ascii_case(markdown))
-    })
 }
 
 /// Whether a file is a record of changes, by its own name or that of a folder it

@@ -43,6 +43,19 @@ pub enum Kind {
     LargeFile,
     GitWarning,
     ImportIgnored,
+    RecordNoFrontmatter,
+    RecordInvalidFrontmatter,
+    RecordMissingField,
+    RecordInvalidField,
+    RecordWrongName,
+    RecordWrongFolder,
+    RecordDuplicateId,
+    RecordSupersedesMissing,
+    RecordSupersedesLoop,
+    RecordNotSuperseded,
+    RecordSupersededByNone,
+    RecordTitleCut,
+    RecordNotChecked,
 }
 
 /// One thing that was found, and what to do about it.
@@ -112,6 +125,19 @@ impl Kind {
             Self::LargeFile => (Note, "large-file"),
             Self::GitWarning => (Note, "git-warning"),
             Self::ImportIgnored => (Note, "import-ignored"),
+            Self::RecordNoFrontmatter => (Error, "record-no-frontmatter"),
+            Self::RecordInvalidFrontmatter => (Error, "record-invalid-frontmatter"),
+            Self::RecordMissingField => (Error, "record-missing-field"),
+            Self::RecordInvalidField => (Error, "record-invalid-field"),
+            Self::RecordWrongName => (Error, "record-wrong-name"),
+            Self::RecordWrongFolder => (Error, "record-wrong-folder"),
+            Self::RecordDuplicateId => (Error, "record-duplicate-id"),
+            Self::RecordSupersedesMissing => (Error, "record-supersedes-missing"),
+            Self::RecordSupersedesLoop => (Error, "record-supersedes-loop"),
+            Self::RecordNotSuperseded => (Error, "record-not-superseded"),
+            Self::RecordSupersededByNone => (Error, "record-superseded-by-none"),
+            Self::RecordTitleCut => (Warning, "record-title-cut"),
+            Self::RecordNotChecked => (Note, "record-not-checked"),
         }
     }
 }
@@ -310,6 +336,19 @@ mod tests {
             Note LargeFile "large-file",
             Note GitWarning "git-warning",
             Note ImportIgnored "import-ignored",
+            Error RecordNoFrontmatter "record-no-frontmatter",
+            Error RecordInvalidFrontmatter "record-invalid-frontmatter",
+            Error RecordMissingField "record-missing-field",
+            Error RecordInvalidField "record-invalid-field",
+            Error RecordWrongName "record-wrong-name",
+            Error RecordWrongFolder "record-wrong-folder",
+            Error RecordDuplicateId "record-duplicate-id",
+            Error RecordSupersedesMissing "record-supersedes-missing",
+            Error RecordSupersedesLoop "record-supersedes-loop",
+            Error RecordNotSuperseded "record-not-superseded",
+            Error RecordSupersededByNone "record-superseded-by-none",
+            Warning RecordTitleCut "record-title-cut",
+            Note RecordNotChecked "record-not-checked",
         }
         let names = Severity::ALL.map(Severity::name);
         assert_eq!(names, ["error", "warning", "note"]);

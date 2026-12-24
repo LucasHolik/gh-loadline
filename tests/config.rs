@@ -448,8 +448,8 @@ fn mistakes_in_the_config_name_the_line_and_the_next_step() {
             &["toml:2: unknown key `limit`", "Did you mean `limits`?"],
         ),
         (
-            "version = 1\n[records]\nlimit = 1500",
-            &["toml:2: unknown key `records`", "update Loadline"],
+            "version = 1\n[rules]\nlimit = 1500",
+            &["toml:2: unknown key `rules`", "update Loadline"],
         ),
         (
             "version = 1\n\"AGENTS.md\" = 5",
@@ -498,8 +498,9 @@ fn only_a_similar_key_is_suggested() {
         ("VERSION = 1", Some("Did you mean `version`?")),
         ("version = 1\n[LIMITS]", Some("Did you mean `limits`?")),
         ("version = 1\n[Limit]", Some("Did you mean `limits`?")),
-        ("version = 1\n[records]", None),
-        ("version = 1\n[RECORDS]", None),
+        ("version = 1\n[RECORDS]", Some("Did you mean `records`?")),
+        ("version = 1\n[rules]", None),
+        ("version = 1\n[RULES]", None),
     ] {
         let sandbox = Sandbox::new();
         let repo = sandbox.repo("repo");
@@ -600,6 +601,205 @@ fn mistakes_in_a_path_name_the_key() {
         limits(&repo, &format!("\"fine.md\" = 5\n{key} = 5"));
         assert_failure(&check(&sandbox, &repo), &["toml:5: ", expected]);
     }
+}
+
+/// Writes a config that has this after its version.
+fn config(repo: &Path, text: &str) {
+    write(repo, "loadline.toml", format!("version = 1\n{text}\n"));
+}
+
+#[test]
+fn mistakes_in_the_records_table_name_the_line_and_the_next_step() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    let two = "[records.a]\nprefix = \"X\"\nfolder = \"a\"\nopen = [\"o\"]\n[records.b]\nopen = [\"o\"]\n";
+    for (text, line, problem, next_step) in [
+        ("records = 5", 2, "must be a table", "`[records]`"),
+        ("[[records]]", 2, "must be a table", "`[records]`"),
+        (
+            "[records]\nlimit = 0",
+            3,
+            "the limit of records is 0",
+            "such as 1500",
+        ),
+        (
+            "[records]\nlimit = \"9\"",
+            3,
+            "text in quotes",
+            "without quotes",
+        ),
+        (
+            "[records]\nlimits = 9",
+            3,
+            "unknown key `limits`",
+            "Did you mean `limit`?",
+        ),
+        (
+            "[records]\ndecision = 9",
+            3,
+            "unknown key `decision`",
+            "`[records.decision]`",
+        ),
+        (
+            "[records.bug]\nprefx = \"B\"",
+            3,
+            "unknown key `prefx`",
+            "Did you mean `prefix`?",
+        ),
+        (
+            "[records.bug]\nlimit = 9",
+            3,
+            "unknown key `limit`",
+            "The only keys are `prefix`",
+        ),
+        (
+            "[records.bgu]\nopen = [\"x\"]",
+            2,
+            "`bgu` is a new type",
+            "Did you mean `bug`?",
+        ),
+        (
+            "[records.adr]\nopen = [\"x\"]",
+            2,
+            "`adr` is a new type",
+            "`folder = \"docs/adr\"`",
+        ),
+        (
+            "[records.\"a b\"]",
+            2,
+            "`a b` cannot be the name",
+            "start with a letter",
+        ),
+        (
+            "[records.adr]\nprefix = \"A\"\nfolder = \"adr\"",
+            2,
+            "`adr` has no status",
+            "`open = [\"open\"]`",
+        ),
+        (
+            "[records.bug]\nprefix = \"B-\"",
+            3,
+            "`prefix` must be letters",
+            "without the hyphen",
+        ),
+        (
+            "[records.bug]\nprefix = \"1B\"",
+            3,
+            "`prefix` must be letters",
+            "starting with a letter",
+        ),
+        (
+            "[records.bug]\nprefix = \"\"",
+            3,
+            "`prefix` must be letters",
+            "`prefix = \"D\"`",
+        ),
+        (
+            "[records.bug]\nprefix = 1",
+            3,
+            "`prefix` must be letters",
+            "in quotes",
+        ),
+        (
+            "[records.bug]\nfolder = 1",
+            3,
+            "`folder` must be a path",
+            "in quotes",
+        ),
+        (
+            "[records.bug]\nfolder = \"\"",
+            3,
+            "is an empty path",
+            "\"docs/decisions\"",
+        ),
+        (
+            "[records.bug]\nfolder = \"bugs/\"",
+            3,
+            "ends with a slash",
+            "Remove it",
+        ),
+        (
+            "[records.bug]\nfolder = \"bugs/**\"",
+            3,
+            "has a `*`",
+            "without wildcards",
+        ),
+        (
+            "[records.bug]\nfolder = \"../bugs\"",
+            3,
+            "has `..`",
+            "top of the repository",
+        ),
+        (
+            "[records.bug]\nfolder = 'docs\\bugs'",
+            3,
+            "has a backslash",
+            "forward slashes",
+        ),
+        (
+            "[records.bug]\nopen = \"open\"",
+            3,
+            "`open` must be a list",
+            "`open = [\"open\"]`",
+        ),
+        (
+            "[records.bug]\nopen = [\" \"]",
+            3,
+            "`open` must be a list",
+            "each in quotes",
+        ),
+        (
+            "[records.bug]\nprefix = \"X\"\nactive = [\"open\"]",
+            4,
+            "`open` of the type `bug` is given more than once, in `open` and `active`",
+            "Keep it in one",
+        ),
+        (
+            "[records.bug]\nopen = []\nretired = []",
+            2,
+            "`bug` has no status",
+            "at least one",
+        ),
+        (
+            "[records.bug]\nprefix = \"D\"",
+            2,
+            "`bug` and `decision` both have the prefix `D`",
+            "`[records.decision]`",
+        ),
+        (
+            "[records.bug]\nfolder = \"docs/decisions\"",
+            2,
+            "`bug` and `decision` both have the folder \"docs/decisions\"",
+            "Change one",
+        ),
+        (
+            &format!("{two}prefix = \"X\"\nfolder = \"b\""),
+            6,
+            "`b` and `a` both have the prefix `X`",
+            "Change one",
+        ),
+    ] {
+        config(&repo, text);
+        let place = format!("toml:{line}: ");
+        assert_failure(&check(&sandbox, &repo), &[&place, problem, next_step]);
+    }
+}
+
+#[test]
+fn types_of_record_may_swap_what_they_have() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    write(&repo, "AGENTS.md", "x");
+    config(
+        &repo,
+        "[records.decision]\nprefix = \"B\"\nfolder = \"docs/bugs\"\n\
+         [records.bug]\nprefix = \"D\"\nfolder = \"docs/decisions\"",
+    );
+    let expected = "ok: AGENTS.md 1 token (limit 4,000, estimated)";
+    assert_ok(&check(&sandbox, &repo), expected);
+    // An empty table is enough to ask for checks, and the order does not matter.
+    config(&repo, "[records]\n[limits]\n\"AGENTS.md\" = 4000");
+    assert_ok(&check(&sandbox, &repo), expected);
 }
 
 /// E-006.
