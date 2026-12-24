@@ -97,7 +97,7 @@ fn a_config_without_limits_keeps_the_defaults() {
         let repo = sandbox.repo("repo");
         write(&repo, "loadline.toml", config);
         write(&repo, "sub/AGENTS.md", "x");
-        write(&repo, "README.md", "x".repeat(400_000));
+        write(&repo, "README.md", "x".repeat(20_000));
         assert_ok(
             &check(&sandbox, &repo),
             "ok: sub/AGENTS.md 1 token (limit 4,000, estimated)",
@@ -112,7 +112,7 @@ fn nothing_to_check_mentions_the_config() {
     limits(&repo, "\"docs/**\" = 100");
     assert_ok(
         &check(&sandbox, &repo),
-        "note: loadline.toml:4: \"docs/**\" matches no file. Correct it, including upper and \
+        "warning: loadline.toml:4: \"docs/**\" matches no file. Correct it, including upper and \
          lower case, or remove the line. `*` stays within one file or folder name, and `**` is \
          any number of folders. Files that Git ignores, and those in submodules or symlinked \
          folders, are not checked.\n\
@@ -347,7 +347,7 @@ fn a_byte_order_mark_and_windows_line_endings_are_fine() {
 }
 
 #[test]
-fn a_key_that_matches_no_file_is_a_note() {
+fn a_key_that_matches_no_file_is_a_warning() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo("repo");
     write(&repo, "AGENTS.md", "x");
@@ -366,13 +366,13 @@ fn a_key_that_matches_no_file_is_a_note() {
     let lines: Vec<_> = run.stdout.lines().collect();
     assert_eq!(lines.len(), 7, "{lines:?}");
     for (line, start) in lines.iter().zip([
-        "note: loadline.toml:4: \"docs/plna.md\" matches no file. Correct the path",
-        "note: loadline.toml:5: \"agents.md\" matches no file. ",
-        "note: loadline.toml:6: \"ignored.md\" matches no file. ",
-        "note: loadline.toml:7: \"docs\" is a folder, so its limit applies to no file. \
+        "warning: loadline.toml:4: \"docs/plna.md\" matches no file. Correct the path",
+        "warning: loadline.toml:5: \"agents.md\" matches no file. ",
+        "warning: loadline.toml:6: \"ignored.md\" matches no file. ",
+        "warning: loadline.toml:7: \"docs\" is a folder, so its limit applies to no file. \
          Write \"docs/**\"",
-        "note: loadline.toml:8: \"doc/**\" matches no file. Correct it, ",
-        "note: loadline.toml:9: \"[later]/*.md\" matches no file. ",
+        "warning: loadline.toml:8: \"doc/**\" matches no file. Correct it, ",
+        "warning: loadline.toml:9: \"[later]/*.md\" matches no file. ",
         "ok: AGENTS.md 1 token, docs/plan.md 1 token (limit 4,000, estimated)",
     ]) {
         assert!(line.starts_with(start), "{start:?} does not start {line:?}");
@@ -385,7 +385,7 @@ fn assert_folder_without_files(sandbox: &Sandbox, repo: &Path, key: &str) {
     limits(repo, &format!("\"{key}\" = 9"));
     let run = check(sandbox, repo);
     let note = format!(
-        "note: loadline.toml:4: \"{key}\" is a folder, and Loadline checks no file under that path. "
+        "warning: loadline.toml:4: \"{key}\" is a folder, and Loadline checks no file under that path. "
     );
     assert!(run.stdout.starts_with(&note), "{run:?}");
     assert!(!run.stdout.contains("/**"), "{run:?}");
@@ -411,7 +411,7 @@ fn a_folder_without_files_to_check_is_not_given_a_glob() {
 }
 
 #[test]
-fn a_config_that_git_ignores_applies_with_a_note() {
+fn a_config_that_git_ignores_applies_with_a_warning() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo("repo");
     write(&repo, "AGENTS.md", "x");
@@ -421,7 +421,7 @@ fn a_config_that_git_ignores_applies_with_a_note() {
     assert_eq!(run.code, Some(0));
     let lines: Vec<_> = run.stdout.lines().collect();
     assert_eq!(lines.len(), 2, "{lines:?}");
-    assert!(lines[0].starts_with("note: Git ignores loadline.toml"));
+    assert!(lines[0].starts_with("warning: Git ignores loadline.toml"));
     assert_eq!(lines[1], "ok: AGENTS.md 1 token (limit 9, estimated)");
     // Once it is tracked, it is the same for everyone.
     sandbox.git(&repo, &["add", "--force", "loadline.toml"]);

@@ -1,8 +1,8 @@
 //! Estimates how many tokens a file costs an agent to load.
 
-const CHARACTERS_PER_TOKEN: usize = 4;
-/// How much of a file Git searches for a zero byte, to tell if it is binary.
-const BINARY_SAMPLE: usize = 8_000;
+pub const CHARACTERS_PER_TOKEN: usize = 4;
+/// How much of a file is needed for `is_binary`. Git searches as much.
+pub const BINARY_SAMPLE: usize = 8_000;
 
 /// Estimates the tokens in a file's contents: characters divided by 4, rounded
 /// up. Line endings, a byte order mark and invalid UTF-8 are counted so that
@@ -27,7 +27,7 @@ pub fn is_binary(contents: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::estimate;
+    use super::{estimate, is_binary};
 
     #[test]
     fn rounds_up() {
@@ -58,6 +58,15 @@ mod tests {
         assert_eq!(estimate("\u{feff}".as_bytes()), 0);
         assert_eq!(estimate("\u{feff}abcd".as_bytes()), 1);
         assert_eq!(estimate("abcd\u{feff}".as_bytes()), 2);
+    }
+
+    #[test]
+    fn only_the_start_shows_whether_contents_are_binary() {
+        let mut contents = vec![b'x'; 9_000];
+        contents[8_000] = 0;
+        assert!(!is_binary(&contents));
+        contents[7_999] = 0;
+        assert!(is_binary(&contents));
     }
 
     #[test]

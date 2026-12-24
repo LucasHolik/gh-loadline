@@ -69,26 +69,32 @@ Every part keeps the output rules in the specification: a passing check prints o
 
 **Existing tests affected**: none.
 
-## Part 4: notes, warnings and `--json`
+## Part 4: findings, `--strict` and `--json`
 
-**Status**: todo
+**Status**: in progress
 
 **Goal**: the report has its final shape for v0.1.0.
 
 **Changes**
 
-- One internal list of findings, each with a severity (error, warning or note), a path, a message and a next step. Text and JSON are two renderings of it, so that phase 2 only adds findings.
-- `--json`: a stable, documented object with a `version` field, on stdout, including for a passing check. Exit codes do not change.
-- `--strict`: warnings fail. Notes never do.
-- Cap how many notes of one kind are printed, and say how many were left out and how to see them (E-039).
-- Pass on Git's warning about folders it could not read (E-031).
-- A note for other very large Markdown files. Choose the threshold in part 6. Files over a safe size are not read into memory (E-003).
+- One internal list of findings, each with a severity, a kind, a path, sometimes a line, a message and a next step. Text and JSON are two renderings of it, so that phase 2 only adds findings.
+- Severities (D-019). An error fails. A warning is probably a mistake that somebody can fix, and fails with `--strict`: an import that is missing, broken, unreadable, not a file, written with backslashes or too deep, a key in `loadline.toml` that limits nothing, and a config that Git ignores. A note is only information, and never fails: imports of binary files, or from the home folder or outside the repository, large files, and warnings from Git.
+- `--json`: one stable, documented object on stdout, always, including for a passing check and for one that could not run (D-020). Exit codes do not change.
+- Text shows at most 10 findings of one kind, then says how many were left out and that `--json` shows them all (E-039).
+- Pass on what Git prints on stderr when it succeeds, such as a warning about a folder it could not read (E-031), as a note that does not depend on Git's words.
+- A note for other very large Markdown files, as one line of text that names the largest three. A placeholder of 10,000 tokens until part 6 chooses it. Decide from the size on disk where possible, so that small files are not read.
+- Files over 10 MiB are never read into memory (E-003). A text file that has a limit, or an import, that is too large to read is an error. A binary one follows the rules for other binary files.
 
-**Tests**: JSON parsed and checked for pass, fail, note and config error; E-002, E-003, E-031 and E-039. Two small gaps from the part 3 review: an unknown key 3 or 4 edits away from a valid one gets no suggestion, and a file whose first zero byte comes just after the sample of `tokens::is_binary`.
+**Tests**: JSON parsed and checked for pass, fail, warning, note and config error; `--strict`; E-002, E-003, E-031 and E-039. Two small gaps from the part 3 review: an unknown key 3 or 4 edits away from a valid one gets no suggestion, and a file whose first zero byte comes just after the sample of `tokens::is_binary`.
 
 **Acceptance criteria**: tests pass, and the JSON format is described in the README.
 
-**Existing tests affected**: none expected.
+**Existing tests affected** (D-019), and no others:
+
+- those that expect `note:` for a finding that is now a warning change only that word. The helper `assert_notes` no longer adds it, so its callers write it. It is now `assert_findings`, and three tests have `warning` in their names instead of `note`.
+- `four_imports_in_a_row_are_followed_and_a_fifth_is_not` expects one more sentence of advice.
+- `links_that_lead_nowhere_or_outside_are_named` expects the note after the warnings.
+- `a_config_without_limits_keeps_the_defaults` has a smaller README.md, still over the default limit, that does not get the new note about large files.
 
 ## Part 5: the full release workflow
 

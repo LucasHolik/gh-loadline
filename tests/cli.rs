@@ -46,3 +46,19 @@ fn the_help_says_that_a_mistake_in_the_config_exits_with_2() {
         "{help}"
     );
 }
+
+#[test]
+fn the_help_for_check_explains_its_options_and_exit_codes() {
+    let output = loadline(&["check", "--help"]);
+    assert_eq!(output.status.code(), Some(0));
+    let help = String::from_utf8_lossy(&output.stdout);
+    for expected in [
+        "--json ",
+        "one JSON object",
+        "--strict ",
+        "on warnings too",
+        "1 problems found, or warnings with --strict",
+    ] {
+        assert!(help.contains(expected), "{expected:?} is not in {help}");
+    }
+}

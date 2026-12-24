@@ -5,14 +5,16 @@ Phase numbers say when each one is expected to be handled.
 ## Reading files
 
 - **E-001. CRLF line endings and byte order marks.** The estimate matches the same file with LF endings and no mark (D-004). Handled: `line_endings_and_a_byte_order_mark_do_not_change_the_estimate`.
-- **E-002. Files that are not valid UTF-8, or are binary.** Never a crash. An entry file is still estimated, and other binary files are ignored. Entry files handled: `a_binary_entry_file_is_still_estimated`. The rest not handled, phase 1.
-- **E-003. Very large files.** Memory use stays bounded. Not handled, phase 1.
+- **E-002. Files that are not valid UTF-8, or are binary.** Never a crash. An entry file is still estimated: `a_binary_entry_file_is_still_estimated`. Other binary files are skipped, noted or ignored (E-028, E-042), and bytes that are not Unicode are replaced in JSON: `bytes_that_are_not_unicode_are_replaced`. Handled.
+- **E-003. Very large files.** At most 10 MiB of a file is ever read, and imports are searched one file at a time. A larger text file is an error if it has a limit or is imported, because its size is unknown. Handled: the tests in `files_too_large_to_read` and `the_largest_size_allowed_is_read`.
 - **E-004. A symlink that leads out of the repository.** Never followed. It is reported rather than silently skipped. A link to a folder inside the repository is ignored, like a real folder. Handled: `a_link_out_of_the_repository_is_not_followed`, `checks_symlinks_in_every_part_of_a_path`.
 - **E-005. AGENTS.md and CLAUDE.md that are symlinks to each other.** Common in practice. Both are reported, and the target is inside the repository, so it is read. Handled: `a_link_to_the_other_entry_file_is_read`.
 - **E-006. Terminal control characters in file names or content.** Stripped or escaped before printing, so a repository cannot alter the terminal. Handled: `messages_from_git_are_kept_but_made_safe_to_print`, `printable_escapes_control_characters`. New output must go through `text::printable`.
 - **E-007. File names with spaces, quotes, newlines or non-English characters.** Shown correctly. Git output is read with `-z`, so Git's own quoting never appears. Handled: `file_names_may_have_spaces_quotes_and_non_english_characters`, `file_names_may_be_any_bytes`, `file_names_cannot_break_the_report`.
 - **E-008. Symlinks on Windows without symlink support.** Git checks them out as small text files holding the target path, so the estimate is far too low. The index still records them as links (mode 120000). The link is followed under the usual rules, and Git's own copy settles whether a file that leads nowhere is a broken link or replaced text. Handled: the tests in `links_checked_out_as_files`.
 - **E-009. UTF-16 files.** Overestimated, at about double for English text. Agents are unlikely to read them properly either. Not handled, no plan to.
+- **E-065. Invisible characters that are not about direction, such as a zero-width space.** Printed as they are. They cannot alter a terminal, but can disguise a name. Not handled, low priority.
+- **E-066. A very large Markdown file without a limit that cannot be read.** Left out of the note about large files without a word. Not handled, low priority.
 
 ## Repositories
 
@@ -27,13 +29,15 @@ Phase numbers say when each one is expected to be handled.
 - **E-018. Git running a program named in the repository's own config.** `core.fsmonitor` can name one, and in a partial clone, fetching a missing object can run one, or a hook. All of this is switched off for every Git command. Handled: the tests in `programs_named_in_the_config`.
 - **E-019. Running inside a Git hook, where GIT_DIR is set.** The same result as outside one (D-012). Handled: `git_dir_from_a_hook_does_not_change_the_result`. The files on disk are measured, not the staged content. Phase 3 decides whether the hook needs more.
 - **E-030. Git changing the wording of its errors.** Only `not a git repository (or any` is relied on, checked with Git 2.43, 2.55 and 2.56. If it changes, users still see Git's own message and exit code 2. Handled: `outside_a_repository_is_an_error`.
-- **E-031. Untracked files in a folder that cannot be read.** Git leaves them out with only a warning. Loadline should pass that on as a note. Not handled, phase 1, part 4.
+- **E-031. Untracked files in a folder that cannot be read.** Git leaves them out with only a warning. Whatever Git prints while it succeeds is passed on as a note, without relying on its words. Handled: `a_folder_that_cannot_be_read_is_noted`, `an_ignore_file_that_cannot_be_read_is_noted`.
 - **E-032. A path through a folder link that Windows checked out as a file.** Reported as broken rather than followed. Not handled, low priority.
 - **E-033. An untracked pipe or socket named like an entry file.** Git never lists one, so it is ignored. A tracked one is a problem: `something_other_than_a_file_is_a_problem`.
 - **E-034. A partial clone that lacks a `.gitignore` object.** Older Git stops, giving exit code 2. Newer Git (2.55) treats the file as absent and says nothing, so an entry file that it would have re-included can be missed. Fetching it would break E-018. Not handled, low priority.
 - **E-035. A hook run by `git --work-tree=... commit`.** Git passes `GIT_WORK_TREE=.`, so a hook that changes folder checks only that folder. Not handled, phase 3.
 - **E-036. Symlinks to network paths on Windows.** Refused, but only after Windows has resolved them, so the server may be contacted. From reading the code, not tested. Not handled, low priority.
 - **E-037. A path in the index whose letter case differs from the disk on Windows.** A link checked out as a file could be missed and underestimated. From reading the code, not tested. Not handled, low priority.
+- **E-048. Hundreds of thousands of findings.** Memory grows with their number, to about 1 GB for 700,000 with `--json`. Not handled, low priority.
+- **E-049. A user who sets `GIT_TRACE`.** Git prints its trace where it prints warnings, so each line may become a note. Not handled, low priority.
 
 ## Imports
 
@@ -48,15 +52,15 @@ Phase numbers say when each one is expected to be handled.
 - **E-028. A binary import.** Named, and not counted. Handled: `a_binary_file_is_not_counted`.
 - **E-029. Missing imports in very deep folders.** Explained in about the same time as any other. Handled: `missing_files_in_deep_folders_are_explained_quickly`.
 - **E-038. A comment opened inside another HTML block, followed by a blank line.** Markdown ends the block there, so an import after it counts. Not handled, low priority.
-- **E-039. Thousands of imports that are not counted.** Each has a note, so the report can be very long. Not handled, phase 1, part 4.
+- **E-039. Thousands of findings.** The text shows ten of each kind and counts the rest, and JSON has them all. Handled: `the_text_shows_ten_findings_of_each_kind`, `no_finding_is_left_out`.
 
 ## Config
 
 - **E-040. A broad glob that also matches an entry file.** It never loosens the default, because a key that names the file is more specific. Handled: `defaults_follow_the_same_rule`.
 - **E-041. Brackets in a path, such as `app/[id]/notes.md`.** Ordinary characters. Handled: `brackets_are_ordinary_characters`.
 - **E-042. A binary file matched by a glob.** Skipped, and counted on the last line. Handled: `binary_files_are_skipped_unless_a_key_names_them`.
-- **E-043. A config that Git ignores.** Applies, with a note that other machines will not have it. Handled: `a_config_that_git_ignores_applies_with_a_note`.
+- **E-043. A config that Git ignores.** Applies, with a warning that other machines will not have it. Handled: `a_config_that_git_ignores_applies_with_a_warning`.
 - **E-044. `Loadline.toml` or another spelling, or a `loadline.toml` in a subfolder.** Ignored without a word. Not handled, low priority.
-- **E-045. A key that matches no file.** Named in a note, so that a limit never applies to nothing silently. Handled: `a_key_that_matches_no_file_is_a_note`.
-- **E-046. Accented names in decomposed form, as some macOS tools write them.** They do not match a key typed in composed form. The key gets the note of E-045, which does not say why. Not handled, low priority.
+- **E-045. A key that matches no file.** Named in a warning, so that a limit never applies to nothing silently. Handled: `a_key_that_matches_no_file_is_a_warning`.
+- **E-046. Accented names in decomposed form, as some macOS tools write them.** They do not match a key typed in composed form. The key gets the warning of E-045, which does not say why. Not handled, low priority.
 - **E-047. UTF-16 text matched only by a glob.** Skipped as binary, and counted on the last line. Not handled, no plan to (see E-009).

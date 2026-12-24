@@ -21,7 +21,10 @@ const LONGEST_PATH: usize = 1_024;
 /// about one.
 const LONGEST_NAME: usize = 255;
 
-/// Follows imports from any number of entry files, reading each file only once.
+const READ_BEFORE: &str = "only files that have been read are searched";
+
+/// Follows imports from any number of entry files. Each file is read only once,
+/// and no two are in memory at the same time (E-003).
 pub struct Imports<'r> {
     repo: &'r Repo,
     files: Vec<File>,
@@ -34,8 +37,11 @@ pub struct Load {
     /// Each file with its tokens, starting with the entry file.
     pub files: Vec<(FilePath, usize)>,
     /// Imports that were left out. One that several entry files lead to is
-    /// given only for the first of them.
+    /// given only for the first of them, except where it hides the real size.
     pub not_counted: Vec<NotCounted>,
+    /// Imported text files that are too large to read. If there are any, the
+    /// entry file is far larger than `tokens` says.
+    pub too_large: Vec<FilePath>,
 }
 
 pub struct NotCounted {
@@ -61,6 +67,12 @@ pub enum Reason {
         most: usize,
     },
     Binary,
+    /// The file is too large to read, so the size of this entry file is unknown.
+    TooLarge {
+        entry: FilePath,
+        /// Starts with "it", and is safe to print.
+        explanation: String,
+    },
     NotAFile,
     /// The system's own explanation, which is not safe to print.
     Unreadable(String),
@@ -68,17 +80,22 @@ pub enum Reason {
 
 struct File {
     path: FilePath,
+    /// Known once the file has been read.
+    contents: Option<Contents>,
+}
+
+struct Contents {
     tokens: usize,
     is_binary: bool,
-    /// The contents, until the imports in them have been looked up.
-    unsearched: Option<String>,
+    /// The imports that lead to a file, one for each file.
     imports: Vec<Import>,
 }
 
-/// An import that leads to a file.
 struct Import {
     text: String,
+    /// The position of the file.
     target: usize,
+    reported: bool,
     reported_as_too_deep: bool,
 }
 
@@ -101,10 +118,12 @@ impl<'r> Imports<'r> {
     /// once, however many imports lead to it. Fails only if the entry file
     /// itself cannot be read.
     pub fn follow(&mut self, entry: &FilePath) -> Result<Load, ReadError> {
-        let first = self.open(self.repo.locate(entry)?)?;
+        let first = self.position(self.repo.locate(entry)?);
+        let not_counted = self.read(first)?;
         let mut load = Load {
-            files: vec![(entry.clone(), self.files[first].tokens)],
-            not_counted: Vec::new(),
+            files: vec![(entry.clone(), self.contents(first).tokens)],
+            not_counted,
+            too_large: Vec::new(),
         };
         // By position, because a set would be slow where many files import many.
         let mut seen = vec![false; self.files.len()];
@@ -115,29 +134,40 @@ impl<'r> Imports<'r> {
         for hops in 0..=MAX_HOPS {
             let mut next = Vec::new();
             for position in current {
-                load.not_counted.extend(self.look_up_imports(position));
-                seen.resize(self.files.len(), false);
-                for index in 0..self.files[position].imports.len() {
-                    let import = &mut self.files[position].imports[index];
-                    let target = import.target;
+                for index in 0..self.contents(position).imports.len() {
+                    let target = self.contents(position).imports[index].target;
                     if seen[target] {
                         continue;
                     }
-                    if hops < MAX_HOPS {
+                    let is_too_deep = hops == MAX_HOPS;
+                    let reason = if is_too_deep {
+                        Some(Reason::TooDeep {
+                            entry: entry.clone(),
+                            most: MAX_HOPS,
+                        })
+                    } else {
                         seen[target] = true;
-                        let file = &self.files[target];
-                        load.files.push((file.path.clone(), file.tokens));
+                        self.count(target, entry, &mut load)
+                    };
+                    seen.resize(self.files.len(), false);
+                    let Some(reason) = reason else {
                         next.push(target);
-                    } else if !import.reported_as_too_deep {
-                        import.reported_as_too_deep = true;
-                        let import = import.text.clone();
+                        continue;
+                    };
+                    let hides_size = matches!(reason, Reason::TooLarge { .. });
+                    let file = &mut self.files[position];
+                    let contents = file.contents.as_mut().expect(READ_BEFORE);
+                    let import = &mut contents.imports[index];
+                    let reported = if is_too_deep {
+                        &mut import.reported_as_too_deep
+                    } else {
+                        &mut import.reported
+                    };
+                    if !std::mem::replace(reported, true) || hides_size {
                         load.not_counted.push(NotCounted {
-                            file: self.files[position].path.clone(),
-                            import,
-                            reason: Reason::TooDeep {
-                                entry: entry.clone(),
-                                most: MAX_HOPS,
-                            },
+                            file: file.path.clone(),
+                            import: import.text.clone(),
+                            reason,
                         });
                     }
                 }
@@ -147,45 +177,93 @@ impl<'r> Imports<'r> {
         Ok(load)
     }
 
-    /// Reads a file that `Repo::locate` found, unless it was read before.
-    fn open(&mut self, path: FilePath) -> Result<usize, ReadError> {
-        if let Some(&position) = self.positions.get(&path) {
-            return Ok(position);
+    /// Adds an imported file to what an entry file loads, or gives the reason
+    /// why it does not count.
+    fn count(&mut self, target: usize, entry: &FilePath, load: &mut Load) -> Option<Reason> {
+        let path = self.files[target].path.clone();
+        match self.read(target) {
+            Ok(not_counted) => load.not_counted.extend(not_counted),
+            Err(ReadError::TooLarge {
+                is_binary: true, ..
+            }) => return Some(Reason::Binary),
+            Err(error @ ReadError::TooLarge { .. }) => {
+                load.too_large.push(path);
+                return Some(Reason::TooLarge {
+                    entry: entry.clone(),
+                    explanation: error.explain().0,
+                });
+            }
+            Err(ReadError::Io(error)) => return Some(Reason::Unreadable(error.to_string())),
+            Err(_) => {
+                // The file was there a moment ago.
+                let changed = "it changed while it was being read";
+                return Some(Reason::Unreadable(changed.to_owned()));
+            }
         }
-        let contents = self.repo.read(&path)?;
-        let is_binary = tokens::is_binary(&contents);
-        let position = self.files.len();
-        self.files.push(File {
-            path: path.clone(),
-            tokens: tokens::estimate(&contents),
-            is_binary,
-            unsearched: (!is_binary).then(|| String::from_utf8_lossy(&contents).into_owned()),
-            imports: Vec::new(),
-        });
-        self.positions.insert(path, position);
-        Ok(position)
+        let contents = self.contents(target);
+        if contents.is_binary {
+            return Some(Reason::Binary);
+        }
+        load.files.push((path, contents.tokens));
+        None
     }
 
-    /// Finds the files that a file imports, and returns the imports that lead
-    /// to none. Does nothing the second time.
-    fn look_up_imports(&mut self, position: usize) -> Vec<NotCounted> {
-        let Some(contents) = self.files[position].unsearched.take() else {
-            return Vec::new();
-        };
+    /// The position of a file that `Repo::locate` found.
+    fn position(&mut self, path: FilePath) -> usize {
+        *self.positions.entry(path).or_insert_with_key(|path| {
+            self.files.push(File {
+                path: path.clone(),
+                contents: None,
+            });
+            self.files.len() - 1
+        })
+    }
+
+    fn contents(&self, position: usize) -> &Contents {
+        let contents = self.files[position].contents.as_ref();
+        contents.expect(READ_BEFORE)
+    }
+
+    /// Reads a file, finds the files that it imports, and returns the imports
+    /// that lead to none. Does nothing if it was read before.
+    fn read(&mut self, position: usize) -> Result<Vec<NotCounted>, ReadError> {
+        if self.files[position].contents.is_some() {
+            return Ok(Vec::new());
+        }
         let file = self.files[position].path.clone();
+        let bytes = self.repo.read(&file)?;
+        let is_binary = tokens::is_binary(&bytes);
+        let (imports, not_counted) = if is_binary {
+            (Vec::new(), Vec::new())
+        } else {
+            self.look_up_imports(&file, &String::from_utf8_lossy(&bytes))
+        };
+        self.files[position].contents = Some(Contents {
+            tokens: tokens::estimate(&bytes),
+            is_binary,
+            imports,
+        });
+        Ok(not_counted)
+    }
+
+    /// Finds the files that a text file imports, without reading them, and the
+    /// imports that lead to none.
+    fn look_up_imports(&mut self, file: &FilePath, text: &str) -> (Vec<Import>, Vec<NotCounted>) {
         // For a file reached by a symlink, this is the folder of the real one.
         let folder = file.as_ref().parent().unwrap_or(Path::new(""));
         let mut imports = Vec::new();
         let mut targets = HashSet::new();
         let mut left_out = HashSet::new();
         let mut not_counted = Vec::new();
-        for spellings in find_imports(&contents) {
-            match self.look_up(folder, &spellings) {
-                Ok((text, target)) => {
+        for spellings in find_imports(text) {
+            match look_up(self.repo, folder, &spellings) {
+                Ok((text, path)) => {
+                    let target = self.position(path);
                     if targets.insert(target) {
                         imports.push(Import {
                             text: text.to_owned(),
                             target,
+                            reported: false,
                             reported_as_too_deep: false,
                         });
                     }
@@ -201,35 +279,27 @@ impl<'r> Imports<'r> {
                 Err(_) => {}
             }
         }
-        self.files[position].imports = imports;
-        not_counted
+        (imports, not_counted)
     }
+}
 
-    /// Opens the first spelling that leads to a file. If none does, gives the
-    /// reason for the plainest one that has any. No reason means that the text
-    /// is not an import, but a mention such as `@name`.
-    fn look_up<'t>(
-        &mut self,
-        folder: &Path,
-        spellings: &[&'t str],
-    ) -> Result<(&'t str, usize), Option<(&'t str, Reason)>> {
-        let mut problem = None;
-        for &text in spellings {
-            let opened = locate(self.repo, folder, text).and_then(|path| {
-                self.open(path)
-                    .map_err(|error| Some(Reason::Unreadable(explain(error))))
-            });
-            match opened {
-                Ok(target) if self.files[target].is_binary => {
-                    return Err(Some((text, Reason::Binary)));
-                }
-                Ok(target) => return Ok((text, target)),
-                Err(Some(reason)) => problem = Some((text, reason)),
-                Err(None) => {}
-            }
+/// Finds the file for the first spelling that leads to one. If none does, gives
+/// the reason for the plainest one that has any. No reason means that the text is
+/// not an import, but a mention such as `@name`.
+fn look_up<'t>(
+    repo: &Repo,
+    folder: &Path,
+    spellings: &[&'t str],
+) -> Result<(&'t str, FilePath), Option<(&'t str, Reason)>> {
+    let mut problem = None;
+    for &text in spellings {
+        match locate(repo, folder, text) {
+            Ok(path) => return Ok((text, path)),
+            Err(Some(reason)) => problem = Some((text, reason)),
+            Err(None) => {}
         }
-        Err(problem)
     }
+    Err(problem)
 }
 
 /// Finds the file that an import in this folder leads to. If there is none,
@@ -273,6 +343,8 @@ fn locate(repo: &Repo, folder: &Path, text: &str) -> Result<FilePath, Option<Rea
         ReadError::Folder => Err(None),
         ReadError::BrokenLink => Err(Some(Reason::BrokenLink)),
         ReadError::NotAFile => Err(Some(Reason::NotAFile)),
+        // Only reading a file finds this, and this does not read it.
+        ReadError::TooLarge { .. } => Err(Some(Reason::Unreadable(error.explain().0))),
         ReadError::Outside => {
             outside(is_markdown || !is_absolute && !is_pattern && path.file_name().is_some())
         }
@@ -284,14 +356,6 @@ fn locate(repo: &Repo, folder: &Path, text: &str) -> Result<FilePath, Option<Rea
             Err(is_name.then(|| Reason::Unreadable(error.to_string())))
         }
     })
-}
-
-fn explain(error: ReadError) -> String {
-    match error {
-        ReadError::Io(error) => error.to_string(),
-        // The file was there a moment ago.
-        _ => "it changed while it was being read".to_owned(),
-    }
 }
 
 /// Joins a relative path to a folder, taking `..` as the folder above in the
