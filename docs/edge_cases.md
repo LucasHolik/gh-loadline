@@ -10,8 +10,8 @@ Phase numbers say when each one is expected to be handled.
 - **E-004. A symlink that leads out of the repository.** Never followed. It is reported rather than silently skipped. A link to a folder inside the repository is ignored, like a real folder. Handled: `a_link_out_of_the_repository_is_not_followed`, `checks_symlinks_in_every_part_of_a_path`.
 - **E-005. AGENTS.md and CLAUDE.md that are symlinks to each other.** Common in practice. Both are reported, and the target is inside the repository, so it is read. Handled: `a_link_to_the_other_entry_file_is_read`.
 - **E-006. Terminal control characters in file names or content.** Stripped or escaped before printing, so a repository cannot alter the terminal. Handled: `messages_from_git_are_kept_but_made_safe_to_print`, `printable_escapes_control_characters`. New output must go through `text::printable`.
-- **E-007. File names with spaces, quotes, newlines or non-English characters.** Shown correctly. Git output is read with `-z`, so Git's own quoting never appears. Not handled, phase 1.
-- **E-008. Symlinks on Windows without symlink support.** Git checks them out as small text files holding the target path, so the estimate is far too low. The index still records them as links (mode 120000). Not handled, phase 1.
+- **E-007. File names with spaces, quotes, newlines or non-English characters.** Shown correctly. Git output is read with `-z`, so Git's own quoting never appears. Handled: `file_names_may_have_spaces_quotes_and_non_english_characters`, `file_names_may_be_any_bytes`, `file_names_cannot_break_the_report`.
+- **E-008. Symlinks on Windows without symlink support.** Git checks them out as small text files holding the target path, so the estimate is far too low. The index still records them as links (mode 120000). The link is followed under the usual rules, and Git's own copy settles whether a file that leads nowhere is a broken link or replaced text. Handled: the tests in `links_checked_out_as_files`.
 - **E-009. UTF-16 files.** Overestimated, at about double for English text. Agents are unlikely to read them properly either. Not handled, no plan to.
 
 ## Repositories
@@ -20,13 +20,16 @@ Phase numbers say when each one is expected to be handled.
 - **E-011. Running outside a repository, or without Git installed.** A clear error and exit code 2. Handled: `outside_a_repository_is_an_error`, `a_missing_git_is_an_error`.
 - **E-012. A repository with no commits.** Works on the files present. Handled: every test repository without commits, such as `reports_both_entry_files_on_one_line`.
 - **E-013. A bare repository.** A clear error and exit code 2. Handled: `a_repository_without_a_working_tree_is_an_error`.
-- **E-014. Worktrees, submodules and shallow clones.** `check` covers the worktree it runs in, and does not descend into submodules, which are separate repositories. Handled for entry files at the top: `a_linked_worktree_is_checked_instead_of_the_main_one`, `a_submodule_is_checked_separately_from_its_parent`. Shallow clones, and nested files in submodules, not handled, phase 1.
-- **E-015. Files deleted from disk but still in the index.** Ignored. Not handled, phase 1.
-- **E-016. Untracked files.** Included unless ignored by Git, because agents load them too. Not handled, phase 1.
+- **E-014. Worktrees, submodules and shallow clones.** `check` covers the worktree it runs in, and does not descend into submodules, which are separate repositories. Handled: `a_linked_worktree_is_checked_instead_of_the_main_one`, `a_submodule_is_checked_separately_from_its_parent`, `an_untracked_nested_repository_is_left_out`, `a_shallow_clone_is_checked`.
+- **E-015. Files deleted from disk but still in the index.** Ignored. Handled: `a_tracked_file_that_was_deleted_is_ignored`.
+- **E-016. Untracked files.** Included unless ignored by Git, because agents load them too. Handled: `only_untracked_files_can_be_ignored`.
 - **E-017. No entry files at all.** Says so and exits 0. Handled: `no_entry_files_is_fine`.
-- **E-018. Git running a program named in the repository's own config.** `core.fsmonitor` can name a program that `git ls-files` runs. Loadline must never run code from the repository, so it has to be switched off for every Git command. Not handled, phase 1.
+- **E-018. Git running a program named in the repository's own config.** `core.fsmonitor` can name one, and in a partial clone a missing object is fetched with one. Both are switched off for every Git command, so a partial clone that lacks a needed object gives exit code 2 instead. Handled: the tests in `programs_named_in_the_config`.
 - **E-019. Running inside a Git hook, where GIT_DIR is set.** The same result as outside one (D-012). Handled: `git_dir_from_a_hook_does_not_change_the_result`. The files on disk are measured, not the staged content. Phase 3 decides whether the hook needs more.
 - **E-030. Git changing the wording of its errors.** Only `not a git repository (or any` is relied on, checked with Git 2.43, 2.55 and 2.56. If it changes, users still see Git's own message and exit code 2. Handled: `outside_a_repository_is_an_error`.
+- **E-031. Untracked files in a folder that cannot be read.** Git leaves them out with only a warning. Loadline should pass that on as a note. Not handled, phase 1, part 4.
+- **E-032. A path through a folder link that Windows checked out as a file.** Reported as broken rather than followed. Not handled, low priority.
+- **E-033. An untracked pipe or socket named like an entry file.** Git never lists one, so it is ignored. A tracked one is a problem: `something_other_than_a_file_is_a_problem`.
 
 ## Imports
 

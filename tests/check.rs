@@ -7,6 +7,17 @@ use std::path::Path;
 
 use common::{Run, Sandbox, run};
 
+const NOTHING: &str = "ok: nothing to check, because this repository has no AGENTS.md, \
+                       CLAUDE.md, GEMINI.md or .github/copilot-instructions.md \
+                       (files that Git ignores are not checked)";
+
+/// Writes a file, given its path from the top, and creates the folders it needs.
+fn write(repo: &Path, path: impl AsRef<Path>, contents: impl AsRef<[u8]>) {
+    let path = repo.join(path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, contents).unwrap();
+}
+
 fn check(sandbox: &Sandbox, folder: &Path) -> Run {
     run(&mut sandbox.loadline(folder, &["check"]))
 }
@@ -129,12 +140,13 @@ fn a_subfolder_gives_the_same_result() {
     let subfolder = repo.join("src/deep");
     fs::create_dir_all(&subfolder).unwrap();
     fs::write(repo.join("AGENTS.md"), "top").unwrap();
-    // Nested entry files are not checked yet.
-    fs::write(subfolder.join("AGENTS.md"), "x".repeat(20_000)).unwrap();
-    assert_ok(
-        &check(&sandbox, &subfolder),
-        "ok: AGENTS.md 1 token (limit 4,000, estimated)",
-    );
+    fs::write(subfolder.join("AGENTS.md"), "x".repeat(400)).unwrap();
+    for folder in [&repo, &repo.join("src"), &subfolder] {
+        assert_ok(
+            &check(&sandbox, folder),
+            "ok: src/deep/AGENTS.md 100 tokens, AGENTS.md 1 token (limit 4,000, estimated)",
+        );
+    }
 }
 
 /// E-011.
@@ -232,12 +244,10 @@ fn a_submodule_is_checked_separately_from_its_parent() {
 fn no_entry_files_is_fine() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo("repo");
-    let nothing = "ok: nothing to check, because there is no AGENTS.md or CLAUDE.md \
-                   at the top of this repository";
-    assert_ok(&check(&sandbox, &repo), nothing);
+    assert_ok(&check(&sandbox, &repo), NOTHING);
     // A folder with the same name is not an entry file.
     fs::create_dir(repo.join("AGENTS.md")).unwrap();
-    assert_ok(&check(&sandbox, &repo), nothing);
+    assert_ok(&check(&sandbox, &repo), NOTHING);
 }
 
 #[test]
@@ -372,6 +382,465 @@ fn git_runs_in_english_whatever_the_locale() {
 }
 
 #[test]
+fn every_kind_of_entry_file_is_found() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    for path in [
+        "GEMINI.md",
+        "app/CLAUDE.md",
+        "app/.hidden/AGENTS.md",
+        "app/deep/er/GEMINI.md",
+        ".github/copilot-instructions.md",
+    ] {
+        write(&repo, path, "x".repeat(20_000));
+    }
+    let run = check(&sandbox, &repo);
+    assert_eq!(run.code, Some(1));
+    let named: Vec<_> = run
+        .stdout
+        .lines()
+        .map(|line| line.split(" is ").next().unwrap())
+        .collect();
+    assert_eq!(
+        named,
+        [
+            "error: .github/copilot-instructions.md",
+            "error: GEMINI.md",
+            "error: app/.hidden/AGENTS.md",
+            "error: app/CLAUDE.md",
+            "error: app/deep/er/GEMINI.md",
+            "failed: 5 problems",
+        ]
+    );
+}
+
+#[test]
+fn similar_names_are_not_entry_files() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    for path in [
+        "agents.md",
+        "docs/Claude.md",
+        "MY-AGENTS.md",
+        "AGENTS.md.bak",
+        "AGENTS.markdown",
+        "copilot-instructions.md",
+        "docs/.github/copilot-instructions.md",
+        "CLAUDE.md/notes.txt",
+    ] {
+        write(&repo, path, "x".repeat(20_000));
+    }
+    assert_ok(&check(&sandbox, &repo), NOTHING);
+}
+
+#[test]
+fn only_the_three_largest_files_are_named() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    write(&repo, "AGENTS.md", "x".repeat(4));
+    write(&repo, "b/AGENTS.md", "x".repeat(400));
+    write(&repo, "c/AGENTS.md", "x".repeat(8_000));
+    assert_ok(
+        &check(&sandbox, &repo),
+        "ok: c/AGENTS.md 2,000 tokens, b/AGENTS.md 100 tokens, AGENTS.md 1 token \
+         (limit 4,000, estimated)",
+    );
+    // Files of the same size are in order of their paths.
+    write(&repo, "a/AGENTS.md", "x".repeat(400));
+    write(&repo, "d/AGENTS.md", "x".repeat(400));
+    let named = "c/AGENTS.md 2,000 tokens, a/AGENTS.md 100 tokens, b/AGENTS.md 100 tokens \
+                 and 2 more";
+    assert_ok(
+        &check(&sandbox, &repo),
+        &format!("ok: {named} (limit 4,000, estimated)"),
+    );
+    write(&repo, "e/AGENTS.md", "x".repeat(20_000));
+    let run = check(&sandbox, &repo);
+    assert_problem(&run, &["e/AGENTS.md is 5,000 tokens"]);
+    let last = run.stdout.lines().last().unwrap();
+    assert_eq!(
+        last,
+        format!("failed: 1 problem, within the limit: {named}")
+    );
+}
+
+/// E-007.
+#[test]
+fn file_names_may_have_spaces_quotes_and_non_english_characters() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    write(&repo, "it's 日本/Zoë/AGENTS.md", "tracked");
+    sandbox.commit(&repo);
+    write(&repo, "a  b/été/AGENTS.md", "x");
+    assert_ok(
+        &check(&sandbox, &repo),
+        "ok: it's 日本/Zoë/AGENTS.md 2 tokens, a  b/été/AGENTS.md 1 token \
+         (limit 4,000, estimated)",
+    );
+}
+
+/// E-006 and E-007. Windows does not allow these names.
+#[cfg(unix)]
+#[test]
+fn file_names_cannot_break_the_report() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    write(&repo, "a\nb\"c\\\x1b[31m\t/AGENTS.md", "tracked");
+    sandbox.commit(&repo);
+    write(&repo, "*:(top)\u{202e}/AGENTS.md", "x");
+    assert_ok(
+        &check(&sandbox, &repo),
+        "ok: a\\nb\"c\\\\u{1b}[31m\\t/AGENTS.md 2 tokens, \
+         *:(top)\\u{202e}/AGENTS.md 1 token (limit 4,000, estimated)",
+    );
+}
+
+/// E-007. Other platforms do not allow names that are not valid Unicode.
+#[cfg(target_os = "linux")]
+#[test]
+fn file_names_may_be_any_bytes() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    write(&repo, OsStr::from_bytes(b"caf\xe9/AGENTS.md"), "tracked");
+    sandbox.commit(&repo);
+    write(&repo, OsStr::from_bytes(b"\xff/AGENTS.md"), "x");
+    assert_ok(
+        &check(&sandbox, &repo),
+        "ok: caf\u{fffd}/AGENTS.md 2 tokens, \u{fffd}/AGENTS.md 1 token (limit 4,000, estimated)",
+    );
+}
+
+/// E-014.
+#[test]
+fn a_shallow_clone_is_checked() {
+    let sandbox = Sandbox::new();
+    let origin = sandbox.repo("origin");
+    write(&origin, "docs/AGENTS.md", "text");
+    sandbox.commit(&origin);
+    write(&origin, "docs/AGENTS.md", "longer text");
+    sandbox.commit(&origin);
+    // Git ignores the depth of a local clone unless told not to.
+    let clone = ["clone", "--quiet", "--no-local", "--depth=1", "../origin"];
+    sandbox.git(&origin, &[&clone[..], &["../clone"]].concat());
+    let shallow = sandbox.path("clone");
+    let commits = sandbox.git(&shallow, &["rev-list", "--count", "HEAD"]);
+    assert_eq!(commits, "1");
+    assert_ok(
+        &check(&sandbox, &shallow),
+        "ok: docs/AGENTS.md 3 tokens (limit 4,000, estimated)",
+    );
+}
+
+/// E-014. Git treats a nested repository as a separate one, even if it is not
+/// a submodule.
+#[test]
+fn an_untracked_nested_repository_is_left_out() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    write(&repo, "AGENTS.md", "text");
+    let empty = sandbox.repo("repo/empty");
+    write(&empty, "AGENTS.md", "x".repeat(20_000));
+    let nested = sandbox.repo("repo/nested");
+    write(&nested, "docs/AGENTS.md", "x".repeat(20_000));
+    sandbox.commit(&nested);
+    assert_ok(
+        &check(&sandbox, &repo),
+        "ok: AGENTS.md 1 token (limit 4,000, estimated)",
+    );
+}
+
+/// E-015.
+#[test]
+fn a_tracked_file_that_was_deleted_is_ignored() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    write(&repo, "AGENTS.md", "text");
+    write(&repo, "gone/AGENTS.md", "text");
+    write(&repo, "CLAUDE.md", "text");
+    write(&repo, "GEMINI.md", "text");
+    sandbox.commit(&repo);
+    fs::remove_dir_all(repo.join("gone")).unwrap();
+    fs::remove_file(repo.join("CLAUDE.md")).unwrap();
+    // A folder has taken the place of this one.
+    fs::remove_file(repo.join("GEMINI.md")).unwrap();
+    write(&repo, "GEMINI.md/notes.txt", "text");
+    assert_ok(
+        &check(&sandbox, &repo),
+        "ok: AGENTS.md 1 token (limit 4,000, estimated)",
+    );
+}
+
+/// E-016.
+#[test]
+fn only_untracked_files_can_be_ignored() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    write(&repo, "build/AGENTS.md", "tracked");
+    sandbox.commit(&repo);
+    write(&repo, ".gitignore", "build/\nCLAUDE.md\n");
+    write(&repo, "build/CLAUDE.md", "x".repeat(20_000));
+    write(&repo, "CLAUDE.md", "x".repeat(20_000));
+    write(&repo, "src/AGENTS.md", "x");
+    // The top is also found from inside an ignored folder.
+    for folder in [&repo, &repo.join("build")] {
+        assert_ok(
+            &check(&sandbox, folder),
+            "ok: build/AGENTS.md 2 tokens, src/AGENTS.md 1 token (limit 4,000, estimated)",
+        );
+    }
+}
+
+/// The index holds three versions of the file, but there is one on disk.
+#[test]
+fn a_file_with_a_merge_conflict_is_listed_once() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    write(&repo, "AGENTS.md", "base\n");
+    sandbox.commit(&repo);
+    sandbox.git(&repo, &["checkout", "--quiet", "-b", "ours"]);
+    write(&repo, "AGENTS.md", "ours\n");
+    sandbox.commit(&repo);
+    sandbox.git(&repo, &["checkout", "--quiet", "-b", "theirs", "HEAD~1"]);
+    write(&repo, "AGENTS.md", "theirs\n");
+    sandbox.commit(&repo);
+    let merge = sandbox
+        .command("git", &repo)
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        .args(["merge", "--quiet", "ours"])
+        .output()
+        .unwrap();
+    assert!(!merge.status.success(), "{merge:?}");
+    let stages = sandbox.git(&repo, &["ls-files", "--stage"]);
+    assert_eq!(stages.lines().count(), 3);
+
+    let run = check(&sandbox, &repo);
+    assert_eq!(run.stdout.matches("AGENTS.md").count(), 1, "{run:?}");
+    assert_eq!(run.code, Some(0));
+}
+
+/// E-018. Both settings are shell commands, which Git runs even on Windows,
+/// where it brings its own shell.
+mod programs_named_in_the_config {
+    use super::*;
+
+    #[test]
+    fn a_file_system_monitor_is_not_run() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        write(&repo, "AGENTS.md", "text");
+        sandbox.commit(&repo);
+        // Git adds arguments, which the last character turns into a comment.
+        let monitor = "touch ../ran #";
+        sandbox.git(&repo, &["config", "core.fsmonitor", monitor]);
+        let ran = sandbox.path("ran");
+
+        // Without this, the test would pass if Git had never used the setting.
+        sandbox.git(&repo, &["status"]);
+        assert!(ran.exists());
+        fs::remove_file(&ran).unwrap();
+
+        assert_ok(
+            &check(&sandbox, &repo),
+            "ok: AGENTS.md 1 token (limit 4,000, estimated)",
+        );
+        assert!(!ran.exists());
+    }
+
+    /// Git fetches a missing .gitignore from the remote, with a program that
+    /// the config can choose. It stops with an error if it cannot.
+    #[test]
+    fn missing_objects_are_not_fetched() {
+        let sandbox = Sandbox::new();
+        let origin = sandbox.repo("origin");
+        write(&origin, "docs/.gitignore", "*.tmp\n");
+        write(&origin, "README.md", "text");
+        sandbox.commit(&origin);
+        sandbox.git(&origin, &["config", "uploadpack.allowFilter", "true"]);
+        let clone = ["clone", "--quiet", "--no-local", "--no-checkout"];
+        let from = ["--filter=blob:none", "../origin", "../partial"];
+        sandbox.git(&origin, &[&clone[..], &from[..]].concat());
+        let repo = sandbox.path("partial");
+        sandbox.git(
+            &repo,
+            &["sparse-checkout", "set", "--no-cone", "/README.md"],
+        );
+        sandbox.git(&repo, &["checkout", "--quiet"]);
+        write(&repo, "docs/AGENTS.md", "text");
+        let fetch = "touch ../ran; false";
+        sandbox.git(&repo, &["config", "remote.origin.uploadpack", fetch]);
+        let ran = sandbox.path("ran");
+
+        let mut others = sandbox.command("git", &repo);
+        others.args(["ls-files", "--others", "--exclude-standard"]);
+        others.output().unwrap();
+        assert!(ran.exists());
+        fs::remove_file(&ran).unwrap();
+
+        let run = check(&sandbox, &repo);
+        assert_failure(&run, &["Git could not open", "fatal:"]);
+        assert!(!ran.exists());
+    }
+}
+
+/// E-019. Git gives some hooks a temporary index, and one repository's hook
+/// may run Loadline in another.
+#[test]
+fn the_index_of_a_hook_does_not_change_the_result() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    write(&repo, "AGENTS.md", "text");
+    sandbox.commit(&repo);
+    // Known only from the index, because Git would otherwise ignore it.
+    write(&repo, ".gitignore", "AGENTS.md\n");
+    let run = run(sandbox
+        .loadline(&repo, &["check"])
+        .env("GIT_DIR", ".git")
+        .env("GIT_INDEX_FILE", sandbox.path("other-index")));
+    assert_ok(&run, "ok: AGENTS.md 1 token (limit 4,000, estimated)");
+}
+
+/// Git takes these paths from the current folder, not from the top.
+#[test]
+fn an_explicit_working_tree_may_be_relative() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    write(&repo, "gone.md", "text");
+    sandbox.commit(&repo);
+    let tree = sandbox.path("tree");
+    write(&tree, "AGENTS.md", "text");
+    write(&tree, "a/b/AGENTS.md", "longer");
+    let run = run(sandbox
+        .loadline(&tree.join("a/b"), &["check"])
+        .env("GIT_DIR", "../../../repo/.git")
+        .env("GIT_WORK_TREE", "../..")
+        .env("GIT_LITERAL_PATHSPECS", "1"));
+    assert_ok(
+        &run,
+        "ok: a/b/AGENTS.md 2 tokens, AGENTS.md 1 token (limit 4,000, estimated)",
+    );
+}
+
+#[test]
+fn a_damaged_index_is_an_error() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    write(&repo, "AGENTS.md", "text");
+    write(&repo, ".git/index", "not an index");
+    assert_failure(&check(&sandbox, &repo), &["Git could not", "fatal:"]);
+}
+
+/// E-008. Git checks symlinks out as text files where it cannot create them.
+/// It can be told to do that on every platform.
+mod links_checked_out_as_files {
+    use super::*;
+
+    /// A repository with these links from a path to a target, checked out by Git.
+    fn repo_with_links(sandbox: &Sandbox, links: &[(&str, &str)]) -> std::path::PathBuf {
+        let repo = sandbox.repo("repo");
+        sandbox.git(&repo, &["config", "core.symlinks", "false"]);
+        write(&repo, "AGENTS.md", "x".repeat(400));
+        for (path, target) in links {
+            write(&repo, "target", target);
+            let object = sandbox.git(&repo, &["hash-object", "-w", "target"]);
+            let entry = format!("120000,{object},{path}");
+            sandbox.git(&repo, &["update-index", "--add", "--cacheinfo", &entry]);
+        }
+        fs::remove_file(repo.join("target")).unwrap();
+        sandbox.git(&repo, &["checkout-index", "--all"]);
+        for (path, target) in links {
+            assert_eq!(fs::read_to_string(repo.join(path)).unwrap(), *target);
+        }
+        repo
+    }
+
+    #[test]
+    fn the_target_is_measured() {
+        let sandbox = Sandbox::new();
+        let links = [
+            ("CLAUDE.md", "AGENTS.md"),
+            ("docs/deep/CLAUDE.md", "../../AGENTS.md"),
+            // A link to another link.
+            ("docs/GEMINI.md", "deep/CLAUDE.md"),
+        ];
+        let repo = repo_with_links(&sandbox, &links);
+        for folder in [&repo, &repo.join("docs")] {
+            assert_ok(
+                &check(&sandbox, folder),
+                "ok: AGENTS.md 100 tokens, CLAUDE.md 100 tokens, docs/GEMINI.md 100 tokens \
+                 and 1 more (limit 4,000, estimated)",
+            );
+        }
+        write(&repo, "AGENTS.md", "x".repeat(20_000));
+        let run = check(&sandbox, &repo);
+        assert_eq!(run.stdout.matches(" is 5,000 tokens").count(), 4, "{run:?}");
+    }
+
+    #[test]
+    fn unsafe_and_broken_targets_are_problems() {
+        for (target, reason) in [
+            ("gone.md", "does not exist"),
+            ("../outside.md", "leads out of the repository"),
+            ("/", "leads out of the repository"),
+            ("CLAUDE.md", "too many levels"),
+        ] {
+            let sandbox = Sandbox::new();
+            let repo = repo_with_links(&sandbox, &[("CLAUDE.md", target)]);
+            fs::write(sandbox.path("outside.md"), "text").unwrap();
+            let run = check(&sandbox, &repo);
+            assert_problem(&run, &["error: CLAUDE.md cannot be measured", reason]);
+        }
+    }
+
+    #[test]
+    fn a_target_that_is_a_folder_is_ignored() {
+        let sandbox = Sandbox::new();
+        let repo = repo_with_links(&sandbox, &[("CLAUDE.md", "docs")]);
+        write(&repo, "docs/notes.txt", "text");
+        assert_ok(
+            &check(&sandbox, &repo),
+            "ok: AGENTS.md 100 tokens (limit 4,000, estimated)",
+        );
+    }
+
+    /// The index still has a link, but agents load what is on disk.
+    #[test]
+    fn a_file_that_replaced_a_link_is_measured_itself() {
+        let sandbox = Sandbox::new();
+        let repo = repo_with_links(&sandbox, &[("CLAUDE.md", "AGENTS.md")]);
+        for (contents, tokens) in [
+            ("@AGENTS.md\n", "3 tokens"),
+            ("Be brief", "2 tokens"),
+            ("", "0 tokens"),
+            (&"Use tabs.\n".repeat(1_000), "2,500 tokens"),
+        ] {
+            write(&repo, "CLAUDE.md", contents);
+            let run = check(&sandbox, &repo);
+            assert_eq!(run.code, Some(0), "{run:?}");
+            assert!(
+                run.stdout.contains(&format!("CLAUDE.md {tokens}")),
+                "{run:?}"
+            );
+        }
+        write(&repo, "CLAUDE.md", "x".repeat(20_000));
+        assert_problem(&check(&sandbox, &repo), &["CLAUDE.md is 5,000 tokens"]);
+    }
+
+    #[test]
+    fn a_target_that_was_edited_is_followed() {
+        let sandbox = Sandbox::new();
+        let repo = repo_with_links(&sandbox, &[("CLAUDE.md", "gone.md")]);
+        write(&repo, "CLAUDE.md", "AGENTS.md");
+        assert_ok(
+            &check(&sandbox, &repo),
+            "ok: AGENTS.md 100 tokens, CLAUDE.md 100 tokens (limit 4,000, estimated)",
+        );
+    }
+}
+
+#[test]
 fn a_closed_pipe_is_not_an_error() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo("repo");
@@ -448,6 +917,25 @@ mod symlinks {
         assert_problem(&run, &["AGENTS.md", "does not exist"]);
     }
 
+    /// E-004. Git still tracks the file, so it must not vanish from the report.
+    #[test]
+    fn a_nested_file_reached_through_a_link_is_checked() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        write(&repo, "a/AGENTS.md", "text");
+        write(&repo, "b/AGENTS.md", "text");
+        sandbox.commit(&repo);
+        fs::rename(repo.join("a"), sandbox.path("outside")).unwrap();
+        symlink("../outside", repo.join("a")).unwrap();
+        symlink("gone.md", repo.join("b/CLAUDE.md")).unwrap();
+        sandbox.git(&repo, &["add", "b"]);
+        let run = check(&sandbox, &repo);
+        assert_problem(&run, &["a/AGENTS.md", "leads out of the repository"]);
+        let second = run.stdout.lines().nth(1).unwrap();
+        assert!(second.starts_with("error: b/CLAUDE.md"), "{second:?}");
+        assert!(second.contains("does not exist"), "{second:?}");
+    }
+
     #[test]
     fn a_file_that_cannot_be_read_is_a_problem() {
         let sandbox = Sandbox::new();
@@ -466,6 +954,10 @@ mod symlinks {
     fn something_other_than_a_file_is_a_problem() {
         let sandbox = Sandbox::new();
         let repo = sandbox.repo("repo");
+        // Git lists something that is not a file only where it tracks one.
+        fs::write(repo.join("AGENTS.md"), "text").unwrap();
+        sandbox.commit(&repo);
+        fs::remove_file(repo.join("AGENTS.md")).unwrap();
         let _socket = std::os::unix::net::UnixListener::bind(repo.join("AGENTS.md")).unwrap();
         let run = check(&sandbox, &repo);
         assert_problem(&run, &["AGENTS.md", "not a regular file"]);

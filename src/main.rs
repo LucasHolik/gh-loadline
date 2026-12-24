@@ -29,7 +29,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Check the size of the AGENTS.md and CLAUDE.md at the top of this repository
+    /// Check the size of every AGENTS.md, CLAUDE.md and other file that agents always load
     Check,
 }
 

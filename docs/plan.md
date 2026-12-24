@@ -99,6 +99,8 @@ Every part keeps the output rules in the specification: a passing check prints o
 - Asset names end in gh's `OS-ARCHITECTURE` suffix, such as `gh-loadline-linux-amd64` and `gh-loadline-windows-amd64.exe`. gh picks the first asset whose name ends with the suffix, so checksums go in one `SHA256SUMS` file.
 - Order: test, build and smoke test each binary, publish the crate, then tag and create the release. Each step first checks whether it is already done, so that a re-run finishes a partial release.
 - Only the last job gets `contents: write`.
+- Check that the repository has been renamed to `gh-loadline` (D-013). If it has, change `repository` in `Cargo.toml` and the links in the README, and test `gh extension install` once v0.1.0 is out. If not, release anyway, leave the gh route out of the README, and tell the user.
+- Add the metadata that `cargo binstall` needs to find the assets, checked against its current documentation. It costs a few lines and gives Rust users the binaries too.
 - macOS arm64 is the Mac build that matters most, and an Intel runner can build it but not run it. Add a job on `macos-latest` that runs the tests and smoke tests that binary. GitHub is short of those runners (D-009), so it does not block a merge or a release, but the run says clearly when it did not happen, and so does the session report. Make it the required Mac job, in place of Intel, once its queue is reliable.
 
 **Tests**: a dry run of the build jobs on a PR branch, without credentials. actionlint.

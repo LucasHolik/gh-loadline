@@ -1,19 +1,34 @@
-//! Finds the Git repository being checked and reads files from it safely.
+//! Finds the Git repository being checked, lists its files and reads them safely.
 
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::{Component, Path, PathBuf, Prefix};
+use std::process::{Command, Output};
 
 use crate::text::printable;
 
-/// The working tree of a Git repository.
+/// How many symlinks to follow before deciding that they form a loop. Linux
+/// uses the same number.
+const MAX_LINKS: usize = 40;
+
+/// The working tree of a Git repository, with its files as they were listed
+/// when it was opened.
 pub struct Repo {
     /// Always canonical. On Windows, canonical paths have a `\\?\` prefix that
     /// Git's paths lack, so the two kinds must not be compared.
     root: PathBuf,
+    files: Vec<FilePath>,
+    /// Paths that Git tracks as symlinks, with the objects that hold their
+    /// targets. There are several only during a merge conflict.
+    links: HashMap<PathBuf, Vec<String>>,
 }
+
+/// The path of a file from the top of the repository, with forward slashes on
+/// every platform. Displays as text that is safe to print.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FilePath(PathBuf);
 
 /// Why no repository could be opened. Displays as the problem and the next step.
 #[derive(Debug)]
@@ -44,20 +59,84 @@ pub enum ReadError {
 impl Repo {
     /// Opens the repository that contains the current folder.
     pub fn discover() -> Result<Self, DiscoverError> {
-        Self::at(&top_level()?)
-            .map_err(|error| DiscoverError::Io("open the top folder of this repository", error))
+        let mut repo = Self::at(&top_level()?)
+            .map_err(|error| DiscoverError::Io("open the top folder of this repository", error))?;
+        let tracked = ls_files(&["--stage"])?;
+        let untracked = ls_files(&["--others", "--exclude-standard"])?;
+        repo.add_files(&tracked, &untracked);
+        Ok(repo)
     }
 
     fn at(root: &Path) -> io::Result<Self> {
         Ok(Self {
             root: root.canonicalize()?,
+            files: Vec::new(),
+            links: HashMap::new(),
         })
     }
 
+    /// Every file on disk that Git tracks, or that is untracked and not
+    /// ignored, in order and without duplicates. Symlinks are included, even
+    /// broken ones. Files in submodules and other nested repositories are not.
+    pub fn files(&self) -> &[FilePath] {
+        &self.files
+    }
+
+    /// Takes in what Git lists as tracked, with `--stage`, and as untracked.
+    fn add_files(&mut self, tracked: &[u8], untracked: &[u8]) {
+        let mut files = BTreeSet::new();
+        for record in records(tracked) {
+            // Each record is "<mode> <object> <stage>\t<path>".
+            let mut parts = record.splitn(2, |&byte| byte == b'\t');
+            let entry = String::from_utf8_lossy(parts.next().unwrap_or_default());
+            let mut entry = entry.split(' ');
+            let mode = entry.next().unwrap_or_default();
+            let object = entry.next().unwrap_or_default();
+            let Some(path) = parts.next().and_then(path_from_bytes) else {
+                continue;
+            };
+            // This leaves out submodules too, because they are folders.
+            if !self.is_on_disk(&path) {
+                continue;
+            }
+            if mode == "120000" {
+                let objects = self.links.entry(path.clone()).or_default();
+                objects.push(object.to_owned());
+            }
+            files.insert(FilePath(path));
+        }
+        for path in records(untracked) {
+            // Git lists a nested repository as a folder, without its files.
+            if !path.ends_with(b"/") {
+                files.extend(path_from_bytes(path).map(FilePath));
+            }
+        }
+        self.files = files.into_iter().collect();
+    }
+
+    /// Whether a tracked file still exists, and has not become a folder. A file
+    /// that cannot be examined counts, so that reading it reports the reason.
+    fn is_on_disk(&self, path: &Path) -> bool {
+        if is_on_network(path) {
+            return false;
+        }
+        match self.root.join(path).symlink_metadata() {
+            Ok(kind) => !kind.is_dir(),
+            Err(error) => !is_absent(&error),
+        }
+    }
+
     /// Reads a file, given its path from the top of the repository. Symlinks
-    /// are followed only while they stay inside the repository.
+    /// are followed only while they stay inside the repository. This includes
+    /// links that Git checked out as text files holding the target (E-008).
     pub fn read(&self, path: impl AsRef<Path>) -> Result<Vec<u8>, ReadError> {
-        let path = path.as_ref();
+        self.follow(path.as_ref(), MAX_LINKS)
+    }
+
+    fn follow(&self, path: &Path, links_left: usize) -> Result<Vec<u8>, ReadError> {
+        if is_on_network(path) {
+            return Err(ReadError::Outside);
+        }
         let target = match self.root.join(path).canonicalize() {
             Ok(target) => target,
             Err(error) if is_absent(&error) => return Err(self.explain_absence(path)),
@@ -74,7 +153,49 @@ impl Repo {
         if !kind.is_file() {
             return Err(ReadError::NotAFile);
         }
-        fs::read(&target).map_err(ReadError::Io)
+        let contents = fs::read(&target).map_err(ReadError::Io)?;
+
+        // Real symlinks are resolved by now, so if Git tracks this file as one,
+        // it is a stand-in, or somebody has replaced the link with a file.
+        let link = target.strip_prefix(&self.root).unwrap_or(&target);
+        match self.links.get(link) {
+            Some(objects) => self.follow_stand_in(link, objects, contents, links_left),
+            None => Ok(contents),
+        }
+    }
+
+    /// Follows a file that Git tracks as a symlink, taking its contents as the
+    /// target. If that leads nowhere, only a file that still matches what Git
+    /// recorded is a link. Anything else is the file's own text.
+    fn follow_stand_in(
+        &self,
+        link: &Path,
+        objects: &[String],
+        contents: Vec<u8>,
+        links_left: usize,
+    ) -> Result<Vec<u8>, ReadError> {
+        let Some(target) = path_from_bytes(&contents) else {
+            return Ok(contents);
+        };
+        let followed = match links_left.checked_sub(1) {
+            Some(links_left) => {
+                let folder = link.parent().unwrap_or(Path::new(""));
+                self.follow(&folder.join(target), links_left)
+            }
+            None => Err(ReadError::Io(io::Error::other(
+                "too many levels of symbolic links",
+            ))),
+        };
+        match followed {
+            Err(error) if objects.iter().any(|object| holds(object, &contents)) => {
+                Err(match error {
+                    ReadError::Missing => ReadError::BrokenLink,
+                    error => error,
+                })
+            }
+            Err(_) => Ok(contents),
+            followed => followed,
+        }
     }
 
     /// Finds the first part of an absent path that does not resolve.
@@ -93,24 +214,43 @@ impl Repo {
     }
 }
 
+impl AsRef<Path> for FilePath {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl fmt::Display for FilePath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&printable(&self.0.to_string_lossy()))
+    }
+}
+
 /// Whether an error means that nothing is there, including a path that treats
 /// a file as a folder.
 fn is_absent(error: &io::Error) -> bool {
-    matches!(
-        error.kind(),
-        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-    )
+    match error.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => true,
+        // Git can track names that Windows does not allow, such as `a:b`.
+        io::ErrorKind::InvalidFilename => cfg!(windows),
+        _ => false,
+    }
+}
+
+/// Whether a path names a Windows server or device, such as `//server/share`.
+/// Even asking whether one exists would contact it.
+fn is_on_network(path: &Path) -> bool {
+    match path.components().next() {
+        Some(Component::Prefix(prefix)) => {
+            !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+        }
+        _ => false,
+    }
 }
 
 /// Asks Git for the top of the working tree that contains the current folder.
 fn top_level() -> Result<PathBuf, DiscoverError> {
-    let output = git()
-        .args(["rev-parse", "--is-inside-work-tree", "--show-toplevel"])
-        .output()
-        .map_err(|error| match error.kind() {
-            io::ErrorKind::NotFound => DiscoverError::GitNotFound,
-            _ => DiscoverError::Io("run Git", error),
-        })?;
+    let output = run_git(&["rev-parse", "--is-inside-work-tree", "--show-toplevel"])?;
 
     // Git answers the first question even when it then fails on the second.
     let mut answers = output.stdout.splitn(2, |&byte| byte == b'\n');
@@ -129,46 +269,114 @@ fn top_level() -> Result<PathBuf, DiscoverError> {
     if message.contains("fatal: not a git repository (or any") {
         return Err(DiscoverError::NotARepository);
     }
-    Err(DiscoverError::Git(if message.trim().is_empty() {
+    Err(failure(&output))
+}
+
+/// Lists files from the whole repository, as paths from the top that each end
+/// with a zero byte.
+///
+/// It runs in the current folder, like `top_level`, because variables such as
+/// GIT_WORK_TREE may hold paths relative to it.
+fn ls_files(selection: &[&str]) -> Result<Vec<u8>, DiscoverError> {
+    let from_the_top = ["-z", "--full-name", "--", ":/"];
+    let output = run_git(&[&["ls-files"], selection, &from_the_top].concat())?;
+    if output.status.success() {
+        Ok(output.stdout)
+    } else {
+        Err(failure(&output))
+    }
+}
+
+/// Splits what Git prints with `-z`.
+fn records(output: &[u8]) -> impl Iterator<Item = &[u8]> {
+    output
+        .split(|&byte| byte == 0)
+        .filter(|record| !record.is_empty())
+}
+
+/// Whether a Git object holds exactly these contents. If Git cannot say, it is
+/// assumed to, so that a doubtful symlink is reported rather than measured.
+fn holds(object: &str, contents: &[u8]) -> bool {
+    match run_git(&["cat-file", "blob", object]) {
+        Ok(output) if output.status.success() => output.stdout == contents,
+        _ => true,
+    }
+}
+
+fn run_git(args: &[&str]) -> Result<Output, DiscoverError> {
+    git()
+        .args(args)
+        .output()
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::NotFound => DiscoverError::GitNotFound,
+            _ => DiscoverError::Io("run Git", error),
+        })
+}
+
+/// Git's own explanation of why a command failed.
+fn failure(output: &Output) -> DiscoverError {
+    let message = String::from_utf8_lossy(&output.stderr);
+    DiscoverError::Git(if message.trim().is_empty() {
         format!("Git stopped without a message ({})", output.status)
     } else {
         message.into_owned()
-    }))
+    })
 }
 
-/// The installed `git`, set up to work on the repository of the current folder.
+/// The installed `git`, set up to work on the repository of the current folder
+/// without running any program that the repository's own config names (E-018).
+/// Every Git command must start here.
 fn git() -> Command {
     let mut command = Command::new("git");
+    // Git asks this program which files have changed.
+    command.args(["-c", "core.fsmonitor=false"]);
+    // In a partial clone, Git fetches objects it lacks by running programs such
+    // as `remote.<name>.uploadpack`. The first setting stops that, but only in
+    // recent versions of Git. The second does so in all of them, by allowing no
+    // protocol except one that does not exist.
+    command.env("GIT_NO_LAZY_FETCH", "1");
+    command.env("GIT_ALLOW_PROTOCOL", "none");
+    // This would turn the `:/` in `ls_files` into the name of a file.
+    command.env_remove("GIT_LITERAL_PATHSPECS");
     // Messages are recognised by their English text.
     command.env("LC_ALL", "C");
     // Git hooks run with GIT_DIR set. On its own, it makes Git treat the current
     // folder as the top of the working tree, which is wrong in a subfolder. With
     // GIT_WORK_TREE, someone has chosen both, so Git should respect them.
+    // GIT_INDEX_FILE goes with them: hooks may get a temporary index that lacks
+    // some tracked files, or belongs to another repository (D-012).
     if std::env::var_os("GIT_WORK_TREE").is_none() {
-        command.env_remove("GIT_DIR").env_remove("GIT_COMMON_DIR");
+        for name in ["GIT_DIR", "GIT_COMMON_DIR", "GIT_INDEX_FILE"] {
+            command.env_remove(name);
+        }
     }
     command
 }
 
 /// Reads one path printed by Git and ended with a new line. Only that new line
 /// is removed, because a folder name may end with one too.
-#[cfg(unix)]
 fn path_from_git(line: &[u8]) -> Result<PathBuf, DiscoverError> {
-    use std::os::unix::ffi::OsStrExt;
     let path = line.strip_suffix(b"\n").unwrap_or(line);
-    Ok(PathBuf::from(std::ffi::OsStr::from_bytes(path)))
+    path_from_bytes(path).ok_or_else(|| {
+        DiscoverError::Git(format!(
+            "the path of this repository is not valid Unicode: {}",
+            String::from_utf8_lossy(path)
+        ))
+    })
 }
 
-/// Reads one path printed by Git, which uses UTF-8 whatever the code page.
+/// Turns the bytes that Git uses for a path into a path. Unix allows any bytes.
+#[cfg(unix)]
+fn path_from_bytes(path: &[u8]) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    Some(PathBuf::from(std::ffi::OsStr::from_bytes(path)))
+}
+
+/// Turns the bytes that Git uses for a path into a path. They are UTF-8,
+/// whatever the code page, and no file here can have a name that is not.
 #[cfg(not(unix))]
-fn path_from_git(line: &[u8]) -> Result<PathBuf, DiscoverError> {
-    match std::str::from_utf8(line) {
-        Ok(path) => Ok(PathBuf::from(path.trim_end_matches(['\r', '\n']))),
-        Err(_) => Err(DiscoverError::Git(format!(
-            "the path of this repository is not valid Unicode: {}",
-            String::from_utf8_lossy(line)
-        ))),
-    }
+fn path_from_bytes(path: &[u8]) -> Option<PathBuf> {
+    std::str::from_utf8(path).ok().map(PathBuf::from)
 }
 
 impl fmt::Display for DiscoverError {
@@ -226,6 +434,26 @@ mod tests {
     }
 
     #[test]
+    fn lists_each_file_on_disk_once_and_in_order() {
+        let (_folder, mut repo) = sandbox();
+        for folder in ["module", "folder"] {
+            fs::create_dir(repo.root.join(folder)).unwrap();
+        }
+        fs::write(repo.root.join("both.md"), "").unwrap();
+        repo.add_files(
+            b"100644 a1 0\tgone.md\0\
+              100644 a2 1\tboth.md\0\
+              100644 a3 2\tboth.md\0\
+              100644 a4 3\tboth.md\0\
+              100644 a5 0\tfolder\0\
+              160000 a6 0\tmodule\0",
+            b"new.md\0nested/\0docs/a file.md\0a\tb\0",
+        );
+        let files: Vec<_> = repo.files().iter().map(FilePath::to_string).collect();
+        assert_eq!(files, [r"a\tb", "both.md", "docs/a file.md", "new.md"]);
+    }
+
+    #[test]
     fn reads_paths_with_forward_slashes() {
         let (_folder, repo) = sandbox();
         assert_eq!(repo.read("docs/a file.md").unwrap(), b"inside");
@@ -254,6 +482,20 @@ mod tests {
             Err(ReadError::Outside)
         ));
         assert!(matches!(repo.read("../no.md"), Err(ReadError::Outside)));
+    }
+
+    /// The server must not be contacted, and only Windows has such paths.
+    #[cfg(windows)]
+    #[test]
+    fn refuses_network_paths_without_looking_them_up() {
+        let (_folder, repo) = sandbox();
+        for path in [
+            r"\\server.invalid\share\a.md",
+            "//server.invalid/share/a.md",
+        ] {
+            assert!(matches!(repo.read(path), Err(ReadError::Outside)));
+            assert!(!repo.is_on_disk(Path::new(path)));
+        }
     }
 
     // Creating symlinks on Windows needs a privilege that a user may not have.
