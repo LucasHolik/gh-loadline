@@ -5,52 +5,11 @@ mod common;
 use std::fs;
 use std::path::Path;
 
-use common::{Run, Sandbox, run};
+use common::{Run, Sandbox, assert_failure, assert_ok, assert_problem, check, run, write};
 
 const NOTHING: &str = "ok: nothing to check, because this repository has no AGENTS.md, \
                        CLAUDE.md, GEMINI.md or .github/copilot-instructions.md \
                        (files that Git ignores are not checked)";
-
-/// Writes a file, given its path from the top, and creates the folders it needs.
-fn write(repo: &Path, path: impl AsRef<Path>, contents: impl AsRef<[u8]>) {
-    let path = repo.join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, contents).unwrap();
-}
-
-fn check(sandbox: &Sandbox, folder: &Path) -> Run {
-    run(&mut sandbox.loadline(folder, &["check"]))
-}
-
-/// Asserts that the report is exactly this one line, with nothing on stderr.
-#[track_caller]
-fn assert_ok(run: &Run, line: &str) {
-    assert_eq!(run.stdout, format!("{line}\n"));
-    assert_eq!(run.stderr, "");
-    assert_eq!(run.code, Some(0));
-}
-
-/// Asserts that the check failed, and that its first line names each of these.
-#[track_caller]
-fn assert_problem(run: &Run, expected: &[&str]) {
-    let first = run.stdout.lines().next().unwrap_or_default();
-    for text in expected {
-        assert!(first.contains(text), "{text:?} is not in {first:?}");
-    }
-    assert_eq!(run.stderr, "");
-    assert_eq!(run.code, Some(1));
-}
-
-/// Asserts that nothing was reported, and that the error has each of these.
-#[track_caller]
-fn assert_failure(run: &Run, expected: &[&str]) {
-    for text in expected {
-        assert!(run.stderr.contains(text), "{text:?} is not in {run:?}");
-    }
-    assert!(run.stderr.starts_with("error: "), "{run:?}");
-    assert_eq!(run.stdout, "");
-    assert_eq!(run.code, Some(2));
-}
 
 #[test]
 fn reports_both_entry_files_on_one_line() {

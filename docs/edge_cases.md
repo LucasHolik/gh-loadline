@@ -46,3 +46,11 @@ Phase numbers say when each one is expected to be handled.
 - **E-026. HTML comments that Claude Code removes before loading.** Their text still counts, so a file with long comments is overestimated. Imports inside them do not count. Not handled, low priority.
 - **E-027. An import with a heading, such as `@docs/rules.md#style`.** The whole file is counted. Handled: tested in `src/imports.rs`.
 - **E-028. A binary import.** Named, and not counted. Handled: `a_binary_file_is_not_counted`.
+
+## Config
+
+- **E-040. A broad glob that also matches an entry file.** It never loosens the default, because a key that names the file is more specific. Handled: `defaults_follow_the_same_rule`.
+- **E-041. Brackets in a path, such as `app/[id]/notes.md`.** Ordinary characters. Handled: `brackets_are_ordinary_characters`.
+- **E-042. A binary file matched by a glob.** Skipped, and counted on the last line. Handled: `binary_files_are_skipped_unless_a_key_names_them`.
+- **E-043. A config that Git ignores.** Applies, with a note that other machines will not have it. Handled: `a_config_that_git_ignores_applies_with_a_note`.
+- **E-044. `Loadline.toml` or another spelling.** Ignored on Linux without a word. Not handled, low priority.

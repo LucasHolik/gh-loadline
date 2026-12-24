@@ -2,6 +2,8 @@
 //! and current.
 
 mod check;
+mod config;
+mod entry;
 mod imports;
 mod repo;
 mod text;
@@ -12,6 +14,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
+use config::Config;
 use repo::Repo;
 
 const PROBLEMS_FOUND: u8 = 1;
@@ -30,7 +33,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Check the size of every AGENTS.md, CLAUDE.md and other file that agents always load
+    /// Check the size of every AGENTS.md, CLAUDE.md and other file that agents always load, and
+    /// of the files that have a limit in loadline.toml
     Check,
 }
 
@@ -47,7 +51,8 @@ fn main() -> ExitCode {
 
 fn check() -> Result<ExitCode, String> {
     let repo = Repo::discover().map_err(|error| error.to_string())?;
-    let report = check::run(&repo);
+    let config = Config::load(&repo).map_err(|error| error.to_string())?;
+    let report = check::run(&repo, &config);
     print(&report.to_string())?;
     Ok(if report.passed() {
         ExitCode::SUCCESS

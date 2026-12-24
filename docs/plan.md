@@ -54,14 +54,14 @@ Every part keeps the output rules in the specification: a passing check prints o
 **Changes**
 
 - New module `src/config.rs`: `Config::load(&Repo)` reads `loadline.toml` from the top, or gives the defaults. `Config::limit_for(path)` returns the limit that applies, if any. The defaults are entries of the same kind as the user's, so there is one rule for both.
-- Format: `version = 1` (required) and a `[limits]` table from glob to whole number of tokens above zero. `*` does not cross a folder, `**` does. Keys match from the top of the repository, so `"AGENTS.md"` means the top one only.
-- The most specific key wins: an exact path beats a glob, then the glob with more literal characters. On a tie the smaller limit wins. A user's key beats a default that matches equally.
+- Format: `version = 1` (required) and a `[limits]` table from glob to whole number of tokens above zero. `*` does not cross a folder, `**` does, and there are no other wildcards (D-017). Keys match from the top of the repository, so `"AGENTS.md"` means the top one only.
+- The most specific key wins: an exact path, then a glob whose last part names the file without a wildcard (`**/AGENTS.md`), then any other glob. Between two of the same kind, the one with more literal characters wins, then a user's key beats a default, then the smaller limit wins.
 - A file matched by a limit is checked even if it is not Markdown. Entry files include their imports, and other files do not.
 - Errors in the config exit with 2, because the check could not run. They name the file, the line, the problem and the next step: invalid TOML, an unknown key (with the nearest valid one), a missing or newer `version`, a bad glob, a key with backslashes, a limit that is not a positive whole number.
 - An exact key that matches no file is a note, because it is often a typing mistake.
 - `Config` is loaded once in `main` and passed to `check`. `Report` no longer holds a single limit, so each problem names the limit that applies to it, and the passing line stays short.
 - This repository gets a `loadline.toml` with the limits in AGENTS.md section 5, and CI runs `cargo run -- check`.
-- New dependencies: `toml` with `serde`, and `globset`.
+- New dependencies: `toml`, only its parser, and `globset` (D-018).
 
 **Tests**: each error above, precedence, ties, defaults with and without a config, non-ASCII paths, and running from a subfolder.
 

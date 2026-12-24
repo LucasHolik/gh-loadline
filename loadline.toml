@@ -1,0 +1,8 @@
+# Limits in estimated tokens for the documents that agents load to work here.
+# If a file outgrows its limit, shorten the file rather than raise the limit.
+version = 1
+
+[limits]
+"AGENTS.md" = 4000
+"ARCHITECTURE.md" = 5000
+"docs/plan.md" = 5000

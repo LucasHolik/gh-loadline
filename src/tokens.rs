@@ -1,6 +1,8 @@
 //! Estimates how many tokens a file costs an agent to load.
 
 const CHARACTERS_PER_TOKEN: usize = 4;
+/// How much of a file Git searches for a zero byte, to tell if it is binary.
+const BINARY_SAMPLE: usize = 8_000;
 
 /// Estimates the tokens in a file's contents: characters divided by 4, rounded
 /// up. Line endings, a byte order mark and invalid UTF-8 are counted so that
@@ -16,6 +18,11 @@ pub fn estimate(contents: &[u8]) -> usize {
         })
         .sum();
     characters.div_ceil(CHARACTERS_PER_TOKEN)
+}
+
+/// Whether contents are binary rather than text, by the rule that Git uses.
+pub fn is_binary(contents: &[u8]) -> bool {
+    contents.iter().take(BINARY_SAMPLE).any(|&byte| byte == 0)
 }
 
 #[cfg(test)]
