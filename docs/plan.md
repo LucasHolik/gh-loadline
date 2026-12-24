@@ -1,46 +1,128 @@
-# Plan: phase 0, name claim
+# Plan: phase 1, check
 
-Phase 1 is planned here once 0.0.1 is published. Both parts are in one PR.
+Goal of the phase: `loadline check` is useful in any repository with no setup, reads limits from `loadline.toml`, and ships as v0.1.0 for every platform.
 
-## Part 1: a small, useful `loadline check`
+Every part keeps the output rules in the specification: a passing check prints one short line, each problem names the file, the problem and the next step, and nothing is left out silently.
 
-**Status**: in progress
+## Part 1: find every agent entry file
 
-**Goal**: `loadline check` reports the estimated tokens in the AGENTS.md and CLAUDE.md at the top of the repository, and fails if either is over 4,000.
+**Status**: in progress. Attempt 2: the first review found a hook that Git 2.44 could be made to run, a test tied to one Git version, and slow link loops.
+
+**Goal**: `check` measures every agent entry file in the repository, not only the two at the top.
 
 **Changes**
 
-- `src/main.rs`: the `check` subcommand, and exit codes 0, 1 and 2. Errors go to stderr as one message that names the problem and the next step.
-- `src/repo.rs`: `Repo::discover()` finds the top of the current repository by running `git rev-parse`. `Repo::read(path) -> Result<Vec<u8>, ReadError>` reads a file by repository path and refuses anything that resolves outside the repository. `ReadError` tells apart a path that does not exist, one that leads outside the repository, one that is not a regular file, and other failures. Phase 1 builds on this module.
-- `src/tokens.rs`: `estimate(&[u8]) -> usize`, following D-004.
-- `src/check.rs`: runs the check and formats the report.
-- `README.md`: early development notice, what works, how to install, that Loadline cannot tell whether a document is true, and that imports are not followed yet.
+- `src/repo.rs`: `Repo::files()` lists the repository's files as sorted, forward-slash paths from the top. It runs `git ls-files -z` for tracked files and untracked files that are not ignored, removes duplicates (a merge conflict lists a file more than once), and leaves out submodules and files deleted from disk. A broken symlink is not a deleted file, and must still be reported.
+- Every Git command runs with `-c core.fsmonitor=false`, so that it cannot run a program named in the repository's config (E-018). Put this where no later command can forget it.
+- `src/check.rs`: entry files are any file named exactly `AGENTS.md`, `CLAUDE.md` or `GEMINI.md` in any folder, and `.github/copilot-instructions.md` at the top. Each is held to 4,000 tokens by itself.
+- With many entry files the passing line stays short: it lists up to three, largest first, then `and N more`.
 
-**Output**
+**Tests**: E-007, E-008, E-014 to E-016, E-018, nested files, a conflicted index, similar names that are not entry files (`agents.md`, `MY-AGENTS.md`), and an ignored entry file.
 
-- Within limits: one line, such as `ok: AGENTS.md 2,740 tokens, CLAUDE.md 3 tokens (limit 4,000, estimated)`.
-- Over a limit: one line for each file over, giving its size, the limit and what to do, then a summary. Exit 1.
-- No entry files: says so and exits 0.
-- An entry file that cannot be measured is a problem, because its size cannot be enforced: a symlink that leads out of the repository, a broken symlink, or a file that cannot be read. One line names it and says why. Exit 1.
-- A folder with the name of an entry file is not an entry file, and is ignored.
-- The report goes to stdout. Only wrong usage and internal failures, such as no repository or no Git, go to stderr, with exit 2.
+**Acceptance criteria**: tests pass on all platforms, and running from any subfolder gives the same output as from the top.
 
-**Tests**: integration tests run the binary in temporary Git repositories. Cover E-001, E-002, E-004 to E-006, E-010 to E-013 and E-017, a file exactly at the limit, and one just over. Unit tests cover `estimate`. Creating symlinks on Windows needs a privilege, so those tests may be limited to Unix, with the reason.
+**Existing tests affected**: none expected, beyond any that assert nested files are not checked.
 
-**Acceptance criteria**: the tests pass on all three platforms, `cargo publish --dry-run` succeeds, and the package holds only source, README, licence and Cargo files.
-
-**Existing tests affected**: none.
-
-## Part 2: publish 0.0.1
+## Part 2: follow imports
 
 **Status**: todo
 
-**Goal**: merging a version change publishes the crate.
+**Goal**: an entry file's size includes everything it imports with `@path`, because agents load that too.
 
-**Changes**: the version in `Cargo.toml` becomes 0.0.1 in the same PR that adds the workflow, so that 0.0.0 is never published, and the workflow refuses to publish 0.0.0. `.github/workflows/release.yml` runs on pushes to main. It asks crates.io whether the version in `Cargo.toml` is already published. If it is not, the workflow runs the tests on all three platforms and publishes. Safe to re-run. The token reaches only the publishing step. If the secret is missing, the run says so and tries trusted publishing (D-010). The first publish needs the token, because trusted publishing only works for a crate that already exists. Phase 1 extends this file with binaries, tags and GitHub releases.
+**Changes**
 
-**Tests**: `cargo publish --dry-run`, a review of the workflow, and the release itself.
+- New module `src/imports.rs`, with one entry point: given a repository and an entry file, return the total tokens, the files counted, and what was not counted and why.
+- The rules follow Claude Code's documentation (code.claude.com/docs/en/memory, read 2026-12-24): paths are relative to the importing file; an unescaped space ends the path and `\ ` escapes one; imports in code spans, code blocks and HTML comments do not count; imports nest up to four hops. Gemini CLI is close enough (its default is five levels) that one rule serves both.
+- A file is counted once per entry file, which also ends loops.
+- Trailing punctuation: try the path as written, then without trailing `.,;:!?)`.
+- Not counted, but named in the output: imports from the home folder or outside the repository, files beyond four hops, and a missing target that ends in `.md`. Other text after `@` that matches no file is a mention, and is ignored. A missing import is a note, not a failure, in this phase.
+- `src/check.rs`: the limit applies to the total. When a file is over, the message lists the largest contributors, so that the reader knows what to cut.
+- New dependency: `pulldown-cmark` without default features, to find code and HTML regions. Scan the source text outside those regions, because the parser splits text at underscores. Phase 2 needs it for links.
 
-**Acceptance criteria**: 0.0.1 is on crates.io, `cargo install loadline` works, and a push that does not change the version publishes nothing.
+**Tests**: E-020 to E-025, a chain of four and of five hops, one file imported twice, an import of a folder, a binary target, and `CLAUDE.md` containing only `@AGENTS.md`.
+
+**Acceptance criteria**: tests pass, and in this repository CLAUDE.md is reported at the size of AGENTS.md plus its own line.
+
+**Existing tests affected**: phase 0 tests whose fixture has a resolvable `@` import, if any.
+
+## Part 3: limits from `loadline.toml`
+
+**Status**: todo
+
+**Goal**: a repository can set its own limits for any file.
+
+**Changes**
+
+- New module `src/config.rs`: `Config::load(&Repo)` reads `loadline.toml` from the top, or gives the defaults. `Config::limit_for(path)` returns the limit that applies, if any. The defaults are entries of the same kind as the user's, so there is one rule for both.
+- Format: `version = 1` (required) and a `[limits]` table from glob to whole number of tokens above zero. `*` does not cross a folder, `**` does. Keys match from the top of the repository, so `"AGENTS.md"` means the top one only.
+- The most specific key wins: an exact path beats a glob, then the glob with more literal characters. On a tie the smaller limit wins. A user's key beats a default that matches equally.
+- A file matched by a limit is checked even if it is not Markdown. Entry files include their imports, and other files do not.
+- Errors in the config exit with 2, because the check could not run. They name the file, the line, the problem and the next step: invalid TOML, an unknown key (with the nearest valid one), a missing or newer `version`, a bad glob, a key with backslashes, a limit that is not a positive whole number.
+- An exact key that matches no file is a note, because it is often a typing mistake.
+- This repository gets a `loadline.toml` with the limits in AGENTS.md section 5, and CI runs `cargo run -- check`.
+- New dependencies: `toml` with `serde`, and `globset`.
+
+**Tests**: each error above, precedence, ties, defaults with and without a config, non-ASCII paths, and running from a subfolder.
+
+**Acceptance criteria**: tests pass, and CI fails if AGENTS.md or ARCHITECTURE.md outgrows its limit.
+
+**Existing tests affected**: none.
+
+## Part 4: notes, warnings and `--json`
+
+**Status**: todo
+
+**Goal**: the report has its final shape for v0.1.0.
+
+**Changes**
+
+- One internal list of findings, each with a severity (error, warning or note), a path, a message and a next step. Text and JSON are two renderings of it, so that phase 2 only adds findings.
+- `--json`: a stable, documented object with a `version` field, on stdout, including for a passing check. Exit codes do not change.
+- `--strict`: warnings fail. Notes never do.
+- A note for other very large Markdown files. Choose the threshold in part 6. Files over a safe size are not read into memory (E-003).
+
+**Tests**: JSON parsed and checked for pass, fail, note and config error; E-002 and E-003.
+
+**Acceptance criteria**: tests pass, and the JSON format is described in the README.
+
+**Existing tests affected**: none expected.
+
+## Part 5: the full release workflow
+
+**Status**: todo
+
+**Goal**: merging a version change builds binaries for six platforms, tags, creates the GitHub release and publishes the crate in one run.
+
+**Changes**
+
+- Extend `.github/workflows/release.yml`. Build on standard runners: Linux amd64 and arm64 as static musl binaries, macOS arm64 and amd64, Windows amd64 and arm64.
+- Asset names end in gh's `OS-ARCHITECTURE` suffix, such as `gh-loadline-linux-amd64` and `gh-loadline-windows-amd64.exe`. gh picks the first asset whose name ends with the suffix, so checksums go in one `SHA256SUMS` file.
+- Order: test, build and smoke test each binary, publish the crate, then tag and create the release. Each step first checks whether it is already done, so that a re-run finishes a partial release.
+- Only the last job gets `contents: write`.
+- Check that the repository has been renamed to `gh-loadline` (D-013). If it has, change `repository` in `Cargo.toml` and the links in the README, and test `gh extension install` once v0.1.0 is out. If not, release anyway, leave the gh route out of the README, and tell the user.
+- Add the metadata that `cargo binstall` needs to find the assets, checked against its current documentation. It costs a few lines and gives Rust users the binaries too.
+- macOS arm64 is the Mac build that matters most, and an Intel runner can build it but not run it. Add a job on `macos-latest` that runs the tests and smoke tests that binary. GitHub is short of those runners (D-009), so it does not block a merge or a release, but the run says clearly when it did not happen, and so does the session report. Make it the required Mac job, in place of Intel, once its queue is reliable.
+
+**Tests**: a dry run of the build jobs on a PR branch, without credentials. actionlint.
+
+**Acceptance criteria**: the build jobs are green for six platforms, and re-running a finished release changes nothing.
+
+**Existing tests affected**: none.
+
+## Part 6: measure, tune and release v0.1.0
+
+**Status**: todo
+
+**Goal**: the defaults are right for real repositories, and v0.1.0 is out.
+
+**Changes**
+
+- Measure `check` on 5,000 files, and fix it if it takes much over a second. Keep the benchmark as an ignored test.
+- Run `check` on a sample of public repositories with agent files. Adjust the 4,000 default and the large file threshold if they are noisy, and record the evidence in `docs/decisions.md`.
+- README: install, use, limits, JSON and exit codes. Set the version to 0.1.0.
+
+**Tests**: the release itself, `cargo install loadline`, and each asset that can be run here.
+
+**Acceptance criteria**: v0.1.0 is on crates.io and the releases page, and phase 1 is summarised in `docs/completed_plan.md`.
 
 **Existing tests affected**: none.

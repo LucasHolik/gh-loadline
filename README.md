@@ -22,14 +22,16 @@ cargo install loadline
 
 ## Use
 
-Run `loadline check` anywhere in a Git repository. It estimates the tokens in the AGENTS.md and CLAUDE.md at the top of the repository, and fails if either is over 4,000.
+Run `loadline check` anywhere in a Git repository. It estimates the tokens in every file that agents load without being asked, and fails if any of them is over 4,000. These are `AGENTS.md`, `CLAUDE.md` and `GEMINI.md` in any folder, and `.github/copilot-instructions.md`. Names must match exactly.
 
 ```console
 $ loadline check
-ok: AGENTS.md 2,900 tokens, CLAUDE.md 3 tokens (limit 4,000, estimated)
+ok: AGENTS.md 2,900 tokens, web/AGENTS.md 810 tokens, CLAUDE.md 3 tokens and 2 more (limit 4,000, estimated)
 ```
 
-The estimate is characters divided by 4, rounded up. Loadline only reads files, and never follows a symlink out of the repository. A symlink that is broken or leads outside is reported as a problem.
+The estimate is characters divided by 4, rounded up. Files that Git ignores are not checked, unless Git already tracks them. Neither are submodules and other nested repositories, so run Loadline inside those separately.
+
+Loadline only reads files, and never runs a program named in the repository's Git config. It follows symlinks, including those that Git on Windows checks out as small text files, but never out of the repository. A symlink that is broken or leads outside is reported as a problem.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -40,7 +42,6 @@ The estimate is characters divided by 4, rounded up. Loadline only reads files, 
 ## Not done yet
 
 - Imports such as `@docs/rules.md` are not followed, so a file that uses them costs more than the size shown.
-- AGENTS.md and CLAUDE.md files in subfolders are not checked, and neither are the entry files of other agents.
 - The limit cannot be changed.
 
 The [rough plan](https://github.com/LucasHolik/loadline/blob/main/docs/rough_plan.md) says what is coming, and the [specification](https://github.com/LucasHolik/loadline/blob/main/docs/spec.md) says how it should behave.

@@ -40,13 +40,15 @@ impl Sandbox {
         repo
     }
 
-    pub fn git(&self, folder: &Path, args: &[&str]) {
+    /// Runs Git, which must succeed, and returns what it printed.
+    pub fn git(&self, folder: &Path, args: &[&str]) -> String {
         let output = self
             .command("git", folder)
             .args(args)
             .output()
             .expect("Git should run");
         assert!(output.status.success(), "git {args:?}: {output:?}");
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
     }
 
     /// Commits everything in a repository.
@@ -64,7 +66,8 @@ impl Sandbox {
         command
     }
 
-    fn command(&self, program: &str, folder: &Path) -> Command {
+    /// Git with the same settings, for a command that may fail.
+    pub fn command(&self, program: &str, folder: &Path) -> Command {
         let mut command = Command::new(program);
         command.current_dir(folder);
         for (name, _) in std::env::vars_os() {

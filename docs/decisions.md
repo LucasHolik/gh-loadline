@@ -75,3 +75,17 @@ The starting decisions are in [spec.md](spec.md). This file records what has bee
 - **Context**: Git sets `GIT_DIR` when it runs hooks. On its own it makes Git treat the current folder as the top of the working tree, which is wrong in a subfolder.
 - **Choice**: remove `GIT_DIR` and `GIT_COMMON_DIR` when `GIT_WORK_TREE` is not set, and let Git find the repository from the current folder. When both are set, someone chose them, so respect them.
 - **Decided by**: overseer, 2026-12-24.
+
+### D-013. Rename the repository to `gh-loadline`
+
+- **Context**: completes D-008. `gh extension install` accepts only repositories whose names start with `gh-`.
+- **Options**: keep `loadline` and do without the gh route, or rename. The user considered both.
+- **Choice**: rename. The crate and the command stay `loadline`. Cloud sessions cannot change repository settings, so the user does it by hand. GitHub redirects the old address, and a session started under the old name keeps using it.
+- **Order**: rename before setting up trusted publishing on crates.io, which is tied to the repository name.
+- **Decided by**: the user, 2026-12-24.
+
+### D-014. Which files `check` sees, and tests changed for it
+
+- **Choice**: files that Git tracks, or that are untracked and not ignored. `GIT_INDEX_FILE` is dropped along with `GIT_DIR` (extends D-012), because a hook's temporary index would hide files. An ignored entry file is left out, because it differs between machines.
+- **Tests changed**: `a_subfolder_gives_the_same_result` and `no_entry_files_is_fine`, because nested files now count and the message says so. `something_other_than_a_file_is_a_problem` now commits the file before replacing it with a socket, because Git never lists an untracked one. Its assertions are the same.
+- **Decided by**: overseer, 2026-12-24.

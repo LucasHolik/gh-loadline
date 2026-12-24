@@ -9,12 +9,12 @@ Loadline is one Rust crate that builds one binary, `loadline`. It has no library
 | Module | Responsibility | Interface |
 | --- | --- | --- |
 | `src/main.rs` | Parses the command line, prints the result and chooses the exit code: 0 fine, 1 problems found, 2 wrong usage or failure. | none |
-| `src/check.rs` | The `check` command. Holds the entry file names and the limit, and words each problem. | `run(&Repo) -> Report`. `Report::passed()`, and `Display` gives the text to print. |
-| `src/repo.rs` | The only module that runs Git or reads the repository's files. Finds the working tree and refuses to read anything outside it. | `Repo::discover()`, `Repo::read(path) -> Result<Vec<u8>, ReadError>` |
+| `src/check.rs` | The `check` command. Decides which files are entry files, holds the limit, and words each problem. | `run(&Repo) -> Report`. `Report::passed()`, and `Display` gives the text to print. |
+| `src/repo.rs` | The only module that runs Git or reads the repository's files. Finds the working tree, lists its files, and refuses to read anything outside it. Its `git()` function holds the protections that stop Git running programs named by the repository (E-018). | `Repo::discover()`, `Repo::files() -> &[FilePath]`, `Repo::read(path) -> Result<Vec<u8>, ReadError>`. `FilePath` displays as text that is safe to print. |
 | `src/tokens.rs` | Estimates tokens the same way on every platform (D-004). | `estimate(&[u8]) -> usize` |
 | `src/text.rs` | Makes text from outside safe to print, and formats numbers. | `printable(&str)`, `thousands(usize)` |
 
-`main` opens a `Repo` and passes it to `check::run`, which reads each entry file through `Repo::read` and measures it with `tokens::estimate`.
+`main` opens a `Repo` and passes it to `check::run`, which picks the entry files from `Repo::files`, reads each through `Repo::read` and measures it with `tokens::estimate`.
 
 Two rules keep this safe. Files are read only through `Repo`, and any text that came from the repository, the file system or Git passes through `text::printable` before it is printed.
 
