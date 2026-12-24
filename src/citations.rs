@@ -67,6 +67,7 @@ impl<'r> Citations<'r> {
         let markdown = is_markdown.then(|| Markdown::parse(text));
         let links = markdown.as_ref().map_or(&[][..], |own| &own.links);
         let linked = self.missing_in_links(links);
+        let mut words = Words::new(text);
         let mut urls = Urls::new(text);
         let mut lines = Lines::new(text);
         let mut known: HashMap<&str, usize> = HashMap::new();
@@ -74,7 +75,7 @@ impl<'r> Citations<'r> {
         for (place, id) in ids {
             let is_own = own_ids.is_some_and(|own| own.iter().any(|own| own == id));
             let is_code = markdown.as_ref().is_some_and(|markdown| {
-                markdown.is_code(place) || is_in_backticks(text, place, id)
+                markdown.is_code(place) || words.is_in_backticks(place, markdown)
             });
             if is_own || is_code {
                 continue;
@@ -149,10 +150,38 @@ impl<'r> Citations<'r> {
     }
 }
 
-/// Whether backticks enclose an ID directly. In a comment, HTML or frontmatter,
-/// they make no code, but they still show that it is only an example.
-fn is_in_backticks(text: &str, place: usize, id: &str) -> bool {
-    text[..place].ends_with('`') && text[place + id.len()..].starts_with('`')
+/// Finds out which words have backticks around them, going forward through a text
+/// once. In a comment, HTML or frontmatter, backticks make no code, but they still
+/// show that an ID, or the name of a file with one, is only an example.
+struct Words<'t> {
+    text: &'t str,
+    /// The word at the last place asked about, up to white space or a backtick.
+    last: Range<usize>,
+}
+
+impl<'t> Words<'t> {
+    fn new(text: &'t str) -> Self {
+        Self { text, last: 0..0 }
+    }
+
+    /// Whether the word at a place is in backticks. The place must be in a word, and
+    /// not come before the last one.
+    fn is_in_backticks(&mut self, place: usize, markdown: &Markdown) -> bool {
+        // A long line may be one word with very many IDs.
+        if place >= self.last.end {
+            let is_end = |character: char| character.is_whitespace() || character == '`';
+            let (before, after) = self.text.split_at(place);
+            let length = before.chars().rev().take_while(|&own| !is_end(own));
+            let start = place - length.map(char::len_utf8).sum::<usize>();
+            let end = after.find(is_end).unwrap_or(after.len());
+            self.last = start..place + end;
+        }
+        let Range { start, end } = self.last;
+        self.text[..start].ends_with('`')
+            && self.text[end..].starts_with('`')
+            // Then it ends a code span, and the word is between two of them.
+            && !markdown.is_code(start - 1)
+    }
 }
 
 /// Finds out which places are in a bare URL, going forward through a text once.
@@ -396,6 +425,7 @@ mod tests {
             "D-099 https://example.com",
             "D-099://example.com",
             "://D-099",
+            " ://D-099",
             " ://a://b D-099",
             "//example.com/D-099",
         ] {
@@ -417,6 +447,42 @@ mod tests {
             ["D-005", "D-006"]
         );
         assert_eq!(ids("a.rs", "// `D-001`"), ["D-001"]);
+    }
+
+    /// The name of a file is as good an example as an ID.
+    #[test]
+    fn a_word_in_backticks_with_an_id_counts_nowhere_in_markdown() {
+        for word in [
+            "docs/D-099.md",
+            "D-097-x.md",
+            "(D-099)",
+            "D-099/D-098",
+            "。D-099。",
+        ] {
+            for text in [
+                format!("<!-- see `{word}` -->"),
+                format!("x <!-- `{word}` --> x"),
+                format!("<details>\n`{word}`\n</details>"),
+                format!("---\nx: 'see `{word}`'\n---\n"),
+            ] {
+                assert_eq!(ids("a.md", &text), [""; 0], "{text}");
+                assert_ne!(ids("a.md", &text.replace('`', "")), [""; 0], "{text}");
+            }
+        }
+        for text in [
+            "<!-- `x docs/D-099.md` -->",
+            "<!-- `docs/D-099.md x` -->",
+            "<!-- `docs/D-099.md -->",
+            "<!-- docs/D-099.md` -->",
+            // Between code spans, and not in one.
+            "`x`/D-099/`x`",
+            "`x`D-099`x`",
+            "|[`x`](x)D-099|[`x`](x)|",
+        ] {
+            assert_eq!(ids("a.md", text), ["D-099"], "{text}");
+        }
+        let links = "[`x`](D-012.md)/[`x`](D-012.md)";
+        assert_eq!(cited("a.md", links), [("D-012".to_owned(), 1, 2)]);
     }
 
     #[test]

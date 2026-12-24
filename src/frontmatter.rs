@@ -27,6 +27,8 @@ pub struct Document<'a> {
 #[derive(Debug, PartialEq)]
 pub struct Field {
     pub name: String,
+    /// The line of the name. A value may start on a later one.
+    pub line: usize,
     pub node: Node,
 }
 
@@ -121,9 +123,15 @@ pub fn quote(text: &str) -> String {
 }
 
 impl<'a> Document<'a> {
-    /// The YAML as it was written, whether or not it is valid.
+    /// The YAML as it was written, whether or not it is valid. It is cut after the
+    /// most that `fields` reads, because one that never ends is as long as the file.
     pub fn yaml(&self) -> &'a str {
-        &self.text[self.yaml.clone()]
+        let yaml = &self.text[self.yaml.clone()];
+        let mut end = yaml.len().min(MAX_SIZE);
+        while !yaml.is_char_boundary(end) {
+            end -= 1;
+        }
+        &yaml[..end]
     }
 
     /// Everything after the frontmatter, up to the end of the file.
@@ -228,6 +236,7 @@ impl<'a> Reader<'a> {
     fn group(&mut self, fields: &mut Vec<Field>) -> Result<(), Mistake> {
         loop {
             let (event, place) = self.next()?;
+            let line = self.line_of(place.start);
             let name = match event {
                 Event::MappingEnd => return Ok(()),
                 Event::Scalar(name, ..) => Some(name.into_owned()),
@@ -239,7 +248,7 @@ impl<'a> Reader<'a> {
             };
             let (event, place) = self.next()?;
             let node = self.node(event, place)?;
-            fields.extend(name.map(|name| Field { name, node }));
+            fields.extend(name.map(|name| Field { name, line, node }));
         }
     }
 
@@ -351,10 +360,13 @@ impl<'a> Reader<'a> {
 
     /// The comment after a value that ends here, on the same line.
     fn comment_after(&self, position: usize) -> Option<String> {
-        let rest = self.yaml[position..].lines().next()?;
         // The place of an empty value is before the colon or hyphen.
-        let rest = rest.trim_start_matches([':', '-']).trim();
-        rest.starts_with('#').then(|| rest.to_owned())
+        let rest = self.yaml[position..].trim_start_matches([':', '-']);
+        let rest = rest.trim_start_matches(|next: char| next.is_whitespace() && next != '\n');
+        // Looking for the end of the line comes last, because one long line may have
+        // thousands of values.
+        let comment = rest.starts_with('#').then(|| rest.lines().next())?;
+        comment.map(|comment| comment.trim_end().to_owned())
     }
 
     fn not_a_field(&self, position: usize) -> Mistake {
@@ -401,7 +413,9 @@ impl<'a> Reader<'a> {
                 "Use spaces.".to_owned(),
             );
         }
-        let before = &lines[..=index.min(lines.len().saturating_sub(1))];
+        // The lines after an open bracket need not be fields.
+        let open_index = self.open_bracket.map(|start| self.line_of(start) - 2);
+        let before = &lines[..=open_index.unwrap_or(index)];
         if let Some(index) = before.iter().position(|line| !may_be_valid(line)) {
             let start = index
                 .checked_sub(1)
@@ -416,11 +430,18 @@ impl<'a> Reader<'a> {
             );
         }
         // The parser stops at the next line that does not fit in the brackets.
-        if let Some(start) = self.open_bracket {
-            index = self.line_of(start) - 2;
-        }
+        index = open_index.unwrap_or(index);
 
         let value = value_of(lines[index]);
+        if let Some(what) = starts_list(value, open_index.is_some()) {
+            return mistake(
+                index,
+                format!("the {what} that starts here is not valid YAML."),
+                "Put quotes around each item, a comma between items and a closing bracket after \
+                 the last one."
+                    .to_owned(),
+            );
+        }
         let shown = excerpt(value);
         let quoted = if shown == value {
             format!("Put quotes around it: `{}`.", quote(value))
@@ -439,8 +460,8 @@ impl<'a> Reader<'a> {
             Some('[' | '{') if value.ends_with([']', '}']) => mistake(
                 index,
                 format!("the list or group `{shown}` is not valid YAML."),
-                "Put quotes around each item, as in `[\"src/**\", \"docs/*.md\"]`. If it is not a \
-                 list, put quotes around the whole value."
+                "Put quotes around each item and a comma between items, as in `[\"src/**\", \
+                 \"docs/*.md\"]`. If it is not a list, put quotes around the whole value."
                     .to_owned(),
             ),
             Some(bracket @ ('[' | '{')) => mistake(
@@ -501,6 +522,21 @@ fn may_be_valid(line: &str) -> bool {
         || line.is_empty()
         || line.ends_with(':')
         || [": ", ":\t"].iter().any(|colon| line.contains(colon))
+}
+
+/// What a value seems to be the first line of, if that is a list or group over
+/// several lines rather than text that happens to start with a bracket.
+fn starts_list(value: &str, is_open: bool) -> Option<&'static str> {
+    let what = match value.chars().next()? {
+        '[' => "list",
+        '{' => "group",
+        _ => return None,
+    };
+    let rest = value[1..].trim_start();
+    let is_alone = rest.is_empty() || rest.starts_with('#');
+    let has_item =
+        rest.ends_with(',') || rest.starts_with(['"', '\'']) && !rest.ends_with([']', '}']);
+    (is_alone || is_open && has_item).then_some(what)
 }
 
 /// The value in a line such as `title: Text` or `- Text`, or the whole of any
@@ -648,6 +684,32 @@ mod tests {
             ("p:\n  - **/x.md", 3, "starts with `*`", "`\"**/x.md\"`"),
             ("p: [**/x.md]", 2, "the list or group", "each item"),
             ("a: [WIP] x", 2, "starts with `[`", "`\"[WIP] x\"`"),
+            // A list over several lines, for which no quotes around the first help.
+            (
+                "a: b\np: [\n  \"src/**\",\n  *.md,\n]",
+                3,
+                "the list that starts here",
+                "around each item, a comma between items and a closing bracket",
+            ),
+            (
+                "p: [ # x\n  \"a\"\n  \"b\"\n]",
+                2,
+                "the list that",
+                "a comma",
+            ),
+            ("p: [\n  src/[id]/x.md\n]", 2, "the list that", "quotes"),
+            ("p: [\"a\",\n  *.md]", 2, "the list that", "quotes"),
+            ("p: ['a'\n  'b']", 2, "the list that", "a comma"),
+            (
+                "p:\n  [\n  src/a b,\n  *.md\n  ]",
+                3,
+                "the list that",
+                "quotes",
+            ),
+            ("p: [\nsrc/a.md,\n  *.md\n]", 2, "the list that", "quotes"),
+            ("p: [\n  a,\n  b", 2, "the list that", "a closing bracket"),
+            ("p: {\n  *.md\n}", 2, "the group that", "quotes"),
+            ("p: [\"a\" \"b\"]", 2, "the list or group `[", "a comma"),
             (
                 "p: [a\nb: c\nd: e",
                 2,
@@ -686,6 +748,21 @@ mod tests {
             assert_eq!(found.line, line, "{yaml:?}: {found:?}");
             assert!(found.problem.contains(problem), "{yaml:?}: {found:?}");
             assert!(found.next_step.contains(next_step), "{yaml:?}: {found:?}");
+        }
+    }
+
+    /// E-087. What it holds may be kept or searched for each of many files.
+    #[test]
+    fn only_as_much_yaml_is_given_as_is_read() {
+        // One character is where it is cut.
+        let long = "é".repeat(MAX_SIZE);
+        for (start, length) in [("---\n", MAX_SIZE), ("---\na", MAX_SIZE - 1)] {
+            for end in ["", "\n---\nBody"] {
+                let text = format!("{start}{long}{end}");
+                let document = split(&text).unwrap();
+                assert_eq!(document.yaml().len(), length);
+                assert_eq!(document.fields().unwrap_err().line, 1);
+            }
         }
     }
 

@@ -265,6 +265,70 @@ fn each_mistake_in_a_field_names_the_line_and_the_next_step() {
     }
 }
 
+/// Correcting the first one would not help if the second is right.
+#[test]
+fn only_the_repetition_of_a_field_is_reported() {
+    for second in ["open", "yyy"] {
+        assert_mistake(
+            &format!("id: D-012\ntitle: x\nstatus: zzz\nstatus: {second}"),
+            5,
+            "`status` is here for a second time, after line 4.",
+            "remove the other.",
+        );
+    }
+    assert_mistake(
+        "id: D-012\ntitle: x\nstatus: open\npaths:\n  - a\npaths:\n  - b",
+        7,
+        "`paths` is here for a second time, after line 5.",
+        "remove the other.",
+    );
+}
+
+#[test]
+fn a_list_over_several_lines_is_not_told_to_quote_its_bracket() {
+    for items in ["\"src/**\",\n  *.md", "\"a\"\n  \"b\"", "src/[id]/x.md"] {
+        assert_mistake(
+            &format!("id: D-012\ntitle: x\nstatus: open\npaths: [\n  {items}\n]"),
+            5,
+            "the list that starts here is not valid YAML.",
+            "Put quotes around each item, a comma between items and a closing bracket after the \
+             last one.",
+        );
+    }
+}
+
+/// A config may have any number of them.
+#[test]
+fn only_the_first_statuses_are_listed() {
+    let table = |number| {
+        let all: Vec<_> = (1..=number).map(|own| format!("\"s{own}\"")).collect();
+        format!(
+            "{TABLE}[records.bug]\nopen = [{}]\nretired = []\n",
+            all.join(", ")
+        )
+    };
+    let bugs = [
+        ("docs/bugs/B-001-x.md", &*decision("B-001", "other", "")),
+        ("docs/bugs/B-002-x.md", "# x"),
+    ];
+    let ten = "s1, s2, s3, s4, s5, s6, s7, s8, s9, s10";
+    let quoted = format!("`{}`", ten.replace(", ", "`, `"));
+    for (number, more) in [(10, ""), (100_000, " and 99,990 more")] {
+        let run = check_files(&table(number), &bugs);
+        for text in [
+            format!("Write one of {quoted}{more}."),
+            format!("a `status:` ({ten}{more}) on"),
+        ] {
+            assert!(run.stdout.contains(&text), "{text:?} is not in {run:?}");
+        }
+    }
+    let long = format!(
+        "{TABLE}[records.bug]\nopen = [\"{}\"]\n",
+        "x".repeat(100_000)
+    );
+    assert!(check_files(&long, &bugs).stdout.len() < 5_000);
+}
+
 #[test]
 fn missing_fields_are_named_together() {
     assert_errors(
@@ -375,6 +439,123 @@ fn two_records_with_one_id_are_an_error_once() {
         &[(
             "decisions/D-013-b.md:2: the ID is D-012, but",
             "or the `id`.",
+        )],
+    );
+}
+
+/// Nobody can tell which of the two IDs is right, so nothing may depend on it.
+#[test]
+fn a_file_with_another_id_than_its_name_causes_no_other_errors() {
+    let old = decision("D-012", "superseded", "");
+    // Copied from the one that it replaces, with the same ID.
+    let copy = decision("D-012", "accepted", "supersedes: [D-012]\n");
+    let wrong_name = (
+        "decisions/D-013-b.md:2: the ID is D-012, but",
+        "which starts with D-013, or the `id`.",
+    );
+    let paths = ["docs/decisions/D-012-a.md", "docs/decisions/D-013-b.md"];
+    assert_errors(&[(paths[0], &old), (paths[1], &copy)], &[wrong_name]);
+    // Another mistake, which is true whichever ID is right.
+    assert_errors(
+        &[
+            (paths[0], &old.replace("superseded", "accepted")),
+            (paths[1], &copy),
+        ],
+        &[
+            wrong_name,
+            (
+                "decisions/D-012-a.md:4: the status of D-012 is `accepted`, but \
+                 docs/decisions/D-013-b.md supersedes it.",
+                "from `supersedes` in docs/decisions/D-013-b.md.",
+            ),
+        ],
+    );
+    // Only the name has the ID that another record supersedes.
+    assert_errors(
+        &[
+            (paths[1], &decision("D-031", "superseded", "")),
+            (
+                "docs/decisions/D-014-c.md",
+                &decision("D-014", "accepted", "supersedes: [D-013]\n"),
+            ),
+        ],
+        &[("decisions/D-013-b.md:2: the ID is D-031, but", "")],
+    );
+    // This could be a loop, unless D-011 supersedes the second file.
+    assert_errors(
+        &[
+            (
+                "docs/decisions/D-011-x.md",
+                &decision("D-011", "accepted", "supersedes: D-012\n"),
+            ),
+            (
+                paths[0],
+                &decision("D-012", "accepted", "supersedes: D-011\n"),
+            ),
+            (paths[1], &decision("D-012", "accepted", "")),
+        ],
+        &[wrong_name],
+    );
+}
+
+#[test]
+fn files_that_share_an_id_are_in_no_loop() {
+    let path = |name| format!("docs/decisions/D-00{name}.md");
+    let twice = [(
+        "decisions/D-001-b.md:2: D-001 is the ID of docs/decisions/D-001-a.md too.",
+        "",
+    )];
+    // From the oldest to the newest, which should have another ID.
+    assert_errors(
+        &[
+            (&path("1-a"), &decision("D-001", "superseded", "")),
+            (
+                &path("2-c"),
+                &decision("D-002", "superseded", "supersedes: D-001\n"),
+            ),
+            (
+                &path("3-d"),
+                &decision("D-003", "superseded", "supersedes: D-002\n"),
+            ),
+            (
+                &path("1-b"),
+                &decision("D-001", "accepted", "supersedes: D-003\n"),
+            ),
+        ],
+        &twice,
+    );
+    // Whichever comes first.
+    for status in ["superseded", "accepted"] {
+        assert_errors(
+            &[
+                (
+                    &path("1-a"),
+                    &decision("D-001", "accepted", "supersedes: D-001\n"),
+                ),
+                (&path("1-b"), &decision("D-001", status, "")),
+            ],
+            &twice,
+        );
+    }
+}
+
+/// A list below the name of the field starts on a later line.
+#[test]
+fn a_loop_is_on_the_line_with_supersedes() {
+    let two = decision("D-002", "superseded", "supersedes: [D-001]\n");
+    let one = decision(
+        "D-001",
+        "superseded",
+        "date:\nsupersedes:\n  # x\n  - D-002\n",
+    );
+    assert_errors(
+        &[
+            ("docs/decisions/D-001-x.md", &one),
+            ("docs/decisions/D-002-x.md", &two),
+        ],
+        &[(
+            "decisions/D-001-x.md:6: D-001 and D-002 supersede each other in a loop",
+            "the IDs of newer ones.",
         )],
     );
 }
@@ -545,6 +726,30 @@ fn only_records_are_held_to_their_limit() {
     let last = "failed: 1 problem, within their limits: docs/decisions/D-001-x.md 1,515 of 2,000 \
                 tokens";
     assert_eq!(run.stdout.lines().last(), Some(last));
+}
+
+/// Only a key that names one file is about a binary one, whether or not records
+/// are checked. Otherwise a record is held to its own limit, like any other.
+#[test]
+fn a_binary_record_is_skipped_if_only_a_glob_matches_it() {
+    let text = decision("D-012", "open", "") + "\0" + &"x".repeat(8_000);
+    let files = [("docs/decisions/D-012-a.md", &*text)];
+    let glob = "[limits]\n\"docs/**\" = 10\n";
+    let exact = "[limits]\n\"docs/decisions/D-012-a.md\" = 10\n";
+    for start in ["version = 1\n", TABLE] {
+        let run = check_files(&format!("{start}{glob}"), &files);
+        let last = run.stdout.lines().last().unwrap();
+        assert!(last.starts_with(NOTHING), "{run:?}");
+        assert!(last.ends_with(", 1 binary file skipped)"), "{run:?}");
+        assert_eq!(run.code, Some(0));
+        let run = check_files(&format!("{start}{exact}"), &files);
+        assert_problem(&run, &["D-012-a.md is 2,015 tokens, over the limit of 10"]);
+    }
+    let run = check_files(TABLE, &files);
+    assert_problem(
+        &run,
+        &["D-012-a.md is 2,015 tokens, over the limit of 1,500"],
+    );
 }
 
 #[test]
@@ -811,5 +1016,42 @@ mod symlinks {
         );
         let last = run.stdout.lines().last().unwrap();
         assert!(last.starts_with("failed: 1 problem, "), "{run:?}");
+    }
+}
+
+/// E-087. Linux only, because this limits the memory with a shell, and macOS does
+/// not support that.
+#[cfg(target_os = "linux")]
+#[test]
+fn many_huge_records_do_not_fill_the_memory() {
+    let sandbox = Sandbox::new();
+    let start = "---\nid: D-001\ntitle: x\nstatus: open\n";
+    let size = 9 << 20;
+    for (name, text) in [
+        ("body", format!("{start}---\n{}", "word ".repeat(size / 5))),
+        (
+            "frontmatter",
+            format!("{start}{}", "D-001 ".repeat(size / 6)),
+        ),
+    ] {
+        let repo = sandbox.repo(name);
+        let first = "docs/decisions/D-001-0.md";
+        write(&repo, first, text);
+        // These take no space on the disk.
+        for number in 1..60 {
+            let path = format!("docs/decisions/D-001-{number}.md");
+            std::fs::hard_link(repo.join(first), repo.join(path)).unwrap();
+        }
+        let mut command = sandbox.command("sh", &repo);
+        let limited = "ulimit -v 400000 && exec \"$0\" check";
+        command.args(["-c", limited, env!("CARGO_BIN_EXE_loadline")]);
+        let run = run(&mut command);
+        assert_eq!((run.code, &*run.stderr), (Some(0), ""), "{run:?}");
+        assert!(run.stdout.starts_with("note: 60 records in "), "{run:?}");
+        assert!(
+            run.stdout
+                .contains("60 Markdown files without a limit have"),
+            "{run:?}"
+        );
     }
 }

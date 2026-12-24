@@ -73,7 +73,7 @@ Entries that are not handled say in which phase that is expected, if any.
 - **E-062. AGENTS.md inside a skill, a template or vendored code.** Checked like any other, though agents may never load it. A key such as `".agents/**/AGENTS.md"` can set its own limit. Not handled further, low priority.
 - **E-063. An entry file in the wrong case, such as `claude.md`.** Not checked, without a word. Agents find it on macOS and Windows but not on Linux. Not handled, low priority.
 - **E-064. Skills, rules and commands, such as `SKILL.md`.** Not checked by default. `SKILL.md` was in 188 of 309 repositories, and is the best candidate for a new default. Any of them can have a limit in `loadline.toml`.
-- **E-067. An import that a sparse checkout left out.** Reported as missing, with advice to correct the path. Not handled, low priority.
+- **E-067. An import that a sparse checkout left out.** Reported as missing, with advice to correct the path. Not handled for imports, low priority. For patterns, links and citations such files exist: `files_that_a_sparse_checkout_left_out_exist`.
 - **E-068. A named pipe as `core.excludesFile`.** Git waits for it for ever, and so does Loadline. A clone cannot bring that setting with it. Not handled, no plan to.
 
 ## Releases
@@ -91,17 +91,40 @@ Entries that are not handled say in which phase that is expected, if any.
 
 Numbers in brackets are parts of phase 2 in `docs/plan.md`.
 
-- **E-070. A title with a colon, such as `title: Use a: b`.** Not valid YAML. The error should say to put quotes around it. Not handled (1, 5).
-- **E-071. A title with a hash, such as `title: Fix #12`.** YAML silently reads only `Fix`. Name what was lost. Not handled (1, 5).
-- **E-072. A pattern without quotes that starts with `*`.** YAML reads `- **/x.md` as an alias and fails. The error should say to put quotes around it. Not handled (1).
-- **E-073. A field given twice.** The parser does not notice, so Loadline must. Not handled (1).
-- **E-074. Frontmatter that never ends, or a rule (`---`) in the body.** Only a first line of `---` starts it. Not handled (1).
-- **E-075. A `docs/decisions` folder in another format, or another tool's records with the same kind of ID.** `check` never fails because of either without a `[records]` table (D-027). Not handled (1).
-- **E-076. Hostile YAML, such as deep nesting, aliases and tags.** An error, quickly and in little memory. Not handled (1).
-- **E-077. Text that looks like an ID, such as `COVID-019` or `RFD-0123`.** Not a citation, because the prefix is part of a longer word. `B-737` in code is why a missing record is only a warning there. Not handled (2).
-- **E-078. IDs in records and documents that are examples, as in this project's own specification.** An ID in a code span or block is not checked in Markdown. Not handled (2).
-- **E-079. Generated and vendored files full of text like IDs, such as `B-737`.** At most a warning, because they are not managed documents, and only if that type has a record. Not handled (2).
-- **E-080. Links with percent-encoding, spaces, brackets or a different letter case.** Read as GitHub does. A link that differs only in case is broken, because it is on GitHub and Linux. Not handled (2).
-- **E-081. Links out of the repository.** Not read, and not called broken. Not handled (2).
-- **E-082. Records next to a log that has not been imported.** `new` never gives out an ID that the log uses. With a `[records]` table, managed documents that cite entries of the log get errors, so the table should come after `import` (phase 3). Not handled (2, 5).
-- **E-083. A filter named in the repository's config.** Git runs it whenever it compares the content of a file on disk. `git diff`, `git status` and `git ls-files -m` do. So do `git diff-index` and `git diff-files`, if a file is as new as the index, when looking for renames, and inside submodules (tried with Git 2.43). `git ls-files` with `--stage` or `--others`, the only listings Loadline uses today, does not. Not handled (3).
+- **E-070. A title with a colon, such as `title: Use a: b`.** Not valid YAML. The error says to put quotes around it. Handled in `check`: `frontmatter_that_is_not_valid_names_the_line`. Not yet when writing (5).
+- **E-071. A title with a hash, such as `title: Fix #12`.** YAML silently reads only `Fix`. A warning names what was lost. Handled in `check`: `a_title_cut_at_a_hash_is_a_warning`. Not yet when writing (5).
+- **E-072. A pattern without quotes that starts with `*`.** YAML reads `- **/x.md` as an alias and fails. The error says to put quotes around it. Handled: `frontmatter_that_is_not_valid_names_the_line`.
+- **E-073. A field given twice.** The parser does not notice, so Loadline must. Handled: tested in `tests/records.rs`.
+- **E-074. Frontmatter that never ends, or a rule (`---`) in the body.** Only a first line of `---` starts it. Handled: `frontmatter_that_is_not_valid_names_the_line`.
+- **E-075. A `docs/decisions` folder in another format, or another tool's records with the same kind of ID.** `check` never fails because of either without a `[records]` table (D-027). Handled: `without_the_table_there_is_one_note_and_nothing_else`, `decisions_in_another_format_are_left_alone`.
+- **E-076. Hostile YAML, such as deep nesting, aliases and tags.** An error, quickly and in little memory. Handled: `hostile_yaml_is_read_quickly`.
+- **E-077. Text that looks like an ID, such as `COVID-019` or `RFD-0123`.** Not a citation, because the prefix is part of a longer word. `B-737` in code is why a missing record is only a warning there. Handled: `an_id_is_a_whole_word`.
+- **E-078. IDs in records and documents that are examples, as in this project's own specification.** An ID in a code span or block is not checked in Markdown. Handled: `code_in_markdown_cites_nothing`, `backticks_around_an_id_work_everywhere_in_a_document`.
+- **E-079. Generated and vendored files full of text like IDs, such as `B-737`.** At most a warning, because they are not managed documents, and only if that type has a record. Handled: `text_that_only_looks_like_a_citation_is_left_alone`. Nothing can silence such a warning in code yet, so `--strict` fails for ever on one.
+- **E-080. Links with percent-encoding, spaces, brackets or a different letter case.** Read as GitHub does. A link that differs only in case is broken, because it is on GitHub and Linux. Handled: `links_that_lead_to_files_are_fine`, `a_link_in_the_wrong_case_is_broken_everywhere`.
+- **E-081. Links out of the repository.** Not read, and not called broken. Handled: `links_that_are_not_to_files_here_are_left_alone`.
+- **E-082. Records next to a log that has not been imported.** `new` never gives out an ID that the log uses. With a `[records]` table, managed documents that cite entries of the log get errors, so the table should come after `import` (phase 3). Not handled (5).
+- **E-083. A filter named in the repository's config.** Git runs it whenever it compares the content of a file on disk. `git diff`, `git status` and `git ls-files -m` do. So do `git diff-index` and `git diff-files`, if a file is as new as the index, when looking for renames, and inside submodules (tried with Git 2.43). `git ls-files` with `--stage` or `--others`, the listings that `check` uses, does not. For `--changed`, every filter is switched off (D-031). Handled: the tests in `programs_named_in_the_config` in `tests/changed.rs`.
+- **E-084. A mistyped optional field, such as `path:` or `supercedes:`, or a record all in lower case, such as `d-012-x.md`.** An unknown field is allowed, and a name or `id` in lower case is not an ID, so nothing is said. Not handled, low priority.
+- **E-085. A mistyped `folder` in `[records.<type>]`.** A note says that no file is in it. Any file there, such as a README, silences it. It also appears if a sparse checkout left the folder out. Handled: `a_folder_for_records_without_any_file_is_a_note`.
+- **E-086. A record with several paths, through symlinks.** One record, not a duplicate. Handled: `a_record_with_several_paths_is_no_duplicate`. A symlink to a folder is ignored.
+- **E-087. Many huge records.** Only the start of each is kept: `many_huge_records_do_not_fill_the_memory`. Memory still grows with the frontmatter, by up to 3 MB for a hostile record with 32,000 paths. Not handled further, low priority.
+- **E-088. Links to files that a site generator makes, and that Git ignores.** Broken for everyone who has not built the site, so an error in a document with a limit. Handled: `a_link_to_an_ignored_file_is_broken`.
+- **E-089. Links into submodules and nested repositories.** Not checked, even if they are not cloned. Handled: `links_into_other_repositories_are_left_alone`.
+- **E-090. Links in raw HTML, such as `<img src>`, and headings after a `#`.** Not checked. Not handled, low priority.
+- **E-091. A link such as `main.rs:12`, without a folder.** Reads as a web address, so nothing is said. With a folder, the error says to write `#L12`: `a_link_to_a_line_says_how_to_write_it`.
+- **E-092. An address without `https://`, such as `www.example.com/D-101`.** GitHub links it, but its ID counts as a citation. Not handled, low priority.
+- **E-093. A file with two mistakes, one of them its ID.** Another record that supersedes the ID in its `id:` line is told that the ID does not exist, until the file can be read. Not handled, low priority.
+
+## Context
+
+- **E-094. A record with no `paths` that no file cites.** `context` never finds it, and does not say so. `status` could count them. Not handled (4).
+- **E-095. Text in a record that imitates Loadline's output.** It is indented, and nothing else is (D-030). Handled: `text_of_a_record_cannot_be_taken_for_anything_else`.
+- **E-096. Files marked with `git update-index --assume-unchanged` or `--skip-worktree`.** Git does not compare them, so a sentence names them. Handled: `files_that_git_was_told_not_to_compare_are_named`.
+- **E-097. A shallow clone, or a branch that shares no commit with the default one.** More files are listed than changed, and a sentence says so. Handled: `a_shallow_clone_without_the_shared_commit_says_so`.
+- **E-098. `--changed` in the middle of a rebase or a merge.** Commits that are not replayed yet are not listed, and while merging the default branch its own changes are. Not handled, low priority.
+- **E-099. Changes inside a submodule or a nested repository.** Not looked at. A submodule at another commit is listed as one path: `a_submodule_at_another_commit_is_listed_as_one_path`.
+- **E-100. A Git LFS file as new as the index.** May be listed although it did not change. Not handled, no plan to.
+- **E-101. Tens of thousands of filters in the config.** Too many for one command line, so changes that are not staged are left out, and a sentence says so.
+- **E-102. Another tool's records in the same folders.** Those that Loadline cannot read are named on every call. Not handled, low priority.
+- **E-103. A `git loadline` alias run from a subfolder.** Git runs it from the top, so a relative path is wrong. Not handled, phase 3.

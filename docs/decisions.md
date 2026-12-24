@@ -186,3 +186,43 @@ None.
 - **`context`, `show`, `status` and `new`** need no table.
 - **Alternatives**: checking wherever records exist, which could fail a repository whose other tool uses `id: D-001`, or making the errors warnings there, which would give one kind of finding two severities (D-019).
 - **Decided by**: overseer, 2026-12-24.
+
+### D-028. How records are validated
+
+- **Unreadable or merely wrong**: a record whose ID, title, status or paths cannot be told is unreadable, and later commands name it instead of using it. One with any other mistake, such as a wrong name or a repeated ID, is an error for `check` but still usable, because leaving it out would hide what it says.
+- **One mistake, one finding**: a file copied without a new `id` is reported for its name and not as a duplicate too, and records that an unreadable one may supersede are not reported. While a file has two IDs, or two files share one, loops and statuses that depend on it are not reported either. They appear once that is corrected.
+- **Limits on reading**: frontmatter over 64 KiB is an error, which bounds time and memory. No more is searched for an ID. The text of a record is not kept, but read again when a command prints it. Bytes that are not UTF-8 are an error only there. In the body they are replaced, as in other documents.
+- **Shapes**: `paths` and `supersedes` may be one text instead of a list, because that cannot mean anything else.
+- **Binary records**: skipped if only a glob in `[limits]` matches them, like other files. Without a matching key, the limit for records applies, so that none is passed over in silence.
+- **Correction to D-026**: the place that `saphyr-parser` gives for quoted text includes a comment after it. `frontmatter.rs` corrects this.
+- **Tests changed**: two in `tests/config.rs` used `records` as an unknown key. One now uses `rules`, and the other expects `[RECORDS]` to suggest `records`.
+- **Decided by**: overseer, 2026-12-24.
+
+### D-029. What counts as a citation or a broken link
+
+- **Citation**: an ID as a whole word. A hyphen and a letter may follow, because `docs/decisions/D-012-keep.md` in a comment does cite D-012, but not a hyphen and a digit, as in `B-737-800`. Code in Markdown does not count, nor does any word in backticks.
+- **IDs that no record has**: not reported in the text of a link that has the same ID in its destination, in a destination, or in a web address. The first two would repeat a broken link, and the last means another project.
+- **Two kinds** for a missing record, `citation-missing-in-document` (error) and `citation-missing-elsewhere` (warning), because a kind has one severity (D-019).
+- **Links go by what Git lists**, not by the disk, so that every platform agrees. A file that Git ignores is missing for everyone else, so a link to it is broken. Files that a sparse checkout left out exist. Links into submodules and nested repositories are not checked, and neither are templates (`_*.md` in the folder of a type).
+- **Superseded with no known replacement**: no warning, because the record already has an error.
+- **Shared patterns**: limits and records use one module, so a key in `[limits]` over 4,096 bytes is now an error, and the advice about a slash at the end no longer mentions limits.
+- **Tests changed**: `records_of_every_type_can_pass` and `five_thousand_records_are_checked_quickly` gained the files that their patterns name, because a pattern that matches nothing is now an error.
+- **Decided by**: overseer, 2026-12-24.
+
+### D-030. What `context` prints
+
+- **The promise**: everything on stdout, in text and in JSON, is within `--limit`. The lowest is 500 tokens, because less has no room for a record and the notes. Records are printed whole or listed, never cut. Notes get at most half the room, and the list of records that did not fit keeps an eighth, but never at the cost of the best record. Each list that is cut says how much is missing.
+- **Bodies are indented by two spaces**, and no other line is, so that the text of a record cannot pass for Loadline's own.
+- **Records with mistakes**: used as usual if they can be. One that cannot be read, or has a pattern that is not valid, is named first with its problem, because without a `[records]` table `check` would not explain it. This replaces the advice to run `check`.
+- **A pattern that names a folder** counts for everything in it, although `check` calls it an error, because leaving the record out would be worse.
+- **Retired records** are only counted, unless `--all` is given. A cited one that was superseded leads to its replacement.
+- **`status` is `passed`** in JSON whenever the command could run, so that `error` means the same for every command.
+- **Decided by**: overseer, 2026-12-24.
+
+### D-031. How changed files are found
+
+- **Filters**: switched off with `--config-env=filter.<name>.<key>=<empty variable>` for each one that `git config` lists. The plan said `GIT_CONFIG_COUNT`, but `GIT_CONFIG_PARAMETERS`, which Git sets for `git -c`, beats it, and then a filter ran. This beats both. Only `git diff-files` compares contents. The other commands read objects, refs or the index. Tried with about 50 hostile repositories on Git 2.43 and 2.56.
+- **The default branch**: the `HEAD` of `origin` or `upstream`, or else `main`, `master` or `trunk` there, then the first other remote, then local branches. If both remotes have one, the nearest shared commit counts. The local one comes last, because commits that are not pushed yet are changes too.
+- **Never silently less**: if something cannot be compared, a sentence says what. Without a shared commit, as in a shallow clone, it compares with the tip of the default branch, which lists too much rather than too little.
+- **`GIT_ADVICE=0`** for every Git command, because hints in several lines looked like warnings.
+- **Decided by**: overseer, 2026-12-24.

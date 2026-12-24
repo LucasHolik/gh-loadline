@@ -259,16 +259,20 @@ fn path_of(destination: &str) -> &str {
     destination.split(['#', '?']).next().unwrap_or_default()
 }
 
-/// Writes a link that leads from a document to a file, given its path from the top.
-/// It needs no angle brackets.
-pub fn relative(document: &FilePath, path: &str) -> String {
+/// Writes a link that leads from a document to a file, given its path from the top,
+/// and to the same heading as another link. It needs no angle brackets.
+pub fn relative(document: &FilePath, path: &str, other: &str) -> String {
     let folder = document.as_ref().parent().and_then(path_to_bytes);
     let folder: Vec<_> = parts_of(folder.unwrap_or_default()).collect();
     let parts: Vec<_> = parts_of(path.as_bytes()).collect();
     let pairs = folder.iter().zip(&parts);
     let shared = pairs.take_while(|(own, other)| own == other).count();
     let up = "../".repeat(folder.len() - shared);
-    up + &encode(&parts[shared..].join(&b'/'))
+    let heading = match other.split_once('#') {
+        Some((_, heading)) if !heading.is_empty() => format!("#{}", encode(&decode(heading))),
+        _ => String::new(),
+    };
+    up + &encode(&parts[shared..].join(&b'/')) + &heading
 }
 
 /// For a link that ends in the number of a line, as in `src/a.rs:12`, gives the path

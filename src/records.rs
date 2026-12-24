@@ -8,7 +8,7 @@ use crate::config::{self, Config, Group, Limit, RecordType};
 use crate::findings::{Finding, Kind};
 use crate::frontmatter::{self, Document, Field, Mistake, Node, Text, Value};
 use crate::repo::{FilePath, ReadError, Repo};
-use crate::text::{count, excerpt, list_in_words, nearest, printable};
+use crate::text::{count, excerpt, list_at_most, list_in_words, nearest, printable};
 use crate::tokens;
 
 /// The status of a record that another one replaces.
@@ -17,6 +17,8 @@ const REQUIRED: [&str; 3] = ["id", "title", "status"];
 const OPTIONAL: [&str; 3] = ["date", "paths", "supersedes"];
 /// The fewest digits in an ID.
 pub const FEWEST_DIGITS: usize = 3;
+/// The most statuses that a message lists. The built-in types have fewer.
+const MOST_STATUSES: usize = 10;
 
 /// Every record of a repository. The text after the frontmatter is not kept,
 /// because thousands of records could fill the memory with it.
@@ -27,7 +29,8 @@ pub struct Records {
     by_id: HashMap<String, Vec<usize>>,
     ids: Ids,
     /// The tokens in every file that is held to the limit for records. Nothing
-    /// for one that cannot be read.
+    /// for one that cannot be read, or is binary, because the check has a rule of
+    /// its own for those.
     sizes: HashMap<FilePath, Option<usize>>,
     /// The limit in tokens, if records are checked.
     limit: Option<usize>,
@@ -94,9 +97,6 @@ struct Source {
     /// From the `id` field, with its line.
     id: Option<(String, usize)>,
     name_id: Option<String>,
-    /// The records that it may replace. If `supersedes` cannot be read, that is
-    /// every ID in the frontmatter, so that one mistake is not reported twice.
-    claims: Vec<String>,
     record: Option<Record>,
 }
 
@@ -112,6 +112,7 @@ impl Records {
         let mut unreadable = Vec::new();
         let mut sources = Vec::new();
         let mut problems = HashMap::new();
+        let mut claimed = HashSet::new();
         for (path, folder_type) in candidates(repo, &types) {
             let name_id = types.id_at_start(&file_name(path)).map(str::to_owned);
             let contents = match repo.read(path) {
@@ -138,10 +139,12 @@ impl Records {
                 folder_type,
                 name_id,
                 findings: &mut findings,
+                claimed: &mut claimed,
             };
+            let is_binary = tokens::is_binary(&contents);
             match reader.read(contents) {
                 Found::Record(source, tokens) => {
-                    sizes.insert(path.clone(), Some(tokens));
+                    sizes.insert(path.clone(), (!is_binary).then_some(tokens));
                     if source.record.is_none() {
                         problems.insert(path, first_problem(&findings[known..]));
                     }
@@ -159,8 +162,16 @@ impl Records {
 
         if is_checked {
             findings.extend(repeated_ids(&sources));
-            let known_only_by_file = unreadable.iter().filter_map(|file| file.id.as_deref());
-            findings.extend(check_supersedes(&types, &sources, known_only_by_file));
+            let known_only_by_file: Vec<_> = unreadable
+                .iter()
+                .filter_map(|file| file.id.as_deref())
+                .collect();
+            findings.extend(check_supersedes(
+                &types,
+                &sources,
+                &claimed,
+                &known_only_by_file,
+            ));
         } else {
             findings.clear();
             findings.extend(not_checked(&types, &sources, config.has_file()));
@@ -277,7 +288,8 @@ impl Records {
         })
     }
 
-    /// The tokens in the file of a record, which need not be read again.
+    /// The tokens in the file of a record, which need not be read again. Nothing
+    /// for any other file, and for a binary one.
     pub fn tokens(&self, path: &FilePath) -> Option<usize> {
         self.sizes.get(path).copied().flatten()
     }
@@ -292,6 +304,24 @@ impl Record {
         // If someone has just removed the frontmatter, all of it is the body.
         let body = frontmatter::split(&text).map_or(&*text, |document| document.body());
         Ok(body.to_owned())
+    }
+}
+
+impl Source {
+    /// The IDs in the file and in its name.
+    fn ids(&self) -> impl Iterator<Item = &str> {
+        let field = self.id.as_ref().map(|(id, _)| id.as_str());
+        field.into_iter().chain(self.name_id.as_deref())
+    }
+
+    fn id(&self) -> Option<&str> {
+        self.ids().next()
+    }
+
+    /// Whether the name starts with another ID than that of the file, so that
+    /// nobody can tell which is right.
+    fn has_two_ids(&self) -> bool {
+        self.ids().any(|id| self.id() != Some(id))
     }
 }
 
@@ -342,11 +372,9 @@ impl<'a> Types<'a> {
     }
 
     /// Every ID in a text, as whole words.
-    fn ids_in(&self, text: &str) -> Vec<String> {
+    fn ids_in<'t>(&self, text: &'t str) -> impl Iterator<Item = &'t str> {
         text.split(|letter: char| !letter.is_alphanumeric() && letter != '-')
             .filter(|word| self.of_id(word).is_some())
-            .map(str::to_owned)
-            .collect()
     }
 }
 
@@ -461,6 +489,10 @@ struct Reader<'a> {
     folder_type: usize,
     name_id: Option<String>,
     findings: &'a mut Vec<Finding>,
+    /// Every ID that some record supersedes, or may do. If `supersedes` cannot be
+    /// read, that is each one in the frontmatter, so that one mistake is not
+    /// reported twice.
+    claimed: &'a mut HashSet<String>,
 }
 
 impl Reader<'_> {
@@ -495,14 +527,13 @@ impl Reader<'_> {
             file: self.path.clone(),
             id: None,
             name_id: self.name_id.clone(),
-            claims: Vec::new(),
             record: None,
         };
         match fields {
             Ok(fields) => self.read_fields(&fields, &document, &mut source),
             Err(mistake) => {
                 self.add_mistake(Kind::RecordInvalidFrontmatter, mistake);
-                source.claims = self.types.ids_in(document.yaml());
+                self.claim_all(&document);
                 if source.name_id.is_none() {
                     let mut ids = document.yaml().lines().filter_map(id_line);
                     let id = ids.find(|id| self.types.of_id(id).is_some());
@@ -511,6 +542,15 @@ impl Reader<'_> {
             }
         }
         Found::Record(Box::new(source), tokens)
+    }
+
+    /// Takes every ID in the frontmatter for one that the record may supersede.
+    fn claim_all(&mut self, document: &Document) {
+        for id in self.types.ids_in(document.yaml()) {
+            if !self.claimed.contains(id) {
+                self.claimed.insert(id.to_owned());
+            }
+        }
     }
 
     fn explain_no_frontmatter(&mut self, text: &str, id: &str, first_invalid: Option<usize>) {
@@ -536,35 +576,30 @@ impl Reader<'_> {
              line is not `---`.",
             self.path
         );
-        let statuses = record_type.statuses.iter();
+        let statuses = &record_type.statuses;
         let next_step = format!(
             "Start the file with a line `---`, then `id: {id}`, a `title:` and a `status:` ({}) on \
              a line each, then another line `---`. If it is not a record, start its name with \
              something else.",
-            printable(
-                &statuses
-                    .map(|(_, status)| &**status)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
+            list_at_most(MOST_STATUSES, statuses, |(_, status)| excerpt(status))
         );
         let finding = Finding::new(Kind::RecordNoFrontmatter, message, next_step);
         self.findings.push(finding.in_file(self.path.exact()));
     }
 
     fn read_fields(&mut self, fields: &[Field], document: &Document, source: &mut Source) {
-        let mut known: HashMap<&str, &Node> = HashMap::new();
+        let mut known: HashMap<&str, &Field> = HashMap::new();
         let mut repeated = HashSet::new();
-        for Field { name, node } in fields {
-            let name = name.as_str();
+        for field in fields {
+            let name = field.name.as_str();
             if !REQUIRED.contains(&name) && !OPTIONAL.contains(&name) {
                 continue;
             }
-            let first = *known.entry(name).or_insert(node);
-            if !std::ptr::eq(first, node) && repeated.insert(name) {
+            let first = *known.entry(name).or_insert(field);
+            if !std::ptr::eq(first, field) && repeated.insert(name) {
                 self.add(
                     Kind::RecordInvalidField,
-                    node.line,
+                    field.line,
                     format!(
                         "`{name}` is here for a second time, after line {}.",
                         first.line
@@ -589,10 +624,12 @@ impl Reader<'_> {
             let finding = Finding::new(Kind::RecordMissingField, message, next_step);
             self.findings.push(finding.in_file(self.path.exact()));
         }
+        // Any use of the first one could report a mistake that the other corrects.
         known.retain(|name, _| !repeated.contains(name));
+        let node_of = |name: &str| known.get(name).map(|field| &field.node);
 
-        let id = known.get("id").and_then(|node| self.id(node));
-        let title = known.get("title").and_then(|node| self.title(node));
+        let id = node_of("id").and_then(|node| self.id(node));
+        let title = node_of("title").and_then(|node| self.title(node));
         // Whichever type the author had in mind, if the ID and the name differ.
         let is_named_for_folder = source
             .name_id
@@ -604,28 +641,25 @@ impl Reader<'_> {
             Some(id_type) if !is_named_for_folder => id_type,
             _ => self.folder_type,
         };
-        let status = known
-            .get("status")
-            .and_then(|node| self.status(node, record_type));
-        let date = known.get("date").and_then(|node| self.date(node));
+        let status = node_of("status").and_then(|node| self.status(node, record_type));
+        let date = node_of("date").and_then(|node| self.date(node));
         let paths = if repeated.contains("paths") {
             None
         } else {
-            known.get("paths").map_or(Some(Vec::new()), |node| {
+            node_of("paths").map_or(Some(Vec::new()), |node| {
                 self.texts("paths", node, "a pattern, such as `src/auth/**`")
             })
         };
         let supersedes = if repeated.contains("supersedes") {
             None
         } else {
-            known
-                .get("supersedes")
+            node_of("supersedes")
                 .map_or(Some(Vec::new()), |node| self.supersedes(node, record_type))
         };
-        source.claims = match &supersedes {
-            Some(ids) => ids.clone(),
-            None => self.types.ids_in(document.yaml()),
-        };
+        match &supersedes {
+            Some(ids) => self.claimed.extend(ids.iter().cloned()),
+            None => self.claim_all(document),
+        }
         if let Some(id) = &id {
             self.check_place(id, record_type);
             source.id = Some((id.text.clone(), id.line));
@@ -642,7 +676,7 @@ impl Reader<'_> {
                 group,
                 date,
                 paths,
-                supersedes_line: known.get("supersedes").map_or(1, |node| node.line),
+                supersedes_line: known.get("supersedes").map_or(1, |field| field.line),
                 supersedes: supersedes.unwrap_or_default(),
                 file: self.path.clone(),
                 record_type,
@@ -796,14 +830,14 @@ impl Reader<'_> {
         if let Some(group) = record_type.group_of(&status.text) {
             return Some((status, group));
         }
-        let choices = || record_type.statuses.iter().map(|(_, status)| &**status);
-        let next_step = match nearest(&status.text, choices()) {
-            Some(status) => format!("Did you mean `{}`?", printable(status)),
+        let statuses = &record_type.statuses;
+        let next_step = match nearest(&status.text, statuses.iter().map(|(_, own)| &**own)) {
+            Some(status) => format!("Did you mean `{}`?", excerpt(status)),
             None => {
-                let all: Vec<_> = choices()
-                    .map(|own| format!("`{}`", printable(own)))
-                    .collect();
-                format!("Write one of {}.", all.join(", "))
+                let some = list_at_most(MOST_STATUSES, statuses, |(_, own)| {
+                    format!("`{}`", excerpt(own))
+                });
+                format!("Write one of {some}.")
             }
         };
         self.add(
@@ -928,7 +962,7 @@ impl Reader<'_> {
 
     fn example_status(&self) -> String {
         let status = self.types.all[self.folder_type].statuses.first();
-        printable(status.map_or("open", |(_, status)| status))
+        excerpt(status.map_or("open", |(_, status)| status))
     }
 
     fn add(&mut self, kind: Kind, line: usize, problem: String, next_step: impl Into<String>) {
@@ -1061,7 +1095,7 @@ fn repeated_ids(sources: &[Source]) -> Vec<Finding> {
         let Some((id, line)) = &source.id else {
             continue;
         };
-        if source.name_id.as_ref().is_some_and(|name_id| name_id != id) {
+        if source.has_two_ids() {
             continue;
         }
         let other = *first.entry(id).or_insert(&source.file);
@@ -1081,62 +1115,64 @@ fn repeated_ids(sources: &[Source]) -> Vec<Finding> {
 }
 
 /// Checks that what records say about replacing each other agrees. Each mistake
-/// is reported once, so a record that cannot be read is not called missing too.
-fn check_supersedes<'a>(
+/// is reported once, so a record that cannot be read is not called missing too,
+/// and nothing is said that depends on which of two IDs or files was meant.
+fn check_supersedes(
     types: &Types,
-    sources: &'a [Source],
-    known_only_by_file: impl Iterator<Item = &'a str>,
+    sources: &[Source],
+    claimed: &HashSet<String>,
+    known_only_by_file: &[&str],
 ) -> Vec<Finding> {
-    let records: Vec<_> = sources
+    let (doubtful, sure): (Vec<_>, Vec<_>) = sources.iter().partition(|own| own.has_two_ids());
+    let doubtful_ids: HashSet<&str> = doubtful.into_iter().flat_map(Source::ids).collect();
+    // How many files have each ID, apart from the doubtful ones.
+    let mut files: HashMap<&str, usize> = HashMap::new();
+    let ids = sure.iter().filter_map(|own| own.id());
+    for id in ids.chain(known_only_by_file.iter().copied()) {
+        *files.entry(id).or_default() += 1;
+    }
+    let exists = |id: &str| files.contains_key(id) || doubtful_ids.contains(id);
+    // The records that an ID can only mean, with the position of each.
+    let known: Vec<&Record> = sure
         .iter()
         .filter_map(|own| own.record.as_ref())
+        .filter(|own| files[&*own.id] == 1)
         .collect();
-    let mut exists: HashSet<&str> = known_only_by_file.collect();
-    for source in sources {
-        exists.extend(source.id.as_ref().map(|(id, _)| id.as_str()));
-        exists.extend(source.name_id.as_deref());
-    }
-    let claimed: HashSet<&str> = sources
-        .iter()
-        .flat_map(|own| own.claims.iter().map(String::as_str))
-        .collect();
-    // The files that share an ID count as one record here. If one of them has the
-    // right status, it is probably the one that was meant.
-    let mut nodes: HashMap<&str, usize> = HashMap::new();
-    let mut first: Vec<&Record> = Vec::new();
-    for &record in &records {
-        nodes.entry(&record.id).or_insert_with(|| {
-            first.push(record);
-            first.len() - 1
-        });
-    }
-    let superseded: HashSet<&str> = records
-        .iter()
-        .filter(|own| own.status == SUPERSEDED)
-        .map(|own| own.id.as_str())
-        .collect();
-    let mut edges = vec![Vec::new(); first.len()];
-    for record in &records {
-        let targets = record.supersedes.iter();
-        let targets = targets.filter_map(|id| nodes.get(id.as_str()).copied());
-        edges[nodes[record.id.as_str()]].extend(targets);
-    }
-    let loops = loops(&edges);
+    let positions = known.iter().enumerate().map(|(at, own)| (&*own.id, at));
+    let positions: HashMap<&str, usize> = positions.collect();
+    let position = |id: &str| positions.get(id).copied();
+    let all = sources.iter().filter_map(|own| own.record.as_ref());
+    let superseded = all.filter(|own| own.status == SUPERSEDED);
+    let superseded: HashSet<&str> = superseded.map(|own| &*own.id).collect();
 
+    let targets = |own: &&Record| {
+        own.supersedes
+            .iter()
+            .filter_map(|id| position(id))
+            .collect()
+    };
+    let edges: Vec<Vec<usize>> = known.iter().map(targets).collect();
     let mut findings = Vec::new();
-    let mut in_loop = vec![None; first.len()];
-    for (number, members) in loops.iter().enumerate() {
+    let mut in_loop = vec![None; known.len()];
+    for (number, members) in loops(&edges).iter().enumerate() {
         for &member in members {
             in_loop[member] = Some(number);
         }
-        let start = first[members[0]];
+        // Someone may have meant the doubtful file, and then there is no loop.
+        if members
+            .iter()
+            .any(|&at| doubtful_ids.contains(&*known[at].id))
+        {
+            continue;
+        }
+        let start = known[members[0]];
         let (problem, next_step) = if members.len() == 1 {
             (
                 format!("{} supersedes itself.", start.id),
                 "Remove its own ID from `supersedes`.",
             )
         } else {
-            let names = list_in_words(members, |&member| first[member].id.clone());
+            let names = list_in_words(members, |&at| known[at].id.clone());
             (
                 format!("{names} supersede each other in a loop, so none of them is the latest."),
                 "Remove from `supersedes` in each record the IDs of newer ones.",
@@ -1151,16 +1187,24 @@ fn check_supersedes<'a>(
     }
 
     let mut reported = HashSet::new();
-    for record in &records {
+    for source in sources {
+        let Some(record) = &source.record else {
+            continue;
+        };
+        // An ID that may be wrong would only confuse here.
+        let name = if source.has_two_ids() {
+            record.file.to_string()
+        } else {
+            record.id.clone()
+        };
         let targets = record.supersedes.iter().map(String::as_str);
-        let missing: Vec<_> = targets.clone().filter(|id| !exists.contains(id)).collect();
+        let missing: Vec<_> = targets.clone().filter(|id| !exists(id)).collect();
         if !missing.is_empty() {
             let does = if missing.len() == 1 { "does" } else { "do" };
             let mistake = Mistake {
                 line: record.supersedes_line,
                 problem: format!(
-                    "{} supersedes {}, which {does} not exist.",
-                    record.id,
+                    "{name} supersedes {}, which {does} not exist.",
                     list_in_words(&missing, |id| (*id).to_owned())
                 ),
                 next_step: "Correct the ID, or remove it from `supersedes`.".to_owned(),
@@ -1171,23 +1215,24 @@ fn check_supersedes<'a>(
                 mistake,
             ));
         }
-        let own_loop = in_loop[nodes[record.id.as_str()]];
+        let own_position = position(&record.id).filter(|_| !source.has_two_ids());
+        let own_loop = own_position.and_then(|at| in_loop[at]);
         for id in targets {
-            let Some(&node) = nodes.get(id) else {
+            let Some(position) = position(id) else {
                 continue;
             };
-            let is_same_loop = own_loop.is_some() && own_loop == in_loop[node];
+            let is_same_loop = own_loop.is_some() && own_loop == in_loop[position];
             if is_same_loop || superseded.contains(id) || !reported.insert(id) {
                 continue;
             }
-            let target = first[node];
+            let target = known[position];
             let target_type = &types.all[target.record_type];
             if target_type.group_of(SUPERSEDED).is_none() {
                 let mistake = Mistake {
                     line: record.supersedes_line,
                     problem: format!(
-                        "{} supersedes {id}, but the type `{}` has no status `{SUPERSEDED}`.",
-                        record.id, target_type.name
+                        "{name} supersedes {id}, but the type `{}` has no status `{SUPERSEDED}`.",
+                        target_type.name
                     ),
                     next_step: format!(
                         "Remove {id} from `supersedes`, and mention it in the text."
@@ -1199,9 +1244,8 @@ fn check_supersedes<'a>(
             let mistake = Mistake {
                 line: target.status_line,
                 problem: format!(
-                    "the status of {id} is `{}`, but {} supersedes it.",
-                    printable(&target.status),
-                    record.id
+                    "the status of {id} is `{}`, but {name} supersedes it.",
+                    printable(&target.status)
                 ),
                 next_step: format!(
                     "Change it to `{SUPERSEDED}`, or remove {id} from `supersedes` in {}.",
@@ -1211,8 +1255,11 @@ fn check_supersedes<'a>(
             findings.push(finding(Kind::RecordNotSuperseded, &target.file, mistake));
         }
     }
-    for record in &records {
-        if record.status == SUPERSEDED && !claimed.contains(record.id.as_str()) {
+    for source in sources.iter().filter(|own| !own.has_two_ids()) {
+        let Some(record) = &source.record else {
+            continue;
+        };
+        if record.status == SUPERSEDED && !claimed.contains(&record.id) {
             let mistake = Mistake {
                 line: record.status_line,
                 problem: format!(
@@ -1292,16 +1339,39 @@ mod tests {
     /// The records of a repository with these files, as the other commands will
     /// see them.
     fn load(files: &[(&str, &str)]) -> Records {
-        let folder = tempfile::tempdir().unwrap();
+        load_in(tempfile::tempdir().unwrap().path(), files).1
+    }
+
+    /// The same, in a folder that stays.
+    fn load_in(folder: &Path, files: &[(&str, &str)]) -> (Repo, Records) {
         for (path, text) in files {
-            let path = folder.path().join(path);
+            let path = folder.join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         }
         let paths: Vec<_> = files.iter().map(|&(path, _)| path).collect();
-        let repo = Repo::with_files(folder.path(), &paths);
+        let repo = Repo::with_files(folder, &paths);
         let config = Config::load(&repo).unwrap_or_else(|error| panic!("{error}"));
-        Records::load(&repo, &config)
+        let records = Records::load(&repo, &config);
+        (repo, records)
+    }
+
+    /// E-087. Keeping every body could fill the memory.
+    #[test]
+    fn a_body_is_read_when_it_is_needed() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = "docs/decisions/D-012-x.md";
+        let text = "---\nid: D-012\ntitle: x\nstatus: open\n---\r\n\r\nOld.";
+        let (repo, records) = load_in(folder.path(), &[(path, text)]);
+        let body = || records.all()[0].body(&repo);
+        assert_eq!(body().unwrap(), "\r\nOld.");
+        let changed = [text.replace("Old.", "New ").as_bytes(), b"\xe9\n"].concat();
+        std::fs::write(folder.path().join(path), changed).unwrap();
+        assert_eq!(body().unwrap(), "\r\nNew \u{fffd}\n");
+        std::fs::write(folder.path().join(path), "All of it.").unwrap();
+        assert_eq!(body().unwrap(), "All of it.");
+        std::fs::remove_file(folder.path().join(path)).unwrap();
+        assert!(matches!(body(), Err(ReadError::Missing)));
     }
 
     #[test]
@@ -1411,7 +1481,8 @@ mod tests {
             assert_eq!(types.id_at_start(name), id, "{name}");
         }
         let text = "[D-001, \"B-002\"] D-003x XD-004 D-005-x D-06 (E-007)";
-        assert_eq!(types.ids_in(text), ["D-001", "B-002", "E-007"]);
+        let ids: Vec<_> = types.ids_in(text).collect();
+        assert_eq!(ids, ["D-001", "B-002", "E-007"]);
     }
 
     #[test]

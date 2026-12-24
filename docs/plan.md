@@ -10,7 +10,7 @@ Tests with a time bound must leave room for the Intel macOS runner, where file s
 
 ## Part 1: read and validate records
 
-**Status**: in progress
+**Status**: done
 
 **Goal**: `check` knows the records of a repository, and names each one that is malformed.
 
@@ -42,7 +42,7 @@ Tests with a time bound must leave room for the Intel macOS runner, where file s
 
 ## Part 2: links and citations
 
-**Status**: todo
+**Status**: done
 
 **Goal**: `check` finds links and citations that lead nowhere.
 
@@ -50,7 +50,7 @@ Tests with a time bound must leave room for the Intel macOS runner, where file s
 
 - New module `src/citations.rs`: finds IDs in the text of every listed file, as whole words: a configured prefix, a hyphen and three or more digits. It reads each file once, skips binary files and those over 10 MiB, and gives the file and line of each. Part 3 uses it too.
 - `check` looks at citations, links and patterns only with a `[records]` table, so that it stays fast and quiet elsewhere. Only prefixes that have at least one record count.
-- Errors: a missing record cited in a managed document, and a broken relative link in one. Managed means a record, an entry file or a file with a limit.
+- Errors: a missing record cited in a managed document, and a broken relative link in one. Managed means a record, an entry file or a Markdown file with a limit.
 - Warnings: a missing record cited in any other file, code or not, which may be unrelated text (E-079), and code that cites a superseded decision, naming its replacement.
 - A pattern in `paths` of an open or active record that matches no file is an error. Patterns follow the rules of `[limits]` (D-017), so move that matching to where both can use it.
 - Links: use `pulldown-cmark`, which gives their places. Check only relative links to files, with percent-encoding and without the part after `#`. Leave headings, web addresses and absolute paths alone.
@@ -63,7 +63,7 @@ Tests with a time bound must leave room for the Intel macOS runner, where file s
 
 ## Part 3: `context`
 
-**Status**: todo
+**Status**: in progress
 
 **Goal**: one lookup from a path to every record that applies. This is the centre of Loadline, so give it the most care.
 
@@ -72,7 +72,7 @@ Tests with a time bound must leave room for the Intel macOS runner, where file s
 - `loadline context <path>...`: open and active records that apply to files or folders, because a pattern in `paths` matches or the file cites them. For a folder, everything in it counts. A path that does not exist yet is fine, because agents create files.
 - Order: open, cited, most specific pattern, newest. Records that fit in `--limit` (4,000 tokens) are printed whole, and the rest are listed by ID, title and file, with how to see them. The list counts towards the limit, and is itself cut if it must be, with a count.
 - A cited record that is superseded leads to its replacement.
-- `--changed` uses files changed on this branch since it left the default branch, and in the working tree. Work out the default branch without the network, and say which was used. Every Git command starts from `git()` in `src/repo.rs`. Any Git command that compares files on disk can run a filter that the repository's config names, which `git()` does not stop (E-083). `git diff-index` and `git diff-files` are no exception. List the filters with `git config --name-only -z --get-regexp '^filter\.'`, then set `clean` and `process` to nothing and `required` to false for each. Do that through `GIT_CONFIG_COUNT`, because `-c` fails for a name with `=`. Add `--no-renames` and `--ignore-submodules=dirty`. Test that nothing runs straight after `git add`, with a renamed file and with a changed submodule. Files that were only touched may be listed, which does no harm here.
+- `--changed` uses files changed on this branch since it left the default branch, and in the working tree. Work out the default branch without the network, and say which was used. Every Git command starts from `git()` in `src/repo.rs`. Any Git command that compares files on disk can run a filter that the repository's config names, which `git()` does not stop (E-083). D-031 says how each filter is switched off, and why the first plan for it was wrong. Files that were only touched may be listed, which does no harm here.
 - A record that is invalid is never left out in silence: it is listed first, with the advice to run `check`.
 - `--all` includes retired records. `--json` gives each record with why it applies, within the same limit, and lists those left out.
 - If nothing applies, say so and exit with 0.
