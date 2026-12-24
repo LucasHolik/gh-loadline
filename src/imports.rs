@@ -235,11 +235,16 @@ impl<'r> Imports<'r> {
 /// Finds the file that an import in this folder leads to. If there is none,
 /// gives the reason, or nothing if the text does not look like an import.
 fn locate(repo: &Repo, folder: &Path, text: &str) -> Result<FilePath, Option<Reason>> {
-    if let Some(rest) = text.strip_prefix("~/") {
-        return Err((!rest.is_empty()).then_some(Reason::Home));
-    }
+    // Such as `@src/**/*.md` or `@<name>.md`, which stand for other names.
+    let is_pattern = text.contains(['*', '<', '>', '{', '}']);
     let extension = Path::new(text).extension();
-    let is_markdown = extension.is_some_and(|name| name.eq_ignore_ascii_case("md"));
+    let is_markdown = !is_pattern && extension.is_some_and(|name| name.eq_ignore_ascii_case("md"));
+    if let Some(rest) = text.strip_prefix("~/") {
+        // Many projects also write `@~/components/Button` for their own folder.
+        let is_hidden = rest.starts_with('.') && !rest.trim_matches('.').is_empty();
+        let is_import = is_markdown || is_hidden && !is_pattern;
+        return Err(is_import.then_some(Reason::Home));
+    }
     let path = text.replace(r"\ ", " ");
     // Windows separates folders with these too, but agents do not.
     if path.contains('\\') {
@@ -268,9 +273,11 @@ fn locate(repo: &Repo, folder: &Path, text: &str) -> Result<FilePath, Option<Rea
         ReadError::Folder => Err(None),
         ReadError::BrokenLink => Err(Some(Reason::BrokenLink)),
         ReadError::NotAFile => Err(Some(Reason::NotAFile)),
-        ReadError::Outside => outside(is_markdown || !is_absolute && path.file_name().is_some()),
+        ReadError::Outside => {
+            outside(is_markdown || !is_absolute && !is_pattern && path.file_name().is_some())
+        }
         // What the system says about other folders differs between machines.
-        ReadError::Io(_) if may_leave => outside(is_markdown || !is_absolute),
+        ReadError::Io(_) if may_leave => outside(is_markdown || !is_absolute && !is_pattern),
         ReadError::Io(error) => {
             use std::io::ErrorKind::{InvalidFilename, InvalidInput};
             let is_name = !matches!(error.kind(), InvalidFilename | InvalidInput);
@@ -430,6 +437,13 @@ mod tests {
         assert_eq!(found(none), [""; 0]);
     }
 
+    /// The parser ends a piece of text at each of these characters, but agents
+    /// see no gap there.
+    #[test]
+    fn an_import_does_not_start_where_only_the_parser_splits_text() {
+        assert_eq!(found("x_@a.md x*@a.md x~~@a.md x[@a.md x]@a.md"), [""; 0]);
+    }
+
     /// E-022.
     #[test]
     fn code_and_comments_have_no_imports() {
@@ -554,6 +568,8 @@ mod tests {
         ] {
             find_imports(&piece.repeat(size / piece.len()));
         }
+        // Imports that each run on to the end of the file (`LONGEST_PATH`).
+        find_imports(&"`x`@a".repeat(40_000));
         find_imports(&format!("<div>\n{}", "<!-- @a -->".repeat(size / 11)));
         find_imports(&format!("|a|\n|-|\n{}", "|@a|\n".repeat(size / 5)));
         assert!(started.elapsed().as_secs() < 30);

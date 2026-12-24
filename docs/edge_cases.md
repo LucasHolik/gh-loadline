@@ -40,12 +40,15 @@ Phase numbers say when each one is expected to be handled.
 - **E-020. An import loop.** Each file is counted once, and the loop ends. Handled: `a_loop_ends_and_counts_each_file_once`.
 - **E-021. Imports nested deeper than agents follow.** Claude Code stops after four hops. Files beyond that are not counted, and the output says so. Handled: `four_imports_in_a_row_are_followed_and_a_fifth_is_not`, `the_shortest_route_to_a_file_counts`.
 - **E-022. `@` inside code spans, code blocks and HTML comments.** Not an import. Handled: `code_and_comments_are_not_searched`.
-- **E-023. `@name` mentions, email addresses and package names such as `@scope/name`.** Not reported as broken imports. Handled: `mentions_are_not_broken_imports`.
-- **E-024. Imports from the home folder or outside the repository.** Never read. Named in the output as not counted. Absolute paths are named only when they end in `.md`, because `@/components/x` is a common alias in code. Handled: `files_outside_the_repository_are_named_but_not_read`.
+- **E-023. `@name` mentions, email addresses and package names such as `@scope/name`.** Not reported as broken imports. Neither are globs and placeholders, such as `@src/**/*.md` or `@<name>.md`. Handled: `mentions_are_not_broken_imports`, `globs_placeholders_and_aliases_are_not_broken_imports`.
+- **E-024. Imports from the home folder or outside the repository.** Never read. Named in the output as not counted. Absolute paths are named only when they end in `.md`, because `@/components/x` is a common alias in code. Paths in the home folder are named when they end in `.md` or start with `@~/.`. Handled: `files_outside_the_repository_are_named_but_not_read`.
 - **E-025. Escaped spaces in an import path, such as `@docs/My\ Notes.md`.** Followed. Handled: `a_path_may_have_escaped_spaces_and_non_english_characters`.
 - **E-026. HTML comments that Claude Code removes before loading.** Their text still counts, so a file with long comments is overestimated. Imports inside them do not count. Not handled, low priority.
 - **E-027. An import with a heading, such as `@docs/rules.md#style`.** The whole file is counted. Handled: tested in `src/imports.rs`.
 - **E-028. A binary import.** Named, and not counted. Handled: `a_binary_file_is_not_counted`.
+- **E-029. Missing imports in very deep folders.** Explained in about the same time as any other. Handled: `missing_files_in_deep_folders_are_explained_quickly`.
+- **E-038. A comment opened inside another HTML block, followed by a blank line.** Markdown ends the block there, so an import after it counts. Not handled, low priority.
+- **E-039. Thousands of imports that are not counted.** Each has a note, so the report can be very long. Not handled, phase 1, part 4.
 
 ## Config
 
