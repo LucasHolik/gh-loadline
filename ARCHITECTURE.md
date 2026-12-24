@@ -27,7 +27,7 @@ Loadline is one Rust crate that builds one binary, `loadline`. It has no library
 | `src/tokens.rs` | Estimates tokens the same way on every platform (D-004). | `estimate(&[u8]) -> usize` |
 | `src/text.rs` | Makes text from outside safe to print, formats numbers, and finds the word that a typo was meant to be. | `printable(&str)`, `is_unsafe(char)`, `excerpt`, `thousands(usize)`, `nearest` |
 
-`main` opens a `Repo`, loads its `Config` and `Records`, and passes them to `check::run`, which finds the files in `Repo::files` that have a limit. Entry files go through `Imports`, which gives their load. Other files are measured alone. Markdown files without a limit are only looked at to note the very large ones. `Imports` reads through `Repo` and measures with `tokens::estimate`.
+`main` opens a `Repo`, loads its `Config` and `Records`, and passes them to `check::run`, which finds the files in `Repo::files` that have a limit. Entry files go through `Imports`, which gives their load. Other files are measured alone. Markdown files without a limit are only looked at to note the very large ones. With a `[records]` table, it also calls `references::check`, which reads every text file up to 10 MiB for citations, and the documents that agents rely on for links. `Imports` reads through `Repo` and measures with `tokens::estimate`.
 
 Two rules keep this safe. Files are read only through `Repo`, and any text that came from the repository, the file system or Git passes through `text::printable` before it is printed, or through `json`, which escapes the same characters.
 
