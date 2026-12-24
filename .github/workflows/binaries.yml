@@ -1,0 +1,125 @@
+name: Binaries
+
+# Builds and smoke tests the six binaries of a release. release.yml calls this
+# workflow, and a pull request that could change the result runs the same jobs as
+# a rehearsal. Nothing here has or needs a credential.
+
+on:
+  workflow_call:
+  pull_request:
+    paths:
+      - .github/workflows/**
+      - .github/scripts/**
+      - Cargo.toml
+      - Cargo.lock
+
+permissions:
+  contents: read
+
+concurrency:
+  group: binaries-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash # The same on Windows, and it stops when any part of a pipe fails.
+
+jobs:
+  build:
+    name: Build ${{ matrix.asset }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # gh installs the first asset whose name ends with the user's platform, in
+        # exactly this spelling. Only standard runners, which are free here.
+        include:
+          - asset: gh-loadline-linux-amd64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+          - asset: gh-loadline-linux-arm64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+          # Both Mac binaries come from Intel, because GitHub is short of arm64
+          # runners (D-009). `macos` is the oldest version that Rust supports.
+          - asset: gh-loadline-darwin-amd64
+            os: macos-26-intel
+            target: x86_64-apple-darwin
+            macos: "10.12"
+          - asset: gh-loadline-darwin-arm64
+            os: macos-26-intel
+            target: aarch64-apple-darwin
+            macos: "11.0"
+          - asset: gh-loadline-windows-amd64.exe
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - asset: gh-loadline-windows-arm64.exe
+            os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    env:
+      ASSET: ${{ matrix.asset }}
+      TARGET: ${{ matrix.target }}
+      MACOS: ${{ matrix.macos }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --no-self-update --profile minimal --target "$TARGET"
+      - name: Build
+        env:
+          MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos }}
+          # Links the C runtime into the Windows binaries, so that they do not need
+          # the Visual C++ redistributable. The musl targets do this by default.
+          RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
+          SUFFIX: ${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: |
+          cargo +stable build --release --locked --target "$TARGET"
+          cp "target/$TARGET/release/loadline$SUFFIX" "$ASSET"
+
+      - name: Check that it needs nothing from the Linux distribution
+        if: runner.os == 'Linux'
+        run: |
+          file "$ASSET" | grep -E 'static-pie linked|statically linked'
+          # An empty root folder has no C library, loader or shell.
+          mkdir "$RUNNER_TEMP/empty"
+          cp "$ASSET" "$RUNNER_TEMP/empty/loadline"
+          sudo chroot "$RUNNER_TEMP/empty" /loadline --version
+      - name: Check that it needs no Visual C++ redistributable
+        if: runner.os == 'Windows'
+        run: |
+          if grep -aqiE 'vcruntime|msvcp|api-ms-win-crt' "$ASSET"; then
+            echo "::error::$ASSET loads the C runtime from a DLL."
+            exit 1
+          fi
+      - name: Check the oldest macOS version
+        if: runner.os == 'macOS'
+        run: vtool -show-build "$ASSET" | grep -E "(minos|version) $MACOS$"
+      - name: Check the processor and the signature
+        if: matrix.asset == 'gh-loadline-darwin-arm64'
+        # Apple Silicon refuses to start a binary without a valid signature, and
+        # stripping changes the file after the linker has signed it.
+        run: |
+          lipo "$ASSET" -verify_arch arm64
+          codesign --verify --strict --verbose=2 "$ASSET"
+
+      - name: Smoke test
+        # Intel cannot run arm64. after-release.yml runs this one.
+        if: matrix.asset != 'gh-loadline-darwin-arm64'
+        run: |
+          id="$(cargo +stable pkgid)" # Ends in #loadline@1.2.3 or #1.2.3.
+          version="$("./$ASSET" --version)"
+          echo "$version, expected ${id##*[#@]}"
+          [ "$version" = "loadline ${id##*[#@]}" ]
+          "./$ASSET" check
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+          if-no-files-found: error
+          overwrite: true # Re-running all jobs builds the same names again.
+          retention-days: 30 # GitHub allows re-runs for 30 days.

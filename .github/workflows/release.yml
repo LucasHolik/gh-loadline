@@ -1,7 +1,14 @@
 name: Release
 
-# Publishes the crate when a push to main contains a version that is not on
-# crates.io yet. Every other push stops after the first job. Safe to re-run.
+# When a push to main contains a version that is not on crates.io yet, this tests
+# it, builds the binaries, publishes the crate, and then tags the commit and
+# creates the GitHub release. Every other push stops after the first job.
+#
+# A version belongs to the commit that crates.io has it from, and no other commit
+# is ever tagged as that version. If a release fails half way, re-run the failed
+# jobs, or all jobs, of the same run: each step first checks whether it is done.
+#
+# after-release.yml then tests the result. It finds this workflow by its name.
 
 on:
   push:
@@ -18,6 +25,10 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
+defaults:
+  run:
+    shell: bash # Stops when any part of a pipe fails, which the default does not.
+
 jobs:
   plan:
     name: Is there a new version?
@@ -25,41 +36,50 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      publish: ${{ steps.version.outputs.publish }}
-      version: ${{ steps.version.outputs.version }}
+      release: ${{ steps.plan.outputs.release }}
+      version: ${{ steps.plan.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - id: version
-        name: Compare Cargo.toml with crates.io
+      - id: plan
+        name: Compare Cargo.toml with crates.io and the releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          version="$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[0].version')"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          id="$(cargo pkgid)" # Ends in #loadline@1.2.3 or #1.2.3.
+          version="${id##*[#@]}"
+          export TAG="v$version"
+          published="$(.github/scripts/published-commit.sh "$version")"
+          tagged="$(git ls-remote origin "refs/tags/$TAG" "refs/tags/$TAG^{}" | tail -n 1 | cut -f 1)"
+          released="$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | select(.tag_name == env.TAG and (.draft | not)) | .html_url')"
+
+          release=false
           if [ "$version" = 0.0.0 ]; then
-            echo "publish=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Version 0.0.0 is never published."
-            exit 0
-          fi
-          # 404 means that the crate does not exist yet. Any other failure stops the run.
-          status="$(curl -sS --retry 3 -o index.json -w '%{http_code}' https://index.crates.io/lo/ad/loadline)"
-          case "$status" in
-            200) published="$(jq -r --arg v "$version" 'select(.vers == $v) | .vers' index.json)" ;;
-            404) published="" ;;
-            *) echo "::error::crates.io answered $status. Re-run this workflow later."; exit 1 ;;
-          esac
-          if [ -n "$published" ]; then
-            echo "publish=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Version $version is already on crates.io, so there is nothing to release."
+            echo "::notice::Version 0.0.0 is never released."
+          elif [ -n "$published" ] && [ "$published" != "$GITHUB_SHA" ]; then
+            if [ -n "$released" ]; then
+              echo "::notice::Nothing to do: version $version is already released. To release this commit, change the version in Cargo.toml."
+            else
+              echo "::notice::Nothing to do: version $version was published from commit $published, not from this one, and has no GitHub release. To finish that release, re-run the Release run of that commit, which GitHub allows for 30 days. To release this commit, change the version in Cargo.toml."
+            fi
+          elif [ -n "$tagged" ] && [ "$tagged" != "$GITHUB_SHA" ]; then
+            echo "::error::Tag $TAG already exists on commit $tagged, not on this one, so this run stops before changing anything. Delete the tag and re-run, or change the version in Cargo.toml."
+            exit 1
+          elif [ -n "$published" ] && [ -n "$released" ]; then
+            echo "::notice::Nothing to do: this commit is already released as $released"
           else
-            echo "publish=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::Version $version is not on crates.io yet, so this run releases it."
+            release=true
+            echo "::notice::This run releases version $version, or finishes its release."
           fi
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
   test:
     name: Tests on ${{ matrix.os }}
     needs: plan
-    if: needs.plan.outputs.publish == 'true'
+    if: needs.plan.outputs.release == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -79,7 +99,7 @@ jobs:
   package:
     name: Check the package
     needs: plan
-    if: needs.plan.outputs.publish == 'true'
+    if: needs.plan.outputs.release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -90,9 +110,15 @@ jobs:
       - run: cargo +stable package --locked --list
       - run: cargo +stable publish --locked --dry-run
 
+  binaries:
+    name: Binaries
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    uses: ./.github/workflows/binaries.yml
+
   publish:
     name: Publish to crates.io
-    needs: [plan, test, package]
+    needs: [plan, test, package, binaries]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -102,11 +128,30 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install stable --no-self-update --profile minimal
+      # An earlier attempt may have published this version, or, if this run is an
+      # old one, another commit may have.
+      - id: status
+        name: Is it published already?
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          published="$(.github/scripts/published-commit.sh "$VERSION")"
+          if [ -z "$published" ]; then
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+          elif [ "$published" = "$GITHUB_SHA" ]; then
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Version $VERSION is already on crates.io, from this commit."
+          else
+            echo "::error::Version $VERSION was published from commit $published, not from this one, so this run cannot release it."
+            exit 1
+          fi
+      - if: steps.status.outputs.needed == 'true'
+        run: rustup toolchain install stable --no-self-update --profile minimal
       # Uses the token while the secret exists. Deleting the secret switches to
       # trusted publishing, which needs no stored credential.
       - id: method
         name: Choose how to sign in
+        if: steps.status.outputs.needed == 'true'
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
@@ -120,15 +165,66 @@ jobs:
         name: Sign in with trusted publishing
         if: steps.method.outputs.trusted == 'true'
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      # The package job has already built this commit, so do not build it here.
       - name: Publish
+        if: steps.status.outputs.needed == 'true'
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}
-          VERSION: ${{ needs.plan.outputs.version }}
-        # The package job has already built this commit. A re-run may find that
-        # an earlier attempt uploaded the version and then failed, so ask again.
+        run: cargo +stable publish --locked --no-verify
+
+  # The only job that can write to the repository. It runs no code from it.
+  release:
+    name: Tag and GitHub release
+    needs: [plan, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      # Takes the newest of each name, from whichever attempt built it.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: gh-loadline-*
+          merge-multiple: true
+          path: assets
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v${{ needs.plan.outputs.version }}
         run: |
-          if curl -sSf --retry 3 https://index.crates.io/lo/ad/loadline | jq -e --arg v "$VERSION" 'select(.vers == $v)' > /dev/null; then
-            echo "::notice::Version $VERSION is already on crates.io."
+          tagged="$(git ls-remote "$GITHUB_SERVER_URL/$GH_REPO" "refs/tags/$TAG" "refs/tags/$TAG^{}" | tail -n 1 | cut -f 1)"
+          if [ -n "$tagged" ] && [ "$tagged" != "$GITHUB_SHA" ]; then
+            echo "::error::Tag $TAG exists on commit $tagged, but crates.io has this version from $GITHUB_SHA. Delete the tag, then re-run the failed jobs."
+            exit 1
+          fi
+          released="$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | select(.tag_name == env.TAG and (.draft | not)) | .html_url')"
+          if [ -n "$released" ]; then
+            echo "::notice::Already released as $released"
             exit 0
           fi
-          cargo +stable publish --locked --no-verify
+
+          # Drafts that an interrupted attempt left behind. A person's draft stays.
+          drafts="$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | select(.tag_name == env.TAG and .draft and .author.login == "github-actions[bot]") | .id')"
+          for draft in $drafts; do
+            gh api --method DELETE "repos/$GH_REPO/releases/$draft"
+          done
+
+          cd assets
+          sha256sum gh-loadline-* > SHA256SUMS
+          cat SHA256SUMS
+          if [ "$(wc -l < SHA256SUMS)" -ne 6 ]; then
+            echo "::error::Expected 6 binaries. Re-run all jobs to build them again."
+            exit 1
+          fi
+
+          options=(--title "$TAG" --generate-notes)
+          if [ -z "$tagged" ]; then options+=(--target "$GITHUB_SHA"); fi
+          # gh installs the latest release, which a pre-release never is.
+          if [[ "$TAG" = *-* ]]; then options+=(--prerelease); fi
+          # With files, gh makes a draft, uploads them and then publishes it, which
+          # also creates the tag. So the release appears complete or not at all.
+          if ! gh release create "$TAG" "${options[@]}" -- *; then
+            echo "::error::The crate is published, but the GitHub release failed. Re-run the failed jobs. GitHub refuses to let a workflow tag a commit whose workflow files differ from those on main. If that is the reason, push tag $TAG on commit $GITHUB_SHA yourself first, or release a new version."
+            exit 1
+          fi

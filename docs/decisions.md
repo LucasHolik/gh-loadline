@@ -117,3 +117,22 @@ The starting decisions are in [spec.md](spec.md). This file records what has bee
 - **Choice**: `toml` with only its parser, which gives the line of each mistake without `serde`, and `globset` without default features. Both are widely used and actively maintained. Together they add ten crates to the build.
 - **Alternatives**: `toml_edit`, which is larger and only needed to write files, and a glob matcher of our own, which would be small now that there are two wildcards but slower to get right for thousands of files.
 - **Decided by**: overseer, 2026-12-24.
+
+### D-021. A version belongs to the commit it was published from
+
+- **Context**: a release has three steps that can fail apart: the crate, the tag and the GitHub release. 0.0.1 was published before tags existed, so comparing only version numbers would have tagged a later commit as 0.0.1.
+- **Choice**: `cargo publish` records the commit inside the crate. The release workflow reads it from crates.io, and only that commit can be tagged as the version or finish its release. Every other commit with the same version does nothing, and says so. The crate goes first, because it is the step that cannot be undone, and the release appears complete or not at all.
+- **Decided by**: overseer, 2026-12-24.
+
+### D-022. How the binaries are built
+
+- **Choice**: static musl on Linux, so that they run on old and minimal distributions. A static C runtime on Windows, so that nothing else has to be installed. macOS 10.12 on Intel and 11.0 on Apple Silicon at the oldest, which are Rust's own limits. The Apple Silicon binary is cross-compiled on Intel (D-009), and its signature is checked.
+- **Actions**: extends D-007 with `actions/upload-artifact` and `actions/download-artifact`, from GitHub itself and pinned. Jobs cannot pass files without them.
+- **Rehearsal**: pull requests that could affect the binaries run the same jobs as a release, without credentials.
+- **Decided by**: overseer, 2026-12-24.
+
+### D-023. Check Apple Silicon and installing outside CI and Release
+
+- **Choice**: `macos-arm64.yml` runs the tests on Apple Silicon, and `after-release.yml` runs every released binary and `gh extension install` on six platforms. Neither can block a merge or hold up a release, because GitHub is short of arm64 macOS runners (D-009). A job that never gets a runner shows as queued or cancelled, never as passed. Session reports say whether these ran.
+- **How it starts**: `workflow_run`, because a release made with `GITHUB_TOKEN` starts no other event, and starting it directly would need another permission.
+- **Decided by**: overseer, 2026-12-24.
