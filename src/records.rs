@@ -1,7 +1,7 @@
 //! Finds, reads and validates the records of a repository: decisions, bugs, edge
 //! cases and any other type, one Markdown file each (D-027).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use crate::config::{self, Config, Group, Limit, RecordType};
@@ -19,12 +19,21 @@ const OPTIONAL: [&str; 3] = ["date", "paths", "supersedes"];
 pub const FEWEST_DIGITS: usize = 3;
 /// The most statuses that a message lists. The built-in types have fewer.
 const MOST_STATUSES: usize = 10;
+/// The most files that are kept as those that may supersede one record.
+const MOST_CLAIMS: usize = 3;
 
 /// Every record of a repository. The text after the frontmatter is not kept,
 /// because thousands of records could fill the memory with it.
 pub struct Records {
     records: Vec<Record>,
     unreadable: Vec<Unreadable>,
+    /// Files with an ID in their names that may not be records.
+    doubtful: Vec<Unreadable>,
+    /// How many files that may be records a sparse checkout left out, and the
+    /// folders of their types.
+    left_out: (usize, Vec<String>),
+    /// The folder of every type.
+    folders: Vec<String>,
     /// The positions in `records` of those with each ID.
     by_id: HashMap<String, Vec<usize>>,
     ids: Ids,
@@ -45,11 +54,16 @@ struct Ids {
     of_files: HashMap<FilePath, Vec<String>>,
     /// The prefixes that records have.
     prefixes: HashSet<String>,
+    /// These, and those of files that may not be records.
+    possible_prefixes: HashSet<String>,
     /// Files in the folders of types that are never records, such as templates.
     set_apart: HashSet<FilePath>,
     /// For each superseded record, the positions of those that supersede it, and
     /// nothing for any other. Records that share an ID count as the first of them.
     replaced_by: Vec<Option<Vec<usize>>>,
+    /// For the IDs of superseded records, files that may supersede them, but have a
+    /// mistake that hides it.
+    may_replace: HashMap<String, Vec<FilePath>>,
     /// The position of the first record with each ID.
     first: HashMap<String, usize>,
 }
@@ -58,12 +72,10 @@ struct Ids {
 /// may still be wrong.
 pub struct Record {
     pub id: String,
-    #[allow(dead_code, reason = "for `context`, `show` and `status`")]
     pub title: String,
     pub status: String,
     pub group: Group,
     /// As `YYYY-MM-DD`, so later ones compare as greater.
-    #[allow(dead_code, reason = "for `context`")]
     pub date: Option<String>,
     /// Patterns for the files that it applies to, as they were written.
     pub paths: Vec<Text>,
@@ -81,6 +93,27 @@ pub struct Unreadable {
     pub file: FilePath,
     /// From the `id` field, or else the name of the file.
     pub id: Option<String>,
+    pub problem: Problem,
+}
+
+/// What is wrong with a file, whether or not records are checked. Safe to print.
+#[derive(Clone, Debug, Default)]
+pub struct Problem {
+    /// Names the file, and makes sense alone.
+    pub message: String,
+    pub next_step: String,
+    pub line: Option<usize>,
+    /// How many more problems the file has.
+    pub more: usize,
+}
+
+/// What took the place of a superseded record.
+pub struct Successors<'r> {
+    /// The records at the end of each chain, which are not superseded themselves.
+    pub known: Vec<&'r Record>,
+    /// The superseded records, perhaps the first, of which nobody can tell what
+    /// replaced them, or whether that is all.
+    pub unknown: Vec<&'r Record>,
 }
 
 /// The types, with quick ways to find one.
@@ -109,26 +142,30 @@ impl Records {
         let mut findings = Vec::new();
         let mut sizes = HashMap::new();
         let mut unreadable = Vec::new();
+        let mut doubtful = Vec::new();
         let mut sources = Vec::new();
-        let mut claimed = HashSet::new();
+        let mut problems = HashMap::new();
+        let mut claimed = HashMap::new();
         for (path, folder_type) in candidates(repo, &types) {
             let name_id = types.id_at_start(&file_name(path)).map(str::to_owned);
             let contents = match repo.read(path) {
                 Ok(contents) => contents,
                 // A link to a folder, or a file deleted a moment ago.
                 Err(ReadError::Missing | ReadError::Folder) => continue,
-                Err(_) => {
+                Err(error) => {
                     if name_id.is_some() {
                         // The check reports it when it tries to measure it.
                         sizes.insert(path.clone(), None);
                         unreadable.push(Unreadable {
                             file: path.clone(),
                             id: name_id,
+                            problem: cannot_be_read(path, &error),
                         });
                     }
                     continue;
                 }
             };
+            let known = findings.len();
             let reader = Reader {
                 path,
                 types: &types,
@@ -141,14 +178,26 @@ impl Records {
             match reader.read(contents) {
                 Found::Record(source, tokens) => {
                     sizes.insert(path.clone(), (!is_binary).then_some(tokens));
+                    if source.record.is_none() {
+                        problems.insert(path, first_problem(&findings[known..]));
+                    }
                     sources.push(*source);
                 }
-                // Without the table, this is an ordinary file.
-                Found::NoFrontmatter(id) if is_checked => unreadable.push(Unreadable {
-                    file: path.clone(),
-                    id: Some(id),
-                }),
-                Found::NoFrontmatter(_) | Found::Other => {}
+                Found::NoFrontmatter { id, is_conflict } => {
+                    let own = Unreadable {
+                        file: path.clone(),
+                        id: Some(id),
+                        problem: first_problem(&findings[known..]),
+                    };
+                    // Without the table, this is an ordinary file. But nobody means
+                    // to keep a conflict, and it hides the frontmatter.
+                    if is_checked || is_conflict {
+                        unreadable.push(own);
+                    } else {
+                        doubtful.push(own);
+                    }
+                }
+                Found::Other => {}
             }
         }
 
@@ -180,16 +229,22 @@ impl Records {
                 records.push(record);
             } else {
                 unreadable.push(Unreadable {
+                    problem: problems.remove(&source.file).unwrap_or_default(),
                     file: source.file,
                     id: source.id.map(|(id, _)| id).or(source.name_id),
                 });
             }
         }
         unreadable.sort_by(|a, b| a.file.cmp(&b.file));
+        let left_out = add_left_out(repo, &types, &mut doubtful);
+        let folders = types.all.iter().map(|own| own.folder.clone());
         Self {
-            ids: Ids::new(repo, &types, &records, &unreadable),
+            ids: Ids::new(repo, &types, &records, &unreadable, &doubtful, &claimed),
             records,
             unreadable,
+            doubtful,
+            left_out,
+            folders: folders.collect(),
             by_id,
             sizes,
             limit,
@@ -203,7 +258,6 @@ impl Records {
     }
 
     /// The records with this ID: one, unless two files share it by mistake.
-    #[allow(dead_code, reason = "for the commands that print records")]
     pub fn with_id(&self, id: &str) -> impl Iterator<Item = &Record> {
         let positions = self.by_id.get(id).map_or(&[][..], Vec::as_slice);
         positions.iter().map(|&position| &self.records[position])
@@ -211,9 +265,37 @@ impl Records {
 
     /// The records that `all` leaves out, because they cannot be read or lack
     /// what every record needs. Name them wherever records are left out.
-    #[allow(dead_code, reason = "for the commands that print records")]
     pub fn unreadable(&self) -> &[Unreadable] {
         &self.unreadable
+    }
+
+    /// Files whose names start with an ID, but of which nobody can say whether they
+    /// are records: one without frontmatter, unless records are checked, and one
+    /// that a sparse checkout left out. Name one only if somebody means its ID,
+    /// because the first may be in the format of another tool (D-027).
+    pub fn doubtful(&self) -> &[Unreadable] {
+        &self.doubtful
+    }
+
+    /// A sentence about files that may be records, but that a sparse checkout left
+    /// out. Show it wherever a record could be missed. Safe to print.
+    pub fn explain_left_out(&self) -> Option<String> {
+        let (number, folders) = &self.left_out;
+        let them = if *number == 1 { "it" } else { "them" };
+        (*number > 0).then(|| {
+            format!(
+                "A sparse checkout left out {} in {} that may be {}. {GET_LEFT_OUT} {them}.",
+                count(*number, "file"),
+                list_in_words(folders, |folder| excerpt(folder)),
+                if *number == 1 { "a record" } else { "records" },
+            )
+        })
+    }
+
+    /// The folders where records were looked for, if there are none at all.
+    pub fn searched_in_vain(&self) -> Option<&[String]> {
+        let is_empty = self.records.is_empty() && self.unreadable.is_empty();
+        (is_empty && self.left_out.0 == 0).then_some(&*self.folders)
     }
 
     /// Whether a file has this ID, even if it is not a record that can be read.
@@ -232,8 +314,14 @@ impl Records {
         &self.ids.prefixes
     }
 
-    /// The IDs of a file that is a record, readable or not. There are two if its
-    /// name and its `id` differ, and none if neither can be read.
+    /// These, and the prefixes of the files in `doubtful`.
+    pub fn possible_prefixes(&self) -> &HashSet<String> {
+        &self.ids.possible_prefixes
+    }
+
+    /// The IDs of a file that is a record, readable or not, or is in `doubtful`.
+    /// There are two if its name and its `id` differ, and none if neither can be
+    /// read.
     pub fn ids_in(&self, path: &FilePath) -> Option<&[String]> {
         self.ids.of_files.get(path).map(Vec::as_slice)
     }
@@ -242,26 +330,53 @@ impl Records {
     /// away, that are not superseded themselves. None if the record is not
     /// superseded, or if a mistake in the records hides what replaced it.
     pub fn replacements(&self, id: &str) -> Vec<&Record> {
-        let Some(&start) = self.ids.first.get(id) else {
-            return Vec::new();
-        };
-        let mut found = Vec::new();
+        self.successors(id).known
+    }
+
+    /// The same, with the records after which the trail is lost. Both are empty if
+    /// the record is not superseded.
+    pub fn successors(&self, id: &str) -> Successors<'_> {
+        let mut known = Vec::new();
+        let mut unknown = Vec::new();
+        let start = self.ids.first.get(id).copied();
         let mut seen = vec![false; self.records.len()];
-        seen[start] = true;
-        let mut next = vec![start];
+        let mut next = Vec::from_iter(start);
         while let Some(position) = next.pop() {
+            if std::mem::replace(&mut seen[position], true) {
+                continue;
+            }
             match &self.ids.replaced_by[position] {
                 Some(newer) => {
-                    let newer = newer.iter().copied();
-                    next.extend(newer.filter(|&newer| !std::mem::replace(&mut seen[newer], true)));
+                    if newer.is_empty() || !self.may_replace(&self.records[position].id).is_empty()
+                    {
+                        unknown.push(position);
+                    }
+                    next.extend(newer.iter().filter(|&&newer| !seen[newer]));
                 }
-                None if position != start => found.push(position),
+                None if Some(position) != start => known.push(position),
                 None => {}
             }
         }
-        found.sort_unstable();
-        let records = found.into_iter().map(|position| &self.records[position]);
-        records.collect()
+        // Records that supersede each other in a loop lead nowhere.
+        let is_lost = |start: &usize| self.ids.replaced_by[*start].is_some();
+        if known.is_empty() && unknown.is_empty() {
+            unknown.extend(start.filter(is_lost));
+        }
+        let records = |mut positions: Vec<usize>| {
+            positions.sort_unstable();
+            let records = positions.into_iter().map(|own| &self.records[own]);
+            records.collect()
+        };
+        Successors {
+            known: records(known),
+            unknown: records(unknown),
+        }
+    }
+
+    /// Up to three files that may supersede this superseded record, but have a
+    /// mistake in their frontmatter that hides it.
+    pub fn may_replace(&self, id: &str) -> &[FilePath] {
+        self.ids.may_replace.get(id).map_or(&[], Vec::as_slice)
     }
 
     /// What is wrong with the records, or a note that they are not checked. Those
@@ -291,7 +406,6 @@ impl Records {
 impl Record {
     /// Reads everything after the frontmatter. Bytes that are not valid UTF-8 are
     /// replaced.
-    #[allow(dead_code, reason = "for the commands that print records")]
     pub fn body(&self, repo: &Repo) -> Result<String, ReadError> {
         let contents = repo.read(&self.file)?;
         let text = String::from_utf8_lossy(&contents);
@@ -385,13 +499,50 @@ fn file_name(path: &FilePath) -> String {
     name.to_string_lossy().into_owned()
 }
 
+/// How to get files that a sparse checkout left out. It ends before "it" or "them".
+const GET_LEFT_OUT: &str = "`git sparse-checkout add <folder>` gets";
+
+/// Counts the files that a sparse checkout left out and that may be records, and
+/// gives the folders of their types. Those with an ID in their names are doubtful.
+fn add_left_out(
+    repo: &Repo,
+    types: &Types,
+    doubtful: &mut Vec<Unreadable>,
+) -> (usize, Vec<String>) {
+    let mut number = 0;
+    let mut folders = BTreeSet::new();
+    let files = repo.left_out().iter().filter(|path| may_be_record(path));
+    for path in files {
+        let Some(folder_type) = types.of_folder(path) else {
+            continue;
+        };
+        number += 1;
+        folders.insert(types.all[folder_type].folder.clone());
+        doubtful.extend(types.id_at_start(&file_name(path)).map(|id| Unreadable {
+            file: path.clone(),
+            id: Some(id.to_owned()),
+            problem: Problem {
+                message: format!("{path} was left out by a sparse checkout."),
+                next_step: format!("{GET_LEFT_OUT} it."),
+                ..Problem::default()
+            },
+        }));
+    }
+    (number, folders.into_iter().collect())
+}
+
+/// Whether a file in the folder of a type is not known to be something else.
+fn may_be_record(path: &FilePath) -> bool {
+    path.is_markdown() && !file_name(path).starts_with('_')
+}
+
 /// The files that may be records, with the type of their folder. Where several
 /// paths lead to one file, only one is given: the file's own, if it is listed.
 fn candidates<'a>(repo: &'a Repo, types: &Types) -> Vec<(&'a FilePath, usize)> {
     let mut files: Vec<_> = repo
         .files()
         .iter()
-        .filter(|path| path.is_markdown() && !file_name(path).starts_with('_'))
+        .filter(|path| may_be_record(path))
         .filter_map(|path| Some((path, types.of_folder(path)?)))
         .map(|(path, folder_type)| (path, folder_type, repo.locate(path).ok()))
         .collect();
@@ -406,7 +557,14 @@ fn candidates<'a>(repo: &'a Repo, types: &Types) -> Vec<(&'a FilePath, usize)> {
 }
 
 impl Ids {
-    fn new(repo: &Repo, types: &Types, records: &[Record], unreadable: &[Unreadable]) -> Self {
+    fn new(
+        repo: &Repo,
+        types: &Types,
+        records: &[Record],
+        unreadable: &[Unreadable],
+        doubtful: &[Unreadable],
+        claimed: &Claimed,
+    ) -> Self {
         let mut known = HashSet::new();
         let mut set_apart = HashSet::new();
         for path in repo.files().iter().chain(repo.left_out()) {
@@ -435,6 +593,13 @@ impl Ids {
             known.extend(ids.iter().cloned());
             of_files.insert(file.clone(), ids);
         }
+        let mut possible_prefixes = prefixes.clone();
+        for own in doubtful {
+            let ids = Vec::from_iter(own.id.clone());
+            let prefix = ids.first().and_then(|id| Some(id.split_once('-')?.0));
+            possible_prefixes.extend(prefix.map(str::to_owned));
+            of_files.insert(own.file.clone(), ids);
+        }
 
         let mut first = HashMap::new();
         for (position, record) in records.iter().enumerate() {
@@ -455,10 +620,22 @@ impl Ids {
                 }
             }
         }
+        let mut may_replace = HashMap::new();
+        for record in records.iter().filter(|own| own.status == SUPERSEDED) {
+            let files = claimed.get(&record.id).into_iter().flatten();
+            let files = files.filter(|&&file| *file != record.file);
+            let files = files.take(MOST_CLAIMS);
+            let files: Vec<FilePath> = files.map(|&file| file.clone()).collect();
+            if !files.is_empty() {
+                may_replace.insert(record.id.clone(), files);
+            }
+        }
         Self {
             known,
             of_files,
             prefixes,
+            possible_prefixes,
+            may_replace,
             set_apart,
             replaced_by,
             first,
@@ -471,25 +648,31 @@ enum Found {
     /// A record, readable or not, with its size in tokens.
     Record(Box<Source>, usize),
     /// Only its name, which starts with this ID, says that it is one.
-    NoFrontmatter(String),
+    NoFrontmatter {
+        id: String,
+        /// Whether it starts with a merge conflict instead.
+        is_conflict: bool,
+    },
     Other,
 }
 
+/// Every ID that some record supersedes, or may do. If `supersedes` cannot be read,
+/// that is each one in the frontmatter, so that one mistake is not reported twice.
+/// Each has the first few files that a mistake keeps from replacing it.
+type Claimed<'r> = HashMap<String, Vec<&'r FilePath>>;
+
 /// Reads one file, and adds what is wrong with it to the findings.
-struct Reader<'a> {
-    path: &'a FilePath,
+struct Reader<'a, 'r> {
+    path: &'r FilePath,
     types: &'a Types<'a>,
     /// The type whose folder has the file.
     folder_type: usize,
     name_id: Option<String>,
     findings: &'a mut Vec<Finding>,
-    /// Every ID that some record supersedes, or may do. If `supersedes` cannot be
-    /// read, that is each one in the frontmatter, so that one mistake is not
-    /// reported twice.
-    claimed: &'a mut HashSet<String>,
+    claimed: &'a mut Claimed<'r>,
 }
 
-impl Reader<'_> {
+impl Reader<'_, '_> {
     fn read(mut self, contents: Vec<u8>) -> Found {
         let (text, first_invalid) = match String::from_utf8(contents) {
             Ok(text) => (text, None),
@@ -502,8 +685,9 @@ impl Reader<'_> {
             let Some(id) = self.name_id.clone() else {
                 return Found::Other;
             };
+            let is_conflict = frontmatter::is_conflict(text.lines().next().unwrap_or_default());
             self.explain_no_frontmatter(&text, &id, first_invalid);
-            return Found::NoFrontmatter(id);
+            return Found::NoFrontmatter { id, is_conflict };
         };
         if self.name_id.is_none() && !self.types.has_id_line(document.yaml()) {
             return Found::Other;
@@ -541,9 +725,23 @@ impl Reader<'_> {
     /// Takes every ID in the frontmatter for one that the record may supersede.
     fn claim_all(&mut self, document: &Document) {
         for id in self.types.ids_in(document.yaml()) {
-            if !self.claimed.contains(id) {
-                self.claimed.insert(id.to_owned());
-            }
+            self.claim(id, true);
+        }
+    }
+
+    /// Notes that this file supersedes a record, and whether a mistake keeps it from
+    /// being used as the replacement.
+    fn claim(&mut self, id: &str, is_hidden: bool) {
+        if !self.claimed.contains_key(id) {
+            self.claimed.insert(id.to_owned(), Vec::new());
+        }
+        if let Some(files) = self.claimed.get_mut(id)
+            && is_hidden
+            // One more, because the frontmatter also has the file's own ID.
+            && files.len() <= MOST_CLAIMS
+            && files.last() != Some(&self.path)
+        {
+            files.push(self.path);
         }
     }
 
@@ -650,8 +848,9 @@ impl Reader<'_> {
             node_of("supersedes")
                 .map_or(Some(Vec::new()), |node| self.supersedes(node, record_type))
         };
+        let is_usable = id.is_some() && title.is_some() && status.is_some() && paths.is_some();
         match &supersedes {
-            Some(ids) => self.claimed.extend(ids.iter().cloned()),
+            Some(ids) => ids.iter().for_each(|old| self.claim(old, !is_usable)),
             None => self.claim_all(document),
         }
         if let Some(id) = &id {
@@ -973,6 +1172,37 @@ impl Reader<'_> {
     }
 }
 
+impl Problem {
+    /// All of it on one line.
+    pub fn explain(&self) -> String {
+        let more = match self.more {
+            0 => String::new(),
+            more => format!(" (and {} there)", count(more, "more problem")),
+        };
+        format!("{} {}{more}", self.message, self.next_step)
+    }
+}
+
+fn cannot_be_read(path: &FilePath, error: &ReadError) -> Problem {
+    let (reason, next_step) = error.explain();
+    Problem {
+        message: format!("{path} cannot be read: {reason}."),
+        next_step: next_step.to_owned(),
+        ..Problem::default()
+    }
+}
+
+/// Takes the first of the findings about one file, and counts the others.
+fn first_problem(findings: &[Finding]) -> Problem {
+    let first = findings.first().map(|first| Problem {
+        message: first.message().to_owned(),
+        next_step: first.next_step().to_owned(),
+        line: first.line(),
+        more: findings.len() - 1,
+    });
+    first.unwrap_or_default()
+}
+
 fn finding(kind: Kind, path: &FilePath, mistake: Mistake) -> Finding {
     let message = format!("{path}:{}: {}", mistake.line, mistake.problem);
     Finding::new(kind, message, mistake.next_step)
@@ -1100,7 +1330,7 @@ fn repeated_ids(sources: &[Source]) -> Vec<Finding> {
 fn check_supersedes(
     types: &Types,
     sources: &[Source],
-    claimed: &HashSet<String>,
+    claimed: &Claimed,
     known_only_by_file: &[&str],
 ) -> Vec<Finding> {
     let (doubtful, sure): (Vec<_>, Vec<_>) = sources.iter().partition(|own| own.has_two_ids());
@@ -1239,7 +1469,7 @@ fn check_supersedes(
         let Some(record) = &source.record else {
             continue;
         };
-        if record.status == SUPERSEDED && !claimed.contains(&record.id) {
+        if record.status == SUPERSEDED && !claimed.contains_key(&record.id) {
             let mistake = Mistake {
                 line: record.status_line,
                 problem: format!(

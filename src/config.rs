@@ -167,8 +167,8 @@ impl Config {
 impl Group {
     const ALL: [Self; 3] = [Self::Open, Self::Active, Self::Retired];
 
-    /// The key that lists its statuses.
-    fn key(self) -> &'static str {
+    /// The key that lists its statuses. JSON uses the same names.
+    pub fn key(self) -> &'static str {
         match self {
             Self::Open => "open",
             Self::Active => "active",

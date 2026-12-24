@@ -1,6 +1,6 @@
 //! Finds the IDs of records in text, such as `// See D-012`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use crate::frontmatter;
@@ -13,6 +13,8 @@ use crate::tokens;
 /// Finds citations of the records of a repository.
 pub struct Citations<'r> {
     records: &'r Records,
+    /// What an ID may start with.
+    prefixes: &'r HashSet<String>,
     longest_prefix: usize,
 }
 
@@ -28,15 +30,25 @@ pub struct Citation {
 
 impl<'r> Citations<'r> {
     pub fn new(records: &'r Records) -> Self {
-        let longest = records.prefixes().iter().map(String::len).max();
+        Self::with_prefixes(records, records.prefixes())
+    }
+
+    /// Finds citations of files that may not be records too, for a caller that must
+    /// say if one could not be used.
+    pub fn of_doubtful_too(records: &'r Records) -> Self {
+        Self::with_prefixes(records, records.possible_prefixes())
+    }
+
+    fn with_prefixes(records: &'r Records, prefixes: &'r HashSet<String>) -> Self {
+        let longest = prefixes.iter().map(String::len).max();
         Self {
             records,
+            prefixes,
             longest_prefix: longest.unwrap_or(0),
         }
     }
 
     /// Reads one file, and finds the IDs that it cites. A binary file has none.
-    #[allow(dead_code, reason = "for `context`")]
     pub fn in_file(&self, repo: &Repo, path: &FilePath) -> Result<Vec<Citation>, ReadError> {
         let (real, contents) = repo.locate_and_read(path)?;
         // Git may list only a symlink to it.
@@ -142,7 +154,7 @@ impl<'r> Citations<'r> {
                 .take_while(|byte| byte.is_ascii_alphanumeric())
                 .count();
             let first = hyphen - letters;
-            let is_known = self.records.prefixes().contains(&text[first..hyphen]);
+            let is_known = self.prefixes.contains(&text[first..hyphen]);
             let previous = text[start..first].chars().next_back();
             let is_start = !previous
                 .is_some_and(|previous| previous.is_alphanumeric() || "-_".contains(previous));

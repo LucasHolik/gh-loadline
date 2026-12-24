@@ -41,6 +41,7 @@ Make your own decisions on design, dependencies, scope, interfaces and plans. Do
 - Every feature has tests, and a bug fix has a test that fails without it. A part is not done until they exist and pass.
 - Existing tests are a contract. If one fails, assume the new code is wrong. An implementer who thinks the test is wrong stops and reports, and does not edit it. A test may change only when the behaviour is meant to change: say so in `docs/plan.md`, record why in `docs/decisions.md`, and have the reviewer check it. Never weaken, skip or delete a test to get a pass.
 - Tests build temporary Git repositories and check the real output of the binary.
+- In a copy of a checkout that has its `target` folder too, run `touch src/*.rs src/*/*.rs tests/*.rs` first. Otherwise its tests silently run the binary of the original, and mutations prove nothing.
 - Keep the default suite quick enough to run after every part. Slow tests and benchmarks go behind `#[ignore]` with the reason, and reports say whether they were run.
 - Git's behaviour and wording change between versions, and CI has a newer Git than cloud sessions. Do not depend on its exact words. A recent Git from conda-forge lets you run the suite against both locally.
 - Tests run on Linux, macOS and Windows. Avoid hard-coded separators, line-ending assumptions and shell scripts. A test that needs one platform is marked and skipped elsewhere, with the reason.

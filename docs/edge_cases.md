@@ -104,7 +104,7 @@ Numbers in brackets are parts of phase 2 in `docs/plan.md`.
 - **E-080. Links with percent-encoding, spaces, brackets or a different letter case.** Read as GitHub does. A link that differs only in case is broken, because it is on GitHub and Linux. Handled: `links_that_lead_to_files_are_fine`, `a_link_in_the_wrong_case_is_broken_everywhere`.
 - **E-081. Links out of the repository.** Not read, and not called broken. Handled: `links_that_are_not_to_files_here_are_left_alone`.
 - **E-082. Records next to a log that has not been imported.** `new` never gives out an ID that the log uses. With a `[records]` table, managed documents that cite entries of the log get errors, so the table should come after `import` (phase 3). Not handled (5).
-- **E-083. A filter named in the repository's config.** Git runs it whenever it compares the content of a file on disk. `git diff`, `git status` and `git ls-files -m` do. So do `git diff-index` and `git diff-files`, if a file is as new as the index, when looking for renames, and inside submodules (tried with Git 2.43). `git ls-files` with `--stage` or `--others`, the only listings Loadline uses today, does not. Not handled (3).
+- **E-083. A filter named in the repository's config.** Git runs it whenever it compares the content of a file on disk. `git diff`, `git status` and `git ls-files -m` do. So do `git diff-index` and `git diff-files`, if a file is as new as the index, when looking for renames, and inside submodules (tried with Git 2.43). `git ls-files` with `--stage` or `--others`, the listings that `check` uses, does not. For `--changed`, every filter is switched off (D-031). Handled: the tests in `programs_named_in_the_config` in `tests/changed.rs`.
 - **E-084. A mistyped optional field, such as `path:` or `supercedes:`, or a record all in lower case, such as `d-012-x.md`.** An unknown field is allowed, and a name or `id` in lower case is not an ID, so nothing is said. Not handled, low priority.
 - **E-085. A mistyped `folder` in `[records.<type>]`.** A note says that no file is in it. Any file there, such as a README, silences it. It also appears if a sparse checkout left the folder out. Handled: `a_folder_for_records_without_any_file_is_a_note`.
 - **E-086. A record with several paths, through symlinks.** One record, not a duplicate. Handled: `a_record_with_several_paths_is_no_duplicate`. A symlink to a folder is ignored.
@@ -115,3 +115,23 @@ Numbers in brackets are parts of phase 2 in `docs/plan.md`.
 - **E-091. A link such as `main.rs:12`, without a folder.** Reads as a web address, so nothing is said. With a folder, the error says to write `#L12`: `a_link_to_a_line_says_how_to_write_it`.
 - **E-092. An address without `https://`, such as `www.example.com/D-101`.** GitHub links it, but its ID counts as a citation. Not handled, low priority.
 - **E-093. A file with two mistakes, one of them its ID.** Another record that supersedes the ID in its `id:` line is told that the ID does not exist, until the file can be read. Not handled, low priority.
+
+## Context
+
+- **E-094. A record with no `paths` that no file cites.** `context` never finds it, and does not say so. `status` could count them. Not handled (4).
+- **E-095. Text in a record that imitates Loadline's output.** It is indented, and nothing else is (D-030). Handled: `text_of_a_record_cannot_be_taken_for_anything_else`.
+- **E-096. Files marked with `git update-index --assume-unchanged` or `--skip-worktree`.** Git does not compare them, so a sentence names them. Handled: `files_that_git_was_told_not_to_compare_are_named`.
+- **E-097. A shallow clone, or a branch that shares no commit with the default one.** More files are listed than changed, and a sentence says so. Handled: `a_shallow_clone_without_the_shared_commit_says_so`.
+- **E-098. `--changed` in the middle of a rebase or a merge.** Commits that are not replayed yet are not listed, and while merging the default branch its own changes are. Not handled, low priority.
+- **E-099. Changes inside a submodule or a nested repository.** Not looked at, and one sentence names those on disk: `other_repositories_on_disk_are_named_in_one_sentence`. A submodule at another commit is listed as one path: `a_submodule_at_another_commit_is_listed_as_one_path`.
+- **E-100. A Git LFS file as new as the index.** May be listed although it did not change. Not handled, no plan to.
+- **E-101. Tens of thousands of filters in the config.** Too many for one command line, so changes that are not staged are left out, and a sentence says so.
+- **E-102. Another tool's records in the same folders.** Those that start like records but that Loadline cannot read are named on every call. Not handled, low priority.
+- **E-103. A `git loadline` alias run from a subfolder.** Git runs it from the top, so a relative path is wrong. Not handled, phase 3.
+- **E-104. Records or files that a sparse checkout left out.** Counted, never called missing. Handled: `records_that_a_sparse_checkout_left_out_are_said_to_be`, `a_changed_file_that_a_sparse_checkout_left_out_is_counted`. A path that was asked about and left out is still also said not to exist.
+- **E-105. A cited record that was superseded by nobody knows what.** Named, with the files that may have replaced it. Handled: the tests in `superseded_by_what_is_not_known`.
+- **E-106. A superseded record that applies only by its pattern.** Counted as retired. Its replacement is found only by its own `paths` or a citation. Not handled, low priority.
+- **E-107. A folder of records that is itself a submodule.** `context` says that it found none there. Not handled, low priority.
+- **E-108. Hundreds of records with hundreds of patterns each that start with `**/`.** `check` and `context` take minutes. Not handled, low priority.
+- **E-109. A file marked `--skip-worktree` by hand and then deleted.** `context` says that a sparse checkout left it out, and the advice does not bring it back. Not handled, low priority.
+- **E-110. A folder of records that is a symlink.** Its files are not listed by Git under that path, so `context` says that it found none. Not handled, low priority.

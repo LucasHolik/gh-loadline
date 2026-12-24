@@ -208,3 +208,25 @@ None.
 - **Shared patterns**: limits and records use one module, so a key in `[limits]` over 4,096 bytes is now an error, and the advice about a slash at the end no longer mentions limits.
 - **Tests changed**: `records_of_every_type_can_pass` and `five_thousand_records_are_checked_quickly` gained the files that their patterns name, because a pattern that matches nothing is now an error.
 - **Decided by**: overseer, 2026-12-24.
+
+### D-030. What `context` prints
+
+- **The promise**: everything on stdout, in text and in JSON, is within `--limit`. The lowest is 500 tokens, because less has no room for a record and the notes. Records are printed whole or listed, never cut. Notes get at most half the room, and the list of records that did not fit keeps an eighth, but never at the cost of the best record. Each list that is cut says how much is missing.
+- **Bodies are indented by two spaces**, and no other line is, so that the text of a record cannot pass for Loadline's own.
+- **Records with mistakes**: used as usual if they can be. One that cannot be read, or has a pattern that is not valid, is named first with its problem, because without a `[records]` table `check` would not explain it. This replaces the advice to run `check`.
+- **A pattern that names a folder** counts for everything in it, although `check` calls it an error, because leaving the record out would be worse.
+- **Retired records** are only counted, unless `--all` is given. A cited one that was superseded leads to its replacement, or to a line that says it is not known and which files it may be.
+- **No confident "none"**: when the repository has no records, the output says where it looked. It also counts files that may be records but were left out by a sparse checkout. A file whose name has an ID but that has no frontmatter is named if something cites the ID, and always if it starts with a merge conflict.
+- **The advised limit** is one at which every record is printed whole, by laying the output out again. Lists of notes may still be cut there.
+- **`status` is `passed`** in JSON whenever the command could run, so that `error` means the same for every command.
+- **Decided by**: overseer, 2026-12-24.
+
+### D-031. How changed files are found
+
+- **Filters**: switched off with `--config-env=filter.<name>.<key>=<empty variable>` for each one that `git config` lists. The plan said `GIT_CONFIG_COUNT`, but `GIT_CONFIG_PARAMETERS`, which Git sets for `git -c`, beats it, and then a filter ran. This beats both. Only `git diff-files` compares contents. The other commands read objects, refs or the index. Tried with about 50 hostile repositories on Git 2.43 and 2.56.
+- **The default branch**: the `HEAD` of `origin` or `upstream`, or else `main`, `master` or `trunk` there, then the first other remote, then local branches. If both remotes have one, the nearest shared commit counts. The local one comes last, because commits that are not pushed yet are changes too.
+- **Never silently less**: if something cannot be compared, a sentence says what. Without a shared commit, as in a shallow clone, it compares with the tip of the default branch, which lists too much rather than too little.
+- **Forks**: if the nearest shared commit is not in the other remote's branch, a sentence says so, unless only `origin` lags behind `upstream`, where nothing is missed.
+- **Submodules and nested repositories** on disk are named in one sentence, because nothing in them is compared.
+- **`GIT_ADVICE=0`** for every Git command, because hints in several lines looked like warnings.
+- **Decided by**: overseer, 2026-12-24.

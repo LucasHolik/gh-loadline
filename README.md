@@ -10,7 +10,7 @@ A load line is the mark on a ship's hull showing how much it can safely carry.
 
 ## Status
 
-In early development. One command works so far. Its text may change in any version, while its [JSON](#json) and exit codes are meant to stay the same.
+In early development. Two commands work so far: `check`, and `context`, which is not released yet. Their text may change in any version, while their [JSON](#json) and exit codes are meant to stay the same.
 
 ## Install
 
@@ -147,6 +147,36 @@ With the table, `check` also finds what leads nowhere:
 - **Superseded records**: a file that is not Markdown, or an entry file, gets a warning if it cites one, with the record that replaced it.
 - **Links**: a relative link to a missing file is an error in a record, an entry file or a Markdown file with a limit. Upper and lower case must match, as they must on GitHub. Web addresses, headings, absolute paths and links out of the repository are not checked.
 
+### Context
+
+This command is not released yet. It arrives in 0.2.0.
+
+`loadline context src/auth/login.rs` prints every open and active [record](#records) that applies to a file or folder, so that whoever is about to change it knows what was decided and what is broken. It needs no `loadline.toml`. A record applies if the file cites its ID, or a pattern in its `paths` matches. The file does not have to exist yet.
+
+```console
+$ loadline context src/auth/login.rs
+1 record applies to src/auth/login.rs.
+
+## D-012: Keep sessions in cookies
+accepted, 2026-12-24, docs/decisions/D-012-keep-sessions-in-cookies.md
+Why: matches src/auth/**
+
+  Why this was chosen, and what was ruled out.
+```
+
+Open records come first, then those that the file cites, then those with the most specific pattern, then the newest. A citation of a superseded record leads to the one that replaced it, or a line says that it is not known.
+
+The output is never longer than `--limit`, which is 4,000 estimated tokens unless you set another. Records that fit are printed whole. The others are listed or counted, never left out in silence. So are records that cannot be read, cited IDs that no record has, and what could not be looked at, such as files that a sparse checkout left out, or submodules.
+
+| Option | Meaning |
+| --- | --- |
+| `--changed` | Ask about every file changed on this branch and in the working tree. The first line says what they were compared with. It uses no network. |
+| `--all` | Include retired records. |
+| `--limit <TOKENS>` | The most to print, from 500. |
+| `--json` | Print one [JSON object](#json-of-context) with the same content, within the same limit. |
+
+The exit code is 0 whether or not a record applies, and 2 as for `check`.
+
 ### Errors, warnings and notes
 
 - `error:` fails the check. A file is over its limit, or cannot be measured. If a file is over its limit only because it is a link to, or imports, another file that has an error, that error names it instead.
@@ -184,9 +214,30 @@ Fields that do not apply are left out. A `path` is the real one, except that byt
 | `warning` | `import-missing`, `import-broken-link`, `import-backslash`, `import-too-deep`, `import-not-a-file`, `import-unreadable`, `limit-matches-nothing`, `limit-on-folder`, `config-ignored`, `record-title-cut`, `citation-missing-elsewhere`, `citation-superseded` |
 | `note` | `import-binary`, `import-from-home`, `import-from-outside`, `import-ignored`, `large-file`, `git-warning`, `record-not-checked`, `record-folder-empty`, `citations-not-checked` |
 
+### JSON of `context`
+
+The first two fields and `error` are those of `check`. If the command could run, `status` is `passed`.
+
+| Field | Meaning |
+| --- | --- |
+| `paths` | The paths that were named. A folder ends with `/`, and the top of the repository is `./`. |
+| `changed_paths` | The files changed, with `--changed`. A submodule at another commit is the path of its folder, without a slash at the end. |
+| `compared_with` | What changed files were compared with, with `--changed`. |
+| `records` | The records printed, best first. Each has an `id`, `title`, `status`, `group` (`open`, `active` or `retired`), `path`, `tokens`, `reasons` and `body`, and a `date` if it has one. |
+| `reasons` | In each record. Each has a `kind`: `citation` with the `path` and `line`, and `replaced_id` if that record was superseded, or `pattern` with the `pattern`. `more_reasons`, next to it, counts the others. |
+| `left_out` | Records that apply but did not fit, in the same form without the `body`. |
+| `limit`, `limit_for_all` | The limit used, and one at which every record is printed, if some did not fit. Other lists may still be cut there. |
+| `retired_left_out` | How many retired records apply too, without `--all`. |
+| `unreadable` | Records that might apply but cannot be used. Each has a `path`, a `message` and a `next_step`, and if known an `id` and a `line`. `more_problems` counts its other mistakes. |
+| `unreplaced_records` | Superseded records that are cited, but whose replacement is not known. Each has the `id`, the `path` and `line` that cite it, and if they apply `replaced_id`, the ID cited there, and `perhaps_by`, the files that may be the replacement. |
+| `no_records_in` | The folders where Loadline looked, if it found no records at all. |
+| `missing_records` | IDs that are cited but that no record has, each with an `id`, `path` and `line`. |
+| `missing_paths`, `gaps` | Paths that do not exist, and sentences that say what could not be looked at. |
+| `cut` | For each list above that was cut to stay within the limit, how many entries are missing. |
+
 ## Not done yet
 
-- `loadline context <path>`, which finds the records that apply to a piece of code, and commands to show, create and renumber them.
+- Commands to show, create and renumber records, and to see the state of a repository.
 
 The [rough plan](https://github.com/LucasHolik/gh-loadline/blob/main/docs/rough_plan.md) says what is coming, and the [specification](https://github.com/LucasHolik/gh-loadline/blob/main/docs/spec.md) says how it should behave.
 
