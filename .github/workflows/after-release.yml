@@ -1,0 +1,103 @@
+name: After release
+
+# Installs the latest release the way users do, on every platform. It runs once the
+# release is out, only reads, and holds nothing up. To repeat it, run it by hand.
+#
+# It follows the Release workflow through workflow_run, because a release made with
+# GITHUB_TOKEN starts no `release` event, and starting this one through
+# workflow_dispatch would need `actions: write` in the job that makes the release.
+# It takes only a commit ID from the run that started it, and runs no code from it.
+#
+# This is the only place where the darwin-arm64 binary runs. If GitHub has no
+# runner for it, that job ends as cancelled and this run as failed, although
+# nothing is wrong with the release (see macos-arm64.yml).
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  find:
+    name: Is there a new release?
+    # Most Release runs succeed without releasing anything, so look further below.
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.find.outputs.tag }}
+    steps:
+      - id: find
+        name: Find the release and check its files
+        env:
+          RELEASED: ${{ github.event.workflow_run.head_sha }} # Empty when run by hand.
+        run: |
+          tag="$(gh release list --exclude-drafts --limit 100 --json tagName,isLatest --jq '.[] | select(.isLatest) | .tagName')"
+          if [ -z "$tag" ]; then
+            echo "::notice::There is no release yet, so there is nothing to check."
+            exit 0
+          fi
+          commit="$(gh api "repos/$GH_REPO/commits/tags/$tag" --jq .sha)"
+          if [ -n "$RELEASED" ] && [ "$RELEASED" != "$commit" ]; then
+            echo "::notice::The latest release is $tag, from another commit, so there is nothing new to check. Pre-releases are never checked here."
+            exit 0
+          fi
+          gh release download "$tag" --dir assets
+          (cd assets && sha256sum --check --strict SHA256SUMS)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "::notice::Checking $tag. Its darwin-arm64 binary has run on Apple Silicon only if the job \"Install on macos-latest\" succeeds. If that job is queued or cancelled, it was not tested."
+
+  install:
+    name: Install on ${{ matrix.os }}
+    needs: find
+    if: needs.find.outputs.tag != ''
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, asset: gh-loadline-linux-amd64 }
+          - { os: ubuntu-24.04-arm, asset: gh-loadline-linux-arm64 }
+          - { os: macos-26-intel, asset: gh-loadline-darwin-amd64 }
+          - { os: macos-latest, asset: gh-loadline-darwin-arm64 }
+          - { os: windows-latest, asset: gh-loadline-windows-amd64.exe }
+          - { os: windows-11-arm, asset: gh-loadline-windows-arm64.exe }
+    env:
+      ASSET: ${{ matrix.asset }}
+      TAG: ${{ needs.find.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ needs.find.outputs.tag }}
+          persist-credentials: false
+      # Separate from the extension, because gh signs the arm64 Mac binary again
+      # when it installs it, which would hide a bad signature.
+      - name: Run the downloaded binary
+        run: |
+          gh release download "$TAG" --pattern "$ASSET"
+          chmod +x "$ASSET"
+          version="$("./$ASSET" --version)"
+          echo "$version, expected ${TAG#v}"
+          [ "$version" = "loadline ${TAG#v}" ]
+          "./$ASSET" check
+      - name: Install the gh extension
+        run: |
+          gh extension install "$GH_REPO"
+          version="$(gh loadline --version)"
+          echo "$version, expected ${TAG#v}"
+          [ "$version" = "loadline ${TAG#v}" ]
+          gh loadline check

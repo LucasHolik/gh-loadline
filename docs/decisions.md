@@ -130,8 +130,26 @@ The starting decisions are in [spec.md](spec.md). This file records what has bee
 
 - **Choice**: with `--json`, stdout holds exactly one JSON object whenever the command line was valid, even if the check could not run, so a reader never has to parse prose or an empty answer. The error also goes to stderr, for logs that keep only that. It is an object, like a finding, so that it can gain fields. `version` is raised only if a field or kind is removed or changes meaning. New ones may appear without it.
 - **Paths and safety**: paths are exact rather than escaped for reading, so that they can be used. Characters that could alter a terminal are written as JSON `\u` escapes, which changes nothing for a parser. Bytes that are not Unicode become replacement characters.
-- **Writing it**: a small writer of our own, because `serde_json` would not escape those characters and the format is only strings, numbers, booleans and lists. `serde_json` is a dependency of the tests only, as an independent reader.
+- **Writing it**: a small writer of our own, because `serde_json` would not escape those characters and the format is only strings, whole numbers, lists and objects. `serde_json` is a dependency of the tests only, as an independent reader.
 - **Decided by**: overseer, 2026-12-24.
+
+### D-021. A version belongs to the commit it was published from
+
+- **Context**: a release has three steps that can fail apart: the crate, the tag and the GitHub release. 0.0.1 was published before tags existed, so comparing only version numbers would have tagged a later commit as 0.0.1.
+- **Choice**: `cargo publish` records the commit inside the crate. The release workflow reads it from crates.io, and only that commit can be tagged as the version or finish its release. Every other commit with the same version does nothing, and says so. The crate goes first, because it is the step that cannot be undone, and the release appears complete or not at all.
+- **Decided by**: overseer, 2026-12-24.
+
+### D-022. How the binaries are built
+
+- **Choice**: static musl on Linux, so that they run on old and minimal distributions. A static C runtime on Windows, so that nothing else has to be installed. macOS 10.12 on Intel and 11.0 on Apple Silicon at the oldest, which are Rust's own limits. The Apple Silicon binary is cross-compiled on Intel (D-009), and its signature is checked.
+- **Actions**: extends D-007 with `actions/upload-artifact` and `actions/download-artifact`, from GitHub itself and pinned. Jobs cannot pass files without them.
+- **Rehearsal**: pull requests that change how the binaries are built, which includes every version change, run the same jobs as a release, without credentials.
+- **Decided by**: overseer, 2026-12-24.
+
+### D-023. Check Apple Silicon and installing outside CI and Release
+
+- **Choice**: `macos-arm64.yml` runs the tests on Apple Silicon, and `after-release.yml` runs every released binary and `gh extension install` on six platforms. Neither can block a merge or hold up a release, because GitHub is short of arm64 macOS runners (D-009). A job that never gets a runner shows as queued or cancelled, never as passed. Session reports say whether these ran.
+- **How it starts**: `workflow_run`, because a release made with `GITHUB_TOKEN` starts no other event, and starting it directly would need another permission.
 
 ### D-024. The default limits, tested on real repositories
 
@@ -143,5 +161,7 @@ The starting decisions are in [spec.md](spec.md). This file records what has bee
 ### D-025. Report a text once, and do not call a personal import a mistake
 
 - **Context**: in the same sample, 77 of 239 errors repeated a text that already had one, because CLAUDE.md is often a symlink to AGENTS.md or only imports it. The advice for those, to put backticks around the import, would have broken them. All four imports reported as missing were files that Git ignores on purpose, such as `CLAUDE.local.md`.
-- **Choice**: an entry file that would be within its limit without another entry file, which is over its own limit and at least as strictly limited, gets no error. The error of the other file names it, and JSON lists both under `files`. A missing import that Git ignores is a note.
+- **Choice**: a file over its limit gets no error of its own if it is a link to, or loads, another file that has an error, its limit is no stricter, and it would be within its limit without that file. The error of the other file names it, and JSON lists both under `files`. Copies of a text get an error each, because each has to be edited. A missing import that Git ignores is a note.
+- **Asking Git**: `git check-ignore --no-index`, once for all missing imports. With the index, one path inside a submodule makes Git refuse them all. It runs no program (E-018).
+- **Tests changed**: `the_target_is_measured` in `links_checked_out_as_files` expects one error that names the other three files, instead of four. `files_outside_the_repository_are_named_but_not_read` also expects the advice to correct the path. Tests of the note about large files have sizes to match 25,000 tokens (D-024).
 - **Decided by**: overseer, 2026-12-24.

@@ -1,0 +1,39 @@
+name: macOS arm64
+
+# Runs the tests on Apple Silicon, the Mac that most people have. GitHub is short
+# of these runners (D-009), so this is its own workflow: a job that waits for hours
+# holds up neither CI nor a release. Do not make it a required check until its
+# queue is reliable.
+#
+# While no runner is free, the job stays "Queued". GitHub may give up on it, as it
+# did after 15 minutes on 2026-12-24. The job then shows as cancelled and the run
+# as failed, although no test ran. timeout-minutes makes no difference, because it
+# only counts once a job has started. The check is green only if the tests passed.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Only the newest commit is worth a runner, on main too.
+concurrency:
+  group: macos-arm64-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Tests on macOS arm64
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --no-self-update --profile minimal
+      - run: cargo +stable test --locked

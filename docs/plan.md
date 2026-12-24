@@ -71,7 +71,7 @@ Every part keeps the output rules in the specification: a passing check prints o
 
 ## Part 4: findings, `--strict` and `--json`
 
-**Status**: in progress
+**Status**: done
 
 **Goal**: the report has its final shape for v0.1.0.
 
@@ -98,7 +98,7 @@ Every part keeps the output rules in the specification: a passing check prints o
 
 ## Part 5: the full release workflow
 
-**Status**: todo
+**Status**: done
 
 **Goal**: merging a version change builds binaries for six platforms, tags, creates the GitHub release and publishes the crate in one run.
 
@@ -128,7 +128,7 @@ Every part keeps the output rules in the specification: a passing check prints o
 
 **Changes**
 
-- Report one text once (D-025). An entry file that is over its limit only because it is, or loads, another entry file that is itself over gets no error of its own. The error of the other file names it. This was a third of all errors in the sample.
+- Report one text once (D-025). A file that is over its limit only because it is, or loads, another file that is itself over gets no error of its own. The error of the other file names it. This was a third of all errors in the sample.
 - An import that is missing but that Git ignores is a note that it may exist on other machines, not a warning (D-025). All four missing imports in the sample were personal files such as `@CLAUDE.local.md`.
 - An import that leads out of the repository also says to correct the path if it should be inside.
 - The note about large files starts at 25,000 tokens and leaves out changelogs (D-024).
@@ -139,4 +139,4 @@ Every part keeps the output rules in the specification: a passing check prints o
 
 **Acceptance criteria**: v0.1.0 is on crates.io and the releases page, and phase 1 is summarised in `docs/completed_plan.md`.
 
-**Existing tests affected**: any that expect an error for each of two entry files that share one text that is over, or the 10,000 placeholder. Record each in D-025.
+**Existing tests affected**: those listed in D-025.

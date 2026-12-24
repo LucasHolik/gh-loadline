@@ -15,7 +15,8 @@ Loadline is one Rust crate that builds one binary, `loadline`. It has no library
 | `src/config.rs` | Reads `loadline.toml`, holds the defaults, and decides which limit applies to a file (D-017). The only module that knows the format or the precedence rule. | `Config::load(&Repo)`, `limit_for(&FilePath) -> Option<Limit>`, `findings()`, `has_file()` |
 | `src/entry.rs` | The names of the files that agents load without being asked, and which of them follow imports. | `NAMES`, `COPILOT_FILE`, `loads_imports(path)` |
 | `src/imports.rs` | Finds everything an agent loads with an entry file, by following `@path` imports (D-015). Reads each file once per run. | `Imports::new(&Repo)`, `follow(entry) -> Result<Load, ReadError>`. `Load` has the files counted, those not counted and why, those too large to read, and `tokens()`. |
-| `src/repo.rs` | The only module that runs Git or reads the repository's files. Finds the working tree, lists its files, and refuses to read anything outside it. It reads at most 10 MiB of a file. Its `git()` function holds the protections that stop Git running programs named by the repository (E-018). | `Repo::discover()`, `Repo::files() -> &[FilePath]`, `Repo::locate(path) -> Result<FilePath, ReadError>` for the real file after symlinks, `Repo::read(path) -> Result<Vec<u8>, ReadError>`, `Repo::size(path)`, `Repo::git_warnings()`. `FilePath` displays as text that is safe to print. |
+| `src/repeats.rs` | Finds files that are over their limits only because of another file that is too, so that one text gets one error (D-025). | `find(&Repo, &Imports, &[Over])`, which gives for each file the one whose error covers it, if any. |
+| `src/repo.rs` | The only module that runs Git or reads the repository's files. Finds the working tree, lists its files, and refuses to read anything outside it. It reads at most 10 MiB of a file. Its `git()` function holds the protections that stop Git running programs named by the repository (E-018). | `Repo::discover()`, `Repo::files() -> &[FilePath]`, `Repo::locate(path) -> Result<FilePath, ReadError>` for the real file after symlinks, `Repo::read(path) -> Result<Vec<u8>, ReadError>`, `Repo::size(path)`, `Repo::git_warnings()`, `Repo::are_ignored(paths)`. `FilePath` displays as text that is safe to print. |
 | `src/tokens.rs` | Estimates tokens the same way on every platform (D-004). | `estimate(&[u8]) -> usize` |
 | `src/text.rs` | Makes text from outside safe to print, and formats numbers. | `printable(&str)`, `is_unsafe(char)`, `thousands(usize)` |
 
@@ -29,5 +30,8 @@ The files in `tests/` run the built binary. `tests/common/mod.rs` provides `Sand
 
 ## Workflows
 
-- `.github/workflows/ci.yml`: formatting, clippy, the minimum Rust version, tests on Linux, macOS and Windows, and Loadline's own check of this repository, for every PR.
-- `.github/workflows/release.yml`: publishes the crate when a push to main brings a version that crates.io lacks (D-010).
+- `ci.yml`: formatting, clippy, the minimum Rust version, tests on Linux, macOS and Windows, and Loadline's own check of this repository, for every PR. By our own rule, all of it must pass before a merge.
+- `binaries.yml`: builds and smoke tests the binaries for six platforms (D-022). `release.yml` calls it, and PRs that change how the binaries are built, including every version change, run it as a rehearsal.
+- `release.yml`: when a push to main brings a version that crates.io lacks, tests it, builds the binaries, publishes the crate, then creates the tag and the GitHub release (D-010, D-021). `.github/scripts/published-commit.sh` tells it which commit a version came from.
+- `after-release.yml`: installs a new release on six platforms the way users do. It holds nothing up.
+- `macos-arm64.yml`: the tests on Apple Silicon, whenever GitHub has a runner. It holds nothing up (D-023).

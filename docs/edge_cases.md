@@ -32,7 +32,7 @@ Phase numbers say when each one is expected to be handled.
 - **E-031. Untracked files in a folder that cannot be read.** Git leaves them out with only a warning. Whatever Git prints while it succeeds is passed on as a note, without relying on its words. Handled: `a_folder_that_cannot_be_read_is_noted`, `an_ignore_file_that_cannot_be_read_is_noted`.
 - **E-032. A path through a folder link that Windows checked out as a file.** Reported as broken rather than followed. Not handled, low priority.
 - **E-033. An untracked pipe or socket named like an entry file.** Git never lists one, so it is ignored. A tracked one is a problem: `something_other_than_a_file_is_a_problem`.
-- **E-034. A partial clone that lacks a `.gitignore` object.** Older Git stops, giving exit code 2. Newer Git (2.55) treats the file as absent and says nothing, so an entry file that it would have re-included can be missed. Fetching it would break E-018. Not handled, low priority.
+- **E-034. A partial clone that lacks a `.gitignore` object.** Older Git stops, giving exit code 2. Newer Git (2.55) treats the file as absent and says nothing, so an entry file that it would have re-included can be missed. Fetching it would break E-018. It happens in a sparse checkout without cone mode that leaves out the `.gitignore` at the top. Not handled, low priority.
 - **E-035. A hook run by `git --work-tree=... commit`.** Git passes `GIT_WORK_TREE=.`, so a hook that changes folder checks only that folder. Not handled, phase 3.
 - **E-036. Symlinks to network paths on Windows.** Refused, but only after Windows has resolved them, so the server may be contacted. From reading the code, not tested. Not handled, low priority.
 - **E-037. A path in the index whose letter case differs from the disk on Windows.** A link checked out as a file could be missed and underestimated. From reading the code, not tested. Not handled, low priority.
@@ -67,8 +67,19 @@ Phase numbers say when each one is expected to be handled.
 
 ## From real repositories
 
-- **E-060. Entry files that share one text.** Reported once (D-025).
-- **E-061. A missing import that Git ignores.** A note, because it may exist on other machines (D-025).
+- **E-060. Files that share one text.** Reported once (D-025). Handled: the tests in `tests/repeats.rs`. Files that import one long file with no limit of its own still get an error each, until that file is given a limit.
+- **E-061. A missing import that Git ignores.** A note, because it may exist on other machines (D-025). A person's own ignore file counts, so it can be a note for them and a warning in CI. Handled: the tests about ignored files in `tests/check.rs`, such as `a_missing_file_beyond_a_link_may_be_ignored`.
 - **E-062. AGENTS.md inside a skill, a template or vendored code.** Checked like any other, though agents may never load it. A key such as `".agents/**/AGENTS.md"` can set its own limit. Not handled further, low priority.
 - **E-063. An entry file in the wrong case, such as `claude.md`.** Not checked, without a word. Agents find it on macOS and Windows but not on Linux. Not handled, low priority.
 - **E-064. Skills, rules and commands, such as `SKILL.md`.** Not checked by default. `SKILL.md` was in 188 of 309 repositories, and is the best candidate for a new default. Any of them can have a limit in `loadline.toml`.
+
+## Releases
+
+- **E-050. A release that fails half way.** Re-running the failed jobs, or all jobs, finishes it, and changes nothing if it is complete (D-021). Handled in `release.yml`, and tried against stand-ins for crates.io and GitHub. No committed test.
+- **E-051. A half-finished release after the workflow files on main have changed.** GitHub does not let a workflow tag a commit whose workflow files differ from those on main. The error says to push the tag by hand or release a new version. Do not merge workflow changes until a release has finished.
+- **E-052. No free runner for Apple Silicon.** The job waits, holding nothing up. GitHub may give up on it after 15 minutes or more, and then shows the job as cancelled and the run as failed, though no test ran (D-023). Handled: its own workflows, which say so.
+- **E-053. A pre-release version.** Marked as one on GitHub, so gh does not install it, and `after-release.yml` does not check it. Not handled further, no plan to.
+- **E-054. An older release finished after a newer one.** It does not become the latest, which is what gh installs, and `after-release.yml` does not check it. Handled in `release.yml`.
+- **E-055. crates.io answering with an index from before a publish.** It may be ten minutes old. A second commit with the same version then does nothing if the release exists. If only the tag exists, it stops, and says to wait before deleting the tag. If neither shows yet, the run goes on until crates.io refuses the duplicate. Handled in `release.yml`.
+- **E-056. Two version changes merged close together.** GitHub keeps only the newest waiting run, so the older version may be skipped. The newer one is released as usual. Not handled, no plan to.
+- **E-057. 0.0.1 has no tag, release or binaries.** It was published before the workflow could make them, and never will have.
