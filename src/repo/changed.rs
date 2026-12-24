@@ -10,7 +10,8 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 
 use super::{
-    DiscoverError, FilePath, Repo, git, lines, ls_files, path_from_bytes, records, run_git,
+    DiscoverError, FilePath, Repo, git, is_on_network, lines, ls_files, path_from_bytes, records,
+    run_git,
 };
 use crate::text::{count, list, list_in_words, printable};
 
@@ -51,6 +52,8 @@ struct Reference {
 struct Base {
     commit: String,
     description: String,
+    /// What a comparison with this commit leaves out or gets wrong.
+    gap: Option<String>,
 }
 
 impl Repo {
@@ -123,41 +126,62 @@ impl Repo {
         gaps: &mut Vec<String>,
     ) -> Result<(), DiscoverError> {
         let output = ls_files(&["-v"])?;
-        let mut skipped = Vec::new();
+        let mut unknown = Vec::new();
+        let mut options = BTreeSet::new();
+        let mut left_out = Vec::new();
         for record in records(&output.stdout) {
             // Each record is "<tag> <path>". The tag is in lower case for "assume
-            // unchanged", and is an S for "skip the working tree", with which
-            // files outside a sparse checkout are absent on purpose.
+            // unchanged", and is an S for "skip the working tree", or both.
             let [tag, b' ', path @ ..] = record else {
                 continue;
             };
-            let is_sparse = tag.eq_ignore_ascii_case(&b's');
-            if !tag.is_ascii_lowercase() && !is_sparse {
+            let is_assumed = tag.is_ascii_lowercase();
+            let is_skipped = tag.eq_ignore_ascii_case(&b's');
+            if !is_assumed && !is_skipped {
                 continue;
             }
             let Some(path) = path_from_bytes(path) else {
                 continue;
             };
-            if self.deleted.contains(&path) {
-                if !is_sparse {
-                    paths.insert(FilePath(path));
-                }
-            } else {
-                skipped.push(FilePath(path));
+            // These also hold submodules, and files that have become folders.
+            let is_gone = self.deleted.contains(&path)
+                && (is_on_network(&path) || !self.root.join(&path).is_dir());
+            let path = FilePath(path);
+            if is_gone && is_skipped {
+                left_out.push(path);
+            } else if is_gone {
+                paths.insert(path);
+            } else if !paths.contains(&path) {
+                unknown.push(path);
+                options.extend(is_assumed.then_some("--no-assume-unchanged"));
+                options.extend(is_skipped.then_some("--no-skip-worktree"));
             }
         }
-        skipped.retain(|path| !paths.contains(path));
-        if !skipped.is_empty() {
+        // A sparse checkout leaves files out on purpose, and marks them like this.
+        if !left_out.is_empty() && !is_sparse_checkout() {
+            paths.extend(left_out);
+        }
+        if !unknown.is_empty() {
+            // Git applies only the first of these options in one command.
+            let commands: Vec<_> = options
+                .iter()
+                .map(|option| format!("`git update-index {option} <file>`"))
+                .collect();
             gaps.push(format!(
                 "Changes that are not staged are not included for {}, because Git was told to \
-                 assume that nothing changes there: {}. Undo that with `git update-index \
-                 --no-assume-unchanged --no-skip-worktree <file>`.",
-                count(skipped.len(), "file"),
-                list(&skipped, FilePath::to_string)
+                 assume that nothing changes there: {}. Undo that with {}.",
+                count(unknown.len(), "file"),
+                list(&unknown, FilePath::to_string),
+                commands.join(" and ")
             ));
         }
         Ok(())
     }
+}
+
+fn is_sparse_checkout() -> bool {
+    read_config(&["--type=bool", "--get", "core.sparseCheckout"])
+        .is_ok_and(|value| value.trim_ascii() == b"true")
 }
 
 /// Compares the index with the best commit that Git can read, and describes that
@@ -166,8 +190,15 @@ fn compare_with_commits(
     head: &str,
     gaps: &mut Vec<String>,
 ) -> Result<Option<(Output, String)>, DiscoverError> {
-    for base in [find_base(head, gaps)?, Some(last_commit(head))] {
-        let Some(base) = base else { continue };
+    let mut bases = Vec::from_iter(find_base(head, gaps)?);
+    if bases.iter().all(|base| base.commit != head) {
+        bases.push(Base {
+            commit: head.to_owned(),
+            description: "the last commit".to_owned(),
+            gap: Some("Changes in the commits of this branch are not included.".to_owned()),
+        });
+    }
+    for base in bases {
         // With --cached, this reads no file on disk. The option for submodules
         // beats any setting that would leave them out.
         let output = run_git(&[
@@ -181,9 +212,7 @@ fn compare_with_commits(
             "--",
         ])?;
         if output.status.success() {
-            if base.commit == head && !gaps.is_empty() {
-                gaps.push("Changes in the commits of this branch are not included.".to_owned());
-            }
+            gaps.extend(base.gap);
             return Ok(Some((output, base.description)));
         }
         gaps.push(format!(
@@ -196,35 +225,44 @@ fn compare_with_commits(
     Ok(None)
 }
 
-fn last_commit(head: &str) -> Base {
-    Base {
-        commit: head.to_owned(),
-        description: "the last commit".to_owned(),
-    }
-}
-
 /// The commit where this branch left the default branch, or the nearest thing to
 /// it. If there is none, `gaps` says why.
 fn find_base(head: &str, gaps: &mut Vec<String>) -> Result<Option<Base>, DiscoverError> {
     // One line for each. No name can contain a new line or a zero byte.
     let format = "--format=%(objectname)%00%(HEAD)%00%(symref)%00%(refname)";
     let listed = run_git(&["for-each-ref", format, "refs/heads", "refs/remotes"])?;
+    if !listed.status.success() {
+        gaps.push(format!(
+            "The default branch is not known, because Git could not list the branches: {}",
+            explain(&listed)
+        ));
+        return Ok(None);
+    }
+    // Git leaves out a branch that it cannot read, and goes on.
+    if !listed.stderr.trim_ascii().is_empty() {
+        gaps.push(format!(
+            "The wrong branch may have been taken as the default one, because Git said while \
+             listing them: {}",
+            explain(&listed)
+        ));
+    }
     let references = parse_references(&String::from_utf8_lossy(&listed.stdout));
     let defaults = default_branches(&references);
     let Some(first) = defaults.first() else {
         gaps.push(format!(
-            "No default branch was found: no remote has a HEAD, and there is no {}. If origin has \
-             one, run `git remote set-branches --add origin <branch>`, `git fetch origin` and `git \
-             remote set-head origin <branch>`.",
-            BRANCHES.join(", ")
+            "No default branch was found: no remote has a HEAD, and there is no {}.{}",
+            BRANCHES.join(", "),
+            advise_fetching_a_default_branch()
         ));
         return Ok(None);
     };
-    let names = list_in_words(&defaults, |branch| branch.short_name());
+    let name = first.short_name();
     if first.is_current {
-        let mut base = last_commit(head);
-        base.description = format!("the last commit, because {names} is the default branch");
-        return Ok(Some(base));
+        return Ok(Some(Base {
+            commit: head.to_owned(),
+            description: format!("the last commit, because {name} is the default branch"),
+            gap: None,
+        }));
     }
 
     // Only hashes are given to Git, so no name can be read as an option or as
@@ -236,12 +274,29 @@ fn find_base(head: &str, gaps: &mut Vec<String>) -> Result<Option<Base>, Discove
     if answer.status.success() {
         let commit = first_line(&answer.stdout);
         let short = commit.get(..10).unwrap_or(&commit);
+        let (mut sharing, mut lacking) = (Vec::new(), Vec::new());
+        for branch in &defaults {
+            let question = ["merge-base", "--is-ancestor", &commit, &branch.commit];
+            if run_git(&question)?.status.code() == Some(1) {
+                lacking.push(branch.short_name());
+            } else {
+                sharing.push(branch.short_name());
+            }
+        }
+        let gap = (!lacking.is_empty()).then(|| {
+            format!(
+                "Commit {short} is not in {}, which shares at most an older one with this branch. \
+                 Changes between the two are not included.",
+                list_in_words(&lacking, String::clone)
+            )
+        });
+        let sharing = list_in_words(&sharing, String::clone);
         return Ok(Some(Base {
-            description: format!("{short}, the last commit shared with {names}"),
+            description: format!("{short}, the last commit shared with {sharing}"),
             commit,
+            gap,
         }));
     }
-    let name = first.short_name();
     let reason = if answer.status.code() == Some(1) {
         let shallow = run_git(&["rev-parse", "--is-shallow-repository"])?;
         if shallow.stdout.trim_ascii() == b"true" {
@@ -253,14 +308,39 @@ fn find_base(head: &str, gaps: &mut Vec<String>) -> Result<Option<Base>, Discove
     } else {
         explain(&answer)
     };
-    gaps.push(format!(
-        "The point where this branch left {name} is not known, so files that changed only on \
-         {name} may be listed too: {reason}"
-    ));
     Ok(Some(Base {
         commit: first.commit.clone(),
         description: format!("the latest commit of {name} in this clone"),
+        gap: Some(format!(
+            "The point where this branch left {name} is not known, so files that changed only on \
+             {name} may be listed too: {reason}"
+        )),
     }))
+}
+
+/// How to get the default branch from `origin`, or else from the first remote.
+/// Nothing if there is no remote.
+fn advise_fetching_a_default_branch() -> String {
+    // `git remote` would also list one that has settings but no address.
+    let addresses = read_config(&["--name-only", "-z", "--get-regexp", r"^remote\..*\.url$"]);
+    let addresses = String::from_utf8(addresses.unwrap_or_default()).unwrap_or_default();
+    let names: Vec<_> = addresses
+        .split('\0')
+        .filter_map(|setting| setting.strip_prefix("remote.")?.strip_suffix(".url"))
+        // People paste this into a shell, to which other characters may matter.
+        .filter(|name| {
+            let is_plain = |letter: char| letter.is_ascii_alphanumeric() || "-_./".contains(letter);
+            !name.is_empty() && !name.starts_with('-') && name.chars().all(is_plain)
+        })
+        .collect();
+    let origin = names.iter().find(|&&name| name == REMOTES[0]);
+    let Some(name) = origin.or(names.first()) else {
+        return String::new();
+    };
+    format!(
+        " If {name} has one, run `git remote set-branches --add {name} <branch>`, `git fetch \
+         {name}` and `git remote set-head {name} <branch>`."
+    )
 }
 
 /// Compares the files on disk with the index.
@@ -284,19 +364,9 @@ fn compare_files_on_disk() -> Result<Output, String> {
 
 /// Like `git()`, but with every filter in the config switched off.
 fn without_filters() -> Result<Command, String> {
-    let listed = git()
-        .args(["config", "--name-only", "-z", "--get-regexp", r"^filter\."])
-        // Names a file for this command alone to read, in place of the config
-        // that every other command uses.
-        .env_remove("GIT_CONFIG")
-        .output()
-        .map_err(|error| error.to_string())?;
-    // 1 means that there are none.
-    if !matches!(listed.status.code(), Some(0 | 1)) {
-        return Err(explain(&listed));
-    }
+    let listed = read_config(&["--name-only", "-z", "--get-regexp", r"^filter\."])?;
     // Each is "filter.<name>.<key>". The name may be empty, or have dots in it.
-    let names: BTreeSet<_> = records(&listed.stdout)
+    let names: BTreeSet<_> = records(&listed)
         .filter_map(|setting| setting.rsplitn(2, |&byte| byte == b'.').nth(1))
         .filter(|&name| name != b"filter")
         .collect();
@@ -319,6 +389,24 @@ fn without_filters() -> Result<Command, String> {
         }
     }
     Ok(command)
+}
+
+/// What `git config` prints, which is nothing if there is no such setting.
+fn read_config(question: &[&str]) -> Result<Vec<u8>, String> {
+    let output = git()
+        .arg("config")
+        .args(question)
+        // Names a file for this command alone to read, in place of the config
+        // that every other command uses.
+        .env_remove("GIT_CONFIG")
+        .output()
+        .map_err(|error| error.to_string())?;
+    // 1 means that there is none.
+    if matches!(output.status.code(), Some(0 | 1)) {
+        Ok(output.stdout)
+    } else {
+        Err(explain(&output))
+    }
 }
 
 fn parse_references(listed: &str) -> Vec<Reference> {

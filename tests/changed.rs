@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
-use common::{Sandbox, assert_failure, run, write};
+use common::{Sandbox, assert_failure, check, run, write};
 
 /// What `context --changed` found.
 #[derive(Debug)]
@@ -54,6 +54,30 @@ fn assert_gaps(changes: &Changes, expected: &[&str]) {
     for text in expected {
         let is_named = changes.gaps.iter().any(|gap| gap.contains(text));
         assert!(is_named, "{text:?} is not in {changes:?}");
+    }
+}
+
+/// The Git commands that the gaps advise, as arguments, with `<...>` filled in.
+fn advice(changes: &Changes, filled_in: &str) -> Vec<Vec<String>> {
+    let quoted = changes.gaps.iter().flat_map(|gap| gap.split('`'));
+    let commands = quoted.filter_map(|text| text.strip_prefix("git "));
+    let fill_in = |word: &str| {
+        let word = if word.starts_with('<') {
+            filled_in
+        } else {
+            word
+        };
+        word.to_owned()
+    };
+    commands
+        .map(|command| command.split(' ').map(fill_in).collect())
+        .collect()
+}
+
+fn follow(sandbox: &Sandbox, repo: &Path, advice: &[Vec<String>]) {
+    for command in advice {
+        let command: Vec<_> = command.iter().map(String::as_str).collect();
+        sandbox.git(repo, &command);
     }
 }
 
@@ -296,8 +320,65 @@ mod default_branch {
         move_default_branch(&sandbox, "upstream", "later.md");
         sandbox.git(&repo, &["reset", "--quiet", "--hard", "upstream/main"]);
         commit_file(&sandbox, &repo, "new.md");
+        assert_nearer(&changed(&sandbox, &repo), "upstream/main", "origin/main");
+
+        // The same the other way round, when work was pushed to the fork's own main.
+        sandbox.git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD~1"]);
+        sandbox.git(
+            &repo,
+            &["update-ref", "refs/remotes/upstream/main", "HEAD~2"],
+        );
+        assert_nearer(&changed(&sandbox, &repo), "origin/main", "upstream/main");
+
+        sandbox.git(
+            &repo,
+            &["update-ref", "refs/remotes/upstream/main", "HEAD~1"],
+        );
         let both = "shared with origin/main and upstream/main";
         assert_changed(&changed(&sandbox, &repo), both, &["new.md"]);
+    }
+
+    #[track_caller]
+    fn assert_nearer(changes: &Changes, nearer: &str, other: &str) {
+        let (commit, shared) = changes.compared_with.split_once(", ").unwrap();
+        assert_eq!(shared, format!("the last commit shared with {nearer}"));
+        assert_eq!(changes.paths, ["new.md"]);
+        let lacks = format!("Commit {commit} is not in {other}, which shares at most an older one");
+        assert_gaps(changes, &[&lacks]);
+        assert_eq!(changes.gaps.len(), 1, "{changes:?}");
+    }
+
+    /// As after a crash. The local branch may have commits that were not pushed.
+    #[test]
+    fn a_remote_branch_that_git_cannot_read_is_named() {
+        let sandbox = Sandbox::new();
+        let repo = clone_of(&sandbox, "main");
+        sandbox.git(&repo, &["remote", "set-head", "origin", "--delete"]);
+        commit_file(&sandbox, &repo, "first.md");
+        sandbox.git(&repo, &["branch", "--force", "main", "HEAD"]);
+        commit_file(&sandbox, &repo, "second.md");
+        sandbox.git(&repo, &["pack-refs", "--all"]);
+        write(&repo, ".git/refs/remotes/origin/main", "");
+        let changes = changed(&sandbox, &repo);
+        assert!(changes.compared_with.ends_with("shared with main"));
+        assert_eq!(changes.paths, ["second.md"]);
+        assert_gaps(&changes, &["The wrong branch", "refs/remotes/origin/main"]);
+    }
+
+    #[test]
+    fn it_is_said_if_git_cannot_list_the_branches() {
+        let sandbox = Sandbox::new();
+        let repo = clone_of(&sandbox, "main");
+        sandbox.git(&repo, &["pack-refs", "--all"]);
+        // Keeps this branch in a file of its own, so that Git finds its commit.
+        commit_file(&sandbox, &repo, "new.md");
+        let packed = repo.join(".git/packed-refs");
+        let refs = fs::read_to_string(&packed).unwrap();
+        fs::write(packed, format!("{refs}damaged\n")).unwrap();
+        write(&repo, "base.md", "changed since");
+        let changes = changed(&sandbox, &repo);
+        assert!(changes.paths.contains(&"base.md".to_owned()), "{changes:?}");
+        assert_gaps(&changes, &["Git could not list the branches: "]);
     }
 
     #[test]
@@ -339,27 +420,49 @@ mod default_branch {
         assert_gaps(&changes, &["No default branch was found", commits]);
     }
 
-    /// The advice given when none is found must work.
+    /// The advice given when none is found must work, whatever the remote is called.
     #[test]
     fn a_clone_of_one_branch_can_be_given_the_default_branch() {
+        for remote in ["origin", "company"] {
+            let sandbox = Sandbox::new();
+            clone_of(&sandbox, "development");
+            let origin = sandbox.path("origin");
+            sandbox.git(&origin, &["checkout", "--quiet", "-b", "topic"]);
+            commit_file(&sandbox, &origin, "new.md");
+            sandbox.git(&origin, &["checkout", "--quiet", "development"]);
+            let clone = ["clone", "--quiet", "--single-branch", "--branch=topic"];
+            let from = ["--origin", remote, "../origin", "../one"];
+            sandbox.git(&origin, &[&clone[..], &from[..]].concat());
+            let repo = sandbox.path("one");
+            let changes = changed(&sandbox, &repo);
+            assert_gaps(&changes, &["No default branch was found"]);
+            let advice = advice(&changes, "development");
+            assert_eq!(advice.len(), 3, "{changes:?}");
+            follow(&sandbox, &repo, &advice);
+            let expected = format!("{remote}/development");
+            assert_changed(&changed(&sandbox, &repo), &expected, &["new.md"]);
+        }
+    }
+
+    /// People paste the advice into a shell.
+    #[test]
+    fn no_command_is_advised_without_a_remote_that_has_a_plain_name() {
         let sandbox = Sandbox::new();
-        clone_of(&sandbox, "development");
-        let origin = sandbox.path("origin");
-        sandbox.git(&origin, &["checkout", "--quiet", "-b", "topic"]);
-        commit_file(&sandbox, &origin, "new.md");
-        sandbox.git(&origin, &["checkout", "--quiet", "development"]);
-        let clone = ["clone", "--quiet", "--single-branch", "--branch=topic"];
-        sandbox.git(&origin, &[&clone[..], &["../origin", "../one"]].concat());
-        let repo = sandbox.path("one");
-        assert_gaps(&changed(&sandbox, &repo), &["No default branch was found"]);
-        let branch = "development";
-        sandbox.git(
-            &repo,
-            &["remote", "set-branches", "--add", "origin", branch],
-        );
-        sandbox.git(&repo, &["fetch", "--quiet", "origin"]);
-        sandbox.git(&repo, &["remote", "set-head", "origin", branch]);
-        assert_changed(&changed(&sandbox, &repo), "origin/development", &["new.md"]);
+        let repo = repo_on(&sandbox, "repo", "feature");
+        commit_file(&sandbox, &repo, "committed.md");
+        // Some people set this for every repository, and it is not a remote.
+        sandbox.git(&repo, &["config", "remote.origin.prune", "true"]);
+        for odd in ["", "$(touch ran)", "a;b", "--all"] {
+            let changes = changed(&sandbox, &repo);
+            assert_gaps(&changes, &["No default branch was found"]);
+            assert!(advice(&changes, "main").is_empty(), "{changes:?}");
+            sandbox.git(
+                &repo,
+                &["config", &format!("remote.{odd}.url"), "../origin"],
+            );
+        }
+        let changes = changed(&sandbox, &repo);
+        assert!(advice(&changes, "main").is_empty(), "{changes:?}");
     }
 }
 
@@ -520,9 +623,59 @@ fn files_that_git_was_told_not_to_compare_are_named() {
         fs::remove_file(repo.join(gone)).unwrap();
     }
     let changes = changed(&sandbox, &repo);
-    // The other is what a sparse checkout does to a file that it leaves out.
-    assert_eq!(changes.paths, ["assumed-gone.md"]);
+    assert_eq!(changes.paths, ["assumed-gone.md", "skipped-gone.md"]);
     assert_gaps(&changes, &["2 files", "assumed.md, skipped.md"]);
+
+    // This is how a sparse checkout marks a file that it leaves out.
+    sandbox.git(&repo, &["config", "core.sparseCheckout", "true"]);
+    let changes = changed(&sandbox, &repo);
+    let left_out = "skipped-gone.md".to_owned();
+    assert!(!changes.paths.contains(&left_out), "{changes:?}");
+}
+
+const FLAGS: [&str; 2] = ["--assume-unchanged", "--skip-worktree"];
+
+/// Git applies only one of the options that undo this in each command.
+#[test]
+fn the_advice_for_files_that_git_does_not_compare_works() {
+    for flags in [&FLAGS[..1], &FLAGS[1..], &FLAGS] {
+        let sandbox = Sandbox::new();
+        let repo = clone_of(&sandbox, "main");
+        for flag in flags {
+            sandbox.git(&repo, &["update-index", flag, "base.md"]);
+        }
+        write(&repo, "base.md", "changed since");
+        let changes = changed(&sandbox, &repo);
+        assert!(changes.paths.is_empty(), "{changes:?}");
+        assert_gaps(&changes, &["1 file, ", "base.md"]);
+        let advice = advice(&changes, "base.md");
+        assert_eq!(advice.len(), flags.len(), "{changes:?}");
+        follow(&sandbox, &repo, &advice);
+        assert_changed(&changed(&sandbox, &repo), "origin/main", &["base.md"]);
+    }
+}
+
+/// Git explains at length that a folder outside a sparse checkout is there.
+#[test]
+fn a_sparse_checkout_is_not_a_gap() {
+    let sandbox = Sandbox::new();
+    let repo = clone_of(&sandbox, "main");
+    for path in ["left-out/a.md", "kept/a.md"] {
+        commit_file(&sandbox, &repo, path);
+    }
+    sandbox.git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let set = ["sparse-checkout", "set", "--cone", "--sparse-index", "kept"];
+    sandbox.git(&repo, &set);
+    assert!(!repo.join("left-out").exists());
+    assert_changed(&changed(&sandbox, &repo), "origin/main", &[]);
+
+    write(&repo, "left-out/new.md", "new");
+    write(&repo, "AGENTS.md", "text");
+    let expected = ["AGENTS.md", "left-out/new.md"];
+    assert_changed(&changed(&sandbox, &repo), "origin/main", &expected);
+    let check = check(&sandbox, &repo);
+    assert_eq!(check.code, Some(0), "{check:?}");
+    assert_eq!(check.stdout.lines().count(), 1, "{check:?}");
 }
 
 #[test]
@@ -551,6 +704,7 @@ fn a_missing_object_in_the_last_commit_leaves_the_files_on_disk() {
     let repo = repo_on(&sandbox, "repo", "main");
     commit_file(&sandbox, &repo, "base.md");
     commit_file(&sandbox, &repo, "staged.md");
+    sandbox.git(&repo, &["branch", "feature"]);
     let tree = sandbox.git(&repo, &["rev-parse", "HEAD^{tree}"]);
     let object = repo.join(".git/objects").join(&tree[..2]).join(&tree[2..]);
     // Git makes objects read-only, and Windows then refuses to remove them.
@@ -564,6 +718,30 @@ fn a_missing_object_in_the_last_commit_leaves_the_files_on_disk() {
         &changes,
         &["Git could not compare with the last commit", missing],
     );
+
+    // The same if this branch has no commits of its own. Git is asked only once.
+    sandbox.git(&repo, &["symbolic-ref", "HEAD", "refs/heads/feature"]);
+    let changes = changed(&sandbox, &repo);
+    assert_eq!(changes.compared_with, "what is staged");
+    assert_gaps(&changes, &["the last commit shared with main: ", missing]);
+    assert_eq!(changes.gaps.len(), 2, "{changes:?}");
+}
+
+/// What was wrong with the first choice no longer matters.
+#[test]
+fn only_the_commit_that_was_compared_has_its_gaps_given() {
+    let sandbox = Sandbox::new();
+    let repo = clone_of(&sandbox, "main");
+    let tree = sandbox.git(&repo, &["rev-parse", "HEAD^{tree}"]);
+    sandbox.git(&repo, &["checkout", "--quiet", "--orphan", "pages"]);
+    commit_file(&sandbox, &repo, "new.md");
+    let object = repo.join(".git/objects").join(&tree[..2]).join(&tree[2..]);
+    fs::rename(object, sandbox.path("object")).unwrap();
+    let changes = changed(&sandbox, &repo);
+    assert_eq!(changes.compared_with, "the last commit");
+    let commits = "Changes in the commits of this branch are not included.";
+    assert_gaps(&changes, &["Git could not compare with", commits]);
+    assert_eq!(changes.gaps.len(), 2, "{changes:?}");
 }
 
 /// Git goes on after this error, and reports success.
@@ -618,6 +796,27 @@ fn a_submodule_at_another_commit_is_listed_as_one_path() {
     assert_changed(&changed(&sandbox, &repo), "origin/main", &["module"]);
     sandbox.git(&repo, &["add", "--force", "module"]);
     assert_changed(&changed(&sandbox, &repo), "origin/main", &["module"]);
+}
+
+/// A submodule is a folder, like nothing else that Git tracks.
+#[test]
+fn a_submodule_that_git_was_told_not_to_compare_is_named() {
+    for flag in FLAGS {
+        let sandbox = Sandbox::new();
+        let (repo, module) = with_submodule(&sandbox);
+        commit_file(&sandbox, &module, "new.md");
+        sandbox.git(&repo, &["update-index", flag, "module"]);
+        let changes = changed(&sandbox, &repo);
+        assert!(changes.paths.is_empty(), "{flag}: {changes:?}");
+        assert_gaps(&changes, &["1 file, ", ": module. Undo"]);
+        follow(&sandbox, &repo, &advice(&changes, "module"));
+        assert_changed(&changed(&sandbox, &repo), "origin/main", &["module"]);
+
+        // Without its folder, it is a change like any other.
+        sandbox.git(&repo, &["update-index", flag, "module"]);
+        fs::rename(&module, sandbox.path("moved")).unwrap();
+        assert_changed(&changed(&sandbox, &repo), "origin/main", &["module"]);
+    }
 }
 
 /// Long ago, but not zero, because Git trusts every date if the index has that.

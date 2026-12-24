@@ -602,6 +602,9 @@ fn git() -> Command {
     for name in ["LITERAL", "GLOB", "NOGLOB", "ICASE"] {
         command.env_remove(format!("GIT_{name}_PATHSPECS"));
     }
+    // Hints are advice for people who use Git by hand, in several lines that would
+    // each look like a warning. Git before 2.46 does not know this.
+    command.env("GIT_ADVICE", "0");
     // Messages are recognised by their English text.
     command.env("LC_ALL", "C");
     // Git hooks run with GIT_DIR set. On its own, it makes Git treat the current
