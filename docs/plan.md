@@ -10,7 +10,7 @@ Tests with a time bound must leave room for the Intel macOS runner, where file s
 
 ## Part 1: read and validate records
 
-**Status**: in progress
+**Status**: done
 
 **Goal**: `check` knows the records of a repository, and names each one that is malformed.
 
@@ -42,7 +42,7 @@ Tests with a time bound must leave room for the Intel macOS runner, where file s
 
 ## Part 2: links and citations
 
-**Status**: todo
+**Status**: done
 
 **Goal**: `check` finds links and citations that lead nowhere.
 
@@ -50,7 +50,7 @@ Tests with a time bound must leave room for the Intel macOS runner, where file s
 
 - New module `src/citations.rs`: finds IDs in the text of every listed file, as whole words: a configured prefix, a hyphen and three or more digits. It reads each file once, skips binary files and those over 10 MiB, and gives the file and line of each. Part 3 uses it too.
 - `check` looks at citations, links and patterns only with a `[records]` table, so that it stays fast and quiet elsewhere. Only prefixes that have at least one record count.
-- Errors: a missing record cited in a managed document, and a broken relative link in one. Managed means a record, an entry file or a file with a limit.
+- Errors: a missing record cited in a managed document, and a broken relative link in one. Managed means a record, an entry file or a Markdown file with a limit.
 - Warnings: a missing record cited in any other file, code or not, which may be unrelated text (E-079), and code that cites a superseded decision, naming its replacement.
 - A pattern in `paths` of an open or active record that matches no file is an error. Patterns follow the rules of `[limits]` (D-017), so move that matching to where both can use it.
 - Links: use `pulldown-cmark`, which gives their places. Check only relative links to files, with percent-encoding and without the part after `#`. Leave headings, web addresses and absolute paths alone.
@@ -63,7 +63,7 @@ Tests with a time bound must leave room for the Intel macOS runner, where file s
 
 ## Part 3: `context`
 
-**Status**: todo
+**Status**: in progress
 
 **Goal**: one lookup from a path to every record that applies. This is the centre of Loadline, so give it the most care.
 

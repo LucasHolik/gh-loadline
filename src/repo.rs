@@ -34,6 +34,10 @@ pub struct Repo {
     links: HashMap<PathBuf, Vec<String>>,
     /// Paths that Git tracks, but where there is no file on disk.
     deleted: HashSet<PathBuf>,
+    /// Those of them that a sparse checkout left out.
+    left_out: Vec<FilePath>,
+    /// The folders of submodules and other nested repositories.
+    nested: Vec<PathBuf>,
     warnings: Vec<String>,
 }
 
@@ -74,12 +78,18 @@ pub enum ReadError {
     Io(io::Error),
 }
 
+/// What a path leads to, as its own path from the top.
+enum Place {
+    File(PathBuf),
+    Folder(PathBuf),
+}
+
 impl Repo {
     /// Opens the repository that contains the current folder.
     pub fn discover() -> Result<Self, DiscoverError> {
         let mut repo = Self::at(&top_level()?)
             .map_err(|error| DiscoverError::Io("open the top folder of this repository", error))?;
-        let tracked = ls_files(&["--stage"])?;
+        let tracked = ls_files(&["--stage", "-t"])?;
         let untracked = ls_files(&["--others", "--exclude-standard"])?;
         repo.add_files(&tracked.stdout, &untracked.stdout);
         repo.add_warnings(&[tracked.stderr, untracked.stderr]);
@@ -92,6 +102,8 @@ impl Repo {
             files: Vec::new(),
             links: HashMap::new(),
             deleted: HashSet::new(),
+            left_out: Vec::new(),
+            nested: Vec::new(),
             warnings: Vec::new(),
         })
     }
@@ -109,6 +121,18 @@ impl Repo {
     /// broken ones. Files in submodules and other nested repositories are not.
     pub fn files(&self) -> &[FilePath] {
         &self.files
+    }
+
+    /// Files that Git tracks and a sparse checkout left out, in no order. They are
+    /// not on disk and `files` does not have them, but they were not deleted.
+    pub fn left_out(&self) -> &[FilePath] {
+        &self.left_out
+    }
+
+    /// The folders of submodules, even if they are not here, and of other nested
+    /// repositories, in no order.
+    pub fn nested(&self) -> &[PathBuf] {
+        &self.nested
     }
 
     /// What Git said while it listed the files, although it did not fail. Each
@@ -129,21 +153,29 @@ impl Repo {
         }
     }
 
-    /// Takes in what Git lists as tracked, with `--stage`, and as untracked.
+    /// Takes in what Git lists as tracked, with `--stage -t`, and as untracked.
     fn add_files(&mut self, tracked: &[u8], untracked: &[u8]) {
         let mut files = Vec::new();
         for record in records(tracked) {
-            // Each record is "<mode> <object> <stage>\t<path>".
+            // Each record is "<tag> <mode> <object> <stage>\t<path>".
             let mut parts = record.splitn(2, |&byte| byte == b'\t');
             let entry = String::from_utf8_lossy(parts.next().unwrap_or_default());
-            let mut entry = entry.split(' ');
-            let mode = entry.next().unwrap_or_default();
+            let mut entry = entry.rsplit(' ').skip(1);
             let object = entry.next().unwrap_or_default();
+            let mode = entry.next().unwrap_or_default();
+            let is_skipped = entry.next() == Some("S");
             let Some(path) = parts.next().and_then(path_from_bytes) else {
                 continue;
             };
+            let is_submodule = mode == "160000";
+            if is_submodule {
+                self.nested.push(path.clone());
+            }
             // This leaves out submodules too, because they are folders.
             if !self.is_on_disk(&path) {
+                if is_skipped && !is_submodule {
+                    self.left_out.push(FilePath(path.clone()));
+                }
                 self.deleted.insert(path);
                 continue;
             }
@@ -155,8 +187,9 @@ impl Repo {
         }
         for path in records(untracked) {
             // Git lists a nested repository as a folder, without its files.
-            if !path.ends_with(b"/") {
-                files.extend(path_from_bytes(path).map(FilePath));
+            match path.strip_suffix(b"/") {
+                Some(folder) => self.nested.extend(path_from_bytes(folder)),
+                None => files.extend(path_from_bytes(path).map(FilePath)),
             }
         }
         // Each list from Git is nearly in this order already.
@@ -182,10 +215,18 @@ impl Repo {
     /// links that Git checked out as text files holding the target (E-008).
     /// Files over 10 MiB are refused.
     pub fn read(&self, path: impl AsRef<Path>) -> Result<Vec<u8>, ReadError> {
+        self.locate_and_read(path).map(|(_, contents)| contents)
+    }
+
+    /// Reads a file, and gives the path that `locate` does.
+    pub fn locate_and_read(
+        &self,
+        path: impl AsRef<Path>,
+    ) -> Result<(FilePath, Vec<u8>), ReadError> {
         let located = self.locate(path)?;
-        let file = File::open(self.root.join(located)).map_err(ReadError::Io)?;
+        let file = File::open(self.root.join(&located)).map_err(ReadError::Io)?;
         let size = file.metadata().map_err(ReadError::Io)?.len();
-        read_bounded(file, size)
+        Ok((located, read_bounded(file, size)?))
     }
 
     /// The size in bytes of the file that `read` would read.
@@ -199,7 +240,27 @@ impl Repo {
     /// that lead to one file give the same answer, except in a loop of links that
     /// Git checked out as text files, if somebody has edited one of them.
     pub fn locate(&self, path: impl AsRef<Path>) -> Result<FilePath, ReadError> {
-        let mut file = self.resolve(path.as_ref())?;
+        match self.follow(path.as_ref())? {
+            Place::File(file) => Ok(FilePath::from_the_top(&file)),
+            Place::Folder(_) => Err(ReadError::Folder),
+        }
+    }
+
+    /// Finds the folder that a path leads to, after following symlinks in the same
+    /// way. Nothing if it is not a folder.
+    pub fn locate_folder(&self, path: impl AsRef<Path>) -> Result<Option<FilePath>, ReadError> {
+        Ok(match self.follow(path.as_ref())? {
+            Place::Folder(folder) => Some(FilePath::from_the_top(&folder)),
+            Place::File(_) => None,
+        })
+    }
+
+    /// Follows any symlinks, including those checked out as text files.
+    fn follow(&self, path: &Path) -> Result<Place, ReadError> {
+        let mut file = match self.resolve(path)? {
+            Place::File(file) => file,
+            folder => return Ok(folder),
+        };
         let mut followed = HashSet::new();
         // Real symlinks are resolved by now, so if Git tracks this file as one,
         // it is a stand-in, or somebody has replaced the link with a file.
@@ -216,32 +277,31 @@ impl Repo {
             };
             let target = file.parent().unwrap_or(Path::new("")).join(target);
             followed.insert(file.clone());
-            let next = self.resolve(&target).and_then(|next| {
-                if followed.len() > MAX_LINKS || followed.contains(&next) {
+            let next = match self.resolve(&target) {
+                Ok(Place::File(next)) => {
+                    if followed.len() <= MAX_LINKS && !followed.contains(&next) {
+                        file = next;
+                        continue;
+                    }
                     let reason = "too many levels of symbolic links";
-                    return Err(ReadError::Io(io::Error::other(reason)));
+                    Err(ReadError::Io(io::Error::other(reason)))
                 }
-                Ok(next)
-            });
-            match next {
-                Ok(next) => file = next,
-                // If this leads nowhere, only a file that still matches what Git
-                // recorded is a link. Anything else is the file's own text.
-                Err(error) if objects.iter().any(|object| holds(object, &contents)) => {
-                    return Err(match error {
-                        ReadError::Missing => ReadError::BrokenLink,
-                        error => error,
-                    });
-                }
-                Err(_) => break,
+                Err(ReadError::Missing) => Err(ReadError::BrokenLink),
+                other => other,
+            };
+            // If this leads to no file, only one that still matches what Git
+            // recorded is a link. Anything else is the file's own text.
+            if objects.iter().any(|object| holds(object, &contents)) {
+                return next;
             }
+            break;
         }
-        Ok(FilePath::from_the_top(&file))
+        Ok(Place::File(file))
     }
 
-    /// Whether Git ignores each of these paths, given like those for `read`, at
-    /// which `locate` found nothing. As for Git, a tracked file is not ignored.
-    /// If Git cannot say, none is.
+    /// Whether Git ignores each of these paths, given like those for `read`, that
+    /// `files` does not have. As for Git, a tracked file is not ignored. If Git
+    /// cannot say, none is.
     pub fn are_ignored(&self, paths: &[&Path]) -> Vec<bool> {
         let questions: Vec<_> = paths
             .iter()
@@ -274,8 +334,8 @@ impl Repo {
             .collect()
     }
 
-    /// Where a file that does not exist would be, as a path from the top, after
-    /// following the symlinks to its folder. Git stops at a path that goes
+    /// Where a file that Git does not list is, or would be, as a path from the top,
+    /// after following the symlinks to its folder. Git stops at a path that goes
     /// through one. Nothing if Git tracks the file, or it would be outside.
     fn locate_absent(&self, path: &Path) -> Option<PathBuf> {
         let exists = |part: &&Path| fs::metadata(self.root.join(part)).is_ok();
@@ -287,13 +347,22 @@ impl Repo {
         {
             return None;
         }
+        // Git also stops at a path that goes through a broken link.
+        let mut parts = rest.iter();
+        let next = self
+            .root
+            .join(folder)
+            .join(parts.next().unwrap_or_default());
+        if parts.next().is_some() && next.symlink_metadata().is_ok() {
+            return None;
+        }
         let folder = self.root.join(folder).canonicalize().ok()?;
         let absent = folder.strip_prefix(&self.root).ok()?.join(rest);
         (!self.deleted.contains(&absent)).then(|| FilePath::from_the_top(&absent).0)
     }
 
-    /// Follows any real symlinks to a file, and gives its path from the top.
-    fn resolve(&self, path: &Path) -> Result<PathBuf, ReadError> {
+    /// Follows any real symlinks.
+    fn resolve(&self, path: &Path) -> Result<Place, ReadError> {
         if is_on_network(path) {
             return Err(ReadError::Outside);
         }
@@ -308,12 +377,12 @@ impl Repo {
         // Checked before opening, because opening a named pipe can wait forever.
         let kind = fs::metadata(&target).map_err(ReadError::Io)?;
         if kind.is_dir() {
-            return Err(ReadError::Folder);
+            return Ok(Place::Folder(from_the_top.to_owned()));
         }
         if !kind.is_file() {
             return Err(ReadError::NotAFile);
         }
-        Ok(from_the_top.to_owned())
+        Ok(Place::File(from_the_top.to_owned()))
     }
 
     /// Finds out why nothing is at a path, from the longest part of it that
@@ -592,6 +661,9 @@ fn git() -> Command {
     let mut command = Command::new("git");
     // Git asks this program which files have changed.
     command.args(["-c", "core.fsmonitor=false"]);
+    // A newer Git would say how to work faster in a sparse checkout, which
+    // is not a warning about the repository.
+    command.args(["-c", "advice.sparseIndexExpanded=false"]);
     // In a partial clone, Git fetches objects it lacks, and the config can name
     // programs for that, such as `remote.<name>.uploadpack`. This stops it, but
     // Git 2.44.0 and other old versions ignore it. The rest is for them.
@@ -642,7 +714,7 @@ fn path_from_git(line: &[u8]) -> Result<PathBuf, DiscoverError> {
 
 /// Turns the bytes that Git uses for a path into a path. Unix allows any bytes.
 #[cfg(unix)]
-fn path_from_bytes(path: &[u8]) -> Option<PathBuf> {
+pub fn path_from_bytes(path: &[u8]) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     Some(PathBuf::from(std::ffi::OsStr::from_bytes(path)))
 }
@@ -650,20 +722,20 @@ fn path_from_bytes(path: &[u8]) -> Option<PathBuf> {
 /// Turns the bytes that Git uses for a path into a path. They are UTF-8,
 /// whatever the code page, and no file here can have a name that is not.
 #[cfg(not(unix))]
-fn path_from_bytes(path: &[u8]) -> Option<PathBuf> {
+pub fn path_from_bytes(path: &[u8]) -> Option<PathBuf> {
     std::str::from_utf8(path).ok().map(PathBuf::from)
 }
 
 /// The opposite of `path_from_bytes`.
 #[cfg(unix)]
-fn path_to_bytes(path: &Path) -> Option<&[u8]> {
+pub fn path_to_bytes(path: &Path) -> Option<&[u8]> {
     use std::os::unix::ffi::OsStrExt;
     Some(path.as_os_str().as_bytes())
 }
 
 /// The opposite of `path_from_bytes`.
 #[cfg(not(unix))]
-fn path_to_bytes(path: &Path) -> Option<&[u8]> {
+pub fn path_to_bytes(path: &Path) -> Option<&[u8]> {
     path.to_str().map(str::as_bytes)
 }
 
@@ -735,6 +807,23 @@ mod tests {
         );
         let files: Vec<_> = repo.files().iter().map(FilePath::to_string).collect();
         assert_eq!(files, [r"a\tb", "both.md", "docs/a file.md", "new.md"]);
+    }
+
+    /// E-067. A file that somebody deleted is not one of them, even in a sparse
+    /// checkout.
+    #[test]
+    fn knows_what_a_sparse_checkout_left_out() {
+        let (_folder, mut repo) = sandbox();
+        repo.add_files(
+            b"H 100644 a1 0\tgone.md\0\
+              S 100644 a2 0\tleft/a b.md\0\
+              S 100644 a3 0\tdocs/a file.md\0\
+              S 160000 a4 0\tmodule\0",
+            b"",
+        );
+        let shown = |paths: &[FilePath]| paths.iter().map(FilePath::to_string).collect::<Vec<_>>();
+        assert_eq!(shown(repo.left_out()), ["left/a b.md"]);
+        assert_eq!(shown(repo.files()), ["docs/a file.md"]);
     }
 
     /// E-031. Git runs twice, and may say the same each time.

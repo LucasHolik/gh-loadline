@@ -57,6 +57,12 @@ pub enum Kind {
     RecordTitleCut,
     RecordNotChecked,
     RecordFolderEmpty,
+    PatternMatchesNothing,
+    LinkBroken,
+    CitationMissingInDocument,
+    CitationMissingElsewhere,
+    CitationSuperseded,
+    CitationsNotChecked,
 }
 
 /// One thing that was found, and what to do about it.
@@ -140,6 +146,12 @@ impl Kind {
             Self::RecordTitleCut => (Warning, "record-title-cut"),
             Self::RecordNotChecked => (Note, "record-not-checked"),
             Self::RecordFolderEmpty => (Note, "record-folder-empty"),
+            Self::PatternMatchesNothing => (Error, "pattern-matches-nothing"),
+            Self::LinkBroken => (Error, "link-broken"),
+            Self::CitationMissingInDocument => (Error, "citation-missing-in-document"),
+            Self::CitationMissingElsewhere => (Warning, "citation-missing-elsewhere"),
+            Self::CitationSuperseded => (Warning, "citation-superseded"),
+            Self::CitationsNotChecked => (Note, "citations-not-checked"),
         }
     }
 }
@@ -352,6 +364,12 @@ mod tests {
             Warning RecordTitleCut "record-title-cut",
             Note RecordNotChecked "record-not-checked",
             Note RecordFolderEmpty "record-folder-empty",
+            Error PatternMatchesNothing "pattern-matches-nothing",
+            Error LinkBroken "link-broken",
+            Error CitationMissingInDocument "citation-missing-in-document",
+            Warning CitationMissingElsewhere "citation-missing-elsewhere",
+            Warning CitationSuperseded "citation-superseded",
+            Note CitationsNotChecked "citations-not-checked",
         }
         let names = Severity::ALL.map(Severity::name);
         assert_eq!(names, ["error", "warning", "note"]);

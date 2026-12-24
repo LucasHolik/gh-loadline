@@ -13,6 +13,7 @@ use crate::findings::{Finding, Findings, Kind, Severity};
 use crate::imports::{Imports, Load, NotCounted, Reason};
 use crate::json::{self, Value};
 use crate::records::Records;
+use crate::references;
 use crate::repeats::{self, Over};
 use crate::repo::{FilePath, ReadError, Repo};
 use crate::text::{count, list, list_in_words, mebibytes, printable, thousands};
@@ -60,8 +61,8 @@ struct OverLimit {
 }
 
 /// Checks every file in the repository that has a limit, and adds what was found
-/// about its records. With `strict`, warnings
-/// fail the check.
+/// about its records, and about links and citations. With `strict`, warnings fail
+/// the check.
 pub fn run(repo: &Repo, config: &Config, records: &Records, strict: bool) -> Report {
     let mut report = Report {
         findings: Findings::default(),
@@ -116,6 +117,9 @@ pub fn run(repo: &Repo, config: &Config, records: &Records, strict: bool) -> Rep
     add_found(&mut report.findings, repo, &imports, found);
     for finding in records.findings() {
         report.findings.add(finding.clone());
+    }
+    for finding in references::check(repo, config, records) {
+        report.findings.add(finding);
     }
     for warning in repo.git_warnings() {
         report.findings.add(Finding::new(

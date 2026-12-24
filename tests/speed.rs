@@ -74,6 +74,8 @@ fn five_thousand_records_are_checked_quickly() {
         );
         write(&repo, format!("docs/decisions/D-{number}-x.md"), text);
     }
+    // For the pattern of the only record that is not retired.
+    write(&repo, format!("src/{last}/x.rs"), "x");
     sandbox.commit(&repo);
     let mut times = [Duration::ZERO; 6].map(|_| {
         let started = Instant::now();
@@ -87,4 +89,86 @@ fn five_thousand_records_are_checked_quickly() {
         times[0], times[5]
     );
     assert!(times[2] < MOST, "{times:?}");
+}
+
+#[test]
+#[ignore = "a benchmark, which writes 5,000 files and needs a computer that is not busy"]
+fn citations_and_links_in_five_thousand_files_are_checked_quickly() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    write(&repo, "loadline.toml", "version = 1\n[records]\n");
+    let line = "    let non_goal = well - known(1, 2, 3); // a comment\n";
+    for number in 0..5_000 {
+        let id = 1_000 + number % 500;
+        let folder = format!("src/part{}", number % 40);
+        let (path, text) = match number {
+            0..500 => {
+                let start = format!(
+                    "---\nid: D-{id}\ntitle: Decision\nstatus: accepted\npaths:\n  - {folder}/**\n---\n"
+                );
+                let body = format!("[x](D-{id}-x.md) and D-{id}, but not `D-9999`.\n");
+                (
+                    format!("docs/decisions/D-{id}-x.md"),
+                    start + &body.repeat(10),
+                )
+            }
+            _ => {
+                let extension = if number % 6 == 0 { "md" } else { "rs" };
+                let text = format!("// See D-{id}.\n{}", line.repeat(20 + number % 300));
+                (format!("{folder}/{number}.{extension}"), text)
+            }
+        };
+        write(&repo, path, text);
+    }
+    sandbox.commit(&repo);
+    let mut times = [Duration::ZERO; 6].map(|_| {
+        let started = Instant::now();
+        let run = check(&sandbox, &repo);
+        assert!(run.stdout.starts_with("ok: docs/decisions/"), "{run:?}");
+        started.elapsed()
+    });
+    times.sort_unstable();
+    eprintln!(
+        "a check of 5,000 files with 500 records took {:?} to {:?}",
+        times[0], times[5]
+    );
+    assert!(times[2] < MOST, "{times:?}");
+}
+
+/// Every file cites every record in one long chain, all of which the last replaced.
+#[test]
+#[ignore = "a benchmark, which writes 5,000 files and needs a computer that is not busy"]
+fn citations_of_five_thousand_superseded_records_are_checked_quickly() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    write(&repo, "loadline.toml", "version = 1\n[records]\n");
+    let last = 5_999;
+    let mut all = String::new();
+    for number in 1_000..=last {
+        let status = if number == last {
+            "accepted"
+        } else {
+            "superseded"
+        };
+        let supersedes = if number > 1_000 {
+            format!("D-{}", number - 1)
+        } else {
+            String::new()
+        };
+        let text = format!(
+            "---\nid: D-{number}\ntitle: x\nstatus: {status}\nsupersedes: {supersedes}\n---\n"
+        );
+        write(&repo, format!("docs/decisions/D-{number}.md"), text);
+        all.push_str(&format!("// D-{number}\n"));
+    }
+    for number in 0..50 {
+        write(&repo, format!("src/{number}.rs"), &all);
+    }
+    let started = Instant::now();
+    let run = check(&sandbox, &repo);
+    let time = started.elapsed();
+    assert!(run.stdout.contains("cites D-1000, which D-5999 replaced."));
+    eprintln!("a check of 250,000 citations of superseded records took {time:?}");
+    // Finding the end of the chain for each citation takes ten times as long.
+    assert!(time < 5 * MOST, "{time:?}");
 }

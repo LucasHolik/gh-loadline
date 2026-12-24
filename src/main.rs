@@ -2,13 +2,18 @@
 //! and current.
 
 mod check;
+mod citations;
 mod config;
 mod entry;
 mod findings;
 mod frontmatter;
 mod imports;
 mod json;
+mod links;
+mod markdown;
+mod patterns;
 mod records;
+mod references;
 mod repeats;
 mod repo;
 mod text;

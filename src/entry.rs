@@ -14,3 +14,8 @@ pub fn loads_imports(path: impl AsRef<Path>) -> bool {
     let name = path.as_ref().file_name();
     name.is_some_and(|name| NAMES.iter().any(|entry| name == *entry))
 }
+
+/// Whether a file, given its path from the top, is an entry file.
+pub fn is_entry(path: impl AsRef<Path>) -> bool {
+    loads_imports(&path) || path.as_ref() == Path::new(COPILOT_FILE)
+}
