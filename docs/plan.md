@@ -10,7 +10,7 @@ Tests with a time bound must leave room for the Intel macOS runner, where file s
 
 ## Part 1: read and validate records
 
-**Status**: todo
+**Status**: in progress
 
 **Goal**: `check` knows the records of a repository, and names each one that is malformed.
 
