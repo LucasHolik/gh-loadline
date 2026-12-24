@@ -35,7 +35,7 @@ Loadline checks size, structure and links. It cannot tell whether a document is 
 - The repository is meant to be named `gh-loadline`, because `gh extension install` requires the `gh-` prefix. The project and crate are called `loadline`.
 - MIT licence.
 - Requires Git, and runs the installed `git` program so ignore rules, worktrees and branches behave correctly.
-- One Markdown file per record, with YAML frontmatter, which GitHub displays well. `serde_yaml` is no longer maintained, so choose the YAML approach carefully.
+- One Markdown file per record, with YAML frontmatter, which GitHub displays well. It is read with `saphyr-parser` (D-026), and D-027 says which files are records.
 - Config in `loadline.toml`.
 - No archive folder. Status separates current records from history, so paths stay stable. An accepted decision still applies, so it is not history.
 - No committed index, because it would conflict on nearly every branch. `loadline status` prints one.
@@ -87,7 +87,7 @@ Why this was chosen, and what was ruled out.
 - `paths` are globs from the top of the repository, using forward slashes on every platform.
 - Unknown fields are allowed and never removed.
 - The body is free-form. `new` starts it from a short template, which `_template.md` in the type's folder overrides.
-- A citation is an ID in any tracked text file, such as `// See D-012`: a configured prefix, a hyphen and three or more digits, as a whole word. Agents write these naturally, so `context` uses them as well as `paths`.
+- A citation is an ID in any tracked text file, such as `// See D-012`: a configured prefix, a hyphen and three or more digits, as a whole word, outside code spans and blocks if the file is Markdown. Agents write these naturally, so `context` uses them as well as `paths`.
 
 ## Commands
 
@@ -97,12 +97,13 @@ Commands that print data accept `--json`. Exit codes: 0 fine, 1 problems found, 
 
 - estimated tokens in each agent entry file (AGENTS.md, CLAUDE.md, GEMINI.md, .github/copilot-instructions.md, including nested ones), following `@path` imports, because those are loaded too. Handle import loops and depth.
 - entry files over the default limit, as errors
-- other very large Markdown files, as notes that do not fail
+- probable mistakes, such as an import of a missing file, as warnings (D-019)
+- other very large Markdown files, as notes that do not fail (D-024)
 
-With a config or records it also reports:
+With a config it also reports files over the limits that it sets, as errors. With a `[records]` table in it (D-027) it also reports:
 
-- errors: a file over its limit; invalid frontmatter or status; a file name that does not match its ID; duplicate IDs; `supersedes` that is missing, looped or not matched by a `superseded` status; a glob on an open or active record that matches nothing; a document citing a missing record; a broken relative link in a managed document
-- warnings: code citing a missing record, which may be unrelated text; code citing a superseded decision, naming its replacement
+- errors: invalid frontmatter or status; a file name that does not match its ID; duplicate IDs; `supersedes` that is missing, looped or not matched by a `superseded` status; a glob on an open or active record that matches nothing; a managed document citing a missing record; a broken relative link in one. Managed means a record, an entry file or a file with a limit
+- warnings: any other file citing a missing record, which may be unrelated text; code citing a superseded decision, naming its replacement
 
 `--strict` makes warnings fail. A passing check prints one short line.
 
@@ -163,4 +164,4 @@ A check that fails on day one gets switched off. So `init` writes a baseline fil
 
 It works if: install to first useful output takes under a minute; agents run `context` without being reminded and it finds records they would have missed; entry files stop growing; AGENTS.md gets shorter. If that is not true after phase 4, say so honestly rather than adding features.
 
-Later, only if wanted: npm, a GitHub Action, Homebrew, and a Claude Code hook that supplies `context` when an agent opens a file.
+Later, only if wanted: npm, a GitHub Action, Homebrew, default limits for `SKILL.md` and other agent files, and a Claude Code hook that supplies `context` when an agent opens a file.

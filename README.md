@@ -14,15 +14,26 @@ In early development. One command works so far. Its text may change in any versi
 
 ## Install
 
-Loadline needs [Git](https://git-scm.com).
+Loadline needs [Git](https://git-scm.com). It runs on Linux, macOS and Windows, on both Intel or AMD and ARM processors.
 
-With Rust 1.88 or later, build it from [crates.io](https://crates.io/crates/loadline):
+With the [GitHub CLI](https://cli.github.com), signed in with `gh auth login`:
+
+```sh
+gh extension install LucasHolik/gh-loadline
+gh loadline check
+```
+
+The examples below use `loadline`, so write `gh loadline` instead.
+
+With Rust 1.88 or later:
 
 ```sh
 cargo install loadline
 ```
 
-Or download a binary for Linux, macOS or Windows from the [releases page](https://github.com/LucasHolik/gh-loadline/releases). Each is a single file that needs nothing else but Git. `darwin` is macOS, `arm64` is Apple Silicon and other ARM processors, and `amd64` is Intel and AMD. Rename it to `loadline`, or `loadline.exe` on Windows, and put it in a folder on your `PATH`. On Linux and macOS, make it executable with `chmod +x loadline`. The binaries are not notarised by Apple, so macOS may refuse to open one that a browser downloaded. If so, run `xattr -d com.apple.quarantine loadline`.
+`cargo binstall loadline` does the same without building anything, if you have [cargo-binstall](https://github.com/cargo-bins/cargo-binstall).
+
+Or download a binary from the [releases page](https://github.com/LucasHolik/gh-loadline/releases). Each is a single file that needs nothing else but Git. `darwin` is macOS, `arm64` is Apple Silicon and other ARM processors, and `amd64` is Intel and AMD. Rename it to `loadline`, or `loadline.exe` on Windows, and put it in a folder on your `PATH`. On Linux and macOS, make it executable with `chmod +x loadline`. The binaries are not notarised by Apple, so macOS may refuse to open one that a browser downloaded. If so, run `xattr -d com.apple.quarantine loadline`.
 
 ## Use
 
@@ -121,7 +132,8 @@ Fields that do not apply are left out. A `path` is the real one, except that byt
 
 ## Not done yet
 
-- Checks of structure and links.
+- One file for each decision, bug and edge case, with checks of their structure and links.
+- `loadline context <path>`, which finds the ones that apply to a piece of code.
 
 The [rough plan](https://github.com/LucasHolik/gh-loadline/blob/main/docs/rough_plan.md) says what is coming, and the [specification](https://github.com/LucasHolik/gh-loadline/blob/main/docs/spec.md) says how it should behave.
 

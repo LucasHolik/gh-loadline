@@ -1,6 +1,6 @@
 # Edge cases
 
-Phase numbers say when each one is expected to be handled.
+Entries that are not handled say in which phase that is expected, if any.
 
 ## Reading files
 
@@ -38,6 +38,7 @@ Phase numbers say when each one is expected to be handled.
 - **E-037. A path in the index whose letter case differs from the disk on Windows.** A link checked out as a file could be missed and underestimated. From reading the code, not tested. Not handled, low priority.
 - **E-048. Hundreds of thousands of findings.** Memory grows with their number, to about 1 GB for 700,000 with `--json`. Not handled, low priority.
 - **E-049. A user who sets `GIT_TRACE`.** Git prints its trace where it prints warnings, so each line may become a note. Not handled, low priority.
+- **E-069. Hundreds of entry files that all import each other.** Time grows faster than their number: 3 seconds for 700 and 10 for 1,000. Not handled, low priority.
 
 ## Imports
 
@@ -85,3 +86,22 @@ Phase numbers say when each one is expected to be handled.
 - **E-055. crates.io answering with an index from before a publish.** It may be ten minutes old. A second commit with the same version then does nothing if the release exists. If only the tag exists, it stops, and says to wait before deleting the tag. If neither shows yet, the run goes on until crates.io refuses the duplicate. Handled in `release.yml`.
 - **E-056. Two version changes merged close together.** GitHub keeps only the newest waiting run, so the older version may be skipped. The newer one is released as usual. Not handled, no plan to.
 - **E-057. 0.0.1 has no tag, release or binaries.** It was published before the workflow could make them, and never will have.
+
+## Records
+
+Numbers in brackets are parts of phase 2 in `docs/plan.md`.
+
+- **E-070. A title with a colon, such as `title: Use a: b`.** Not valid YAML. The error should say to put quotes around it. Not handled (1, 5).
+- **E-071. A title with a hash, such as `title: Fix #12`.** YAML silently reads only `Fix`. Name what was lost. Not handled (1, 5).
+- **E-072. A pattern without quotes that starts with `*`.** YAML reads `- **/x.md` as an alias and fails. The error should say to put quotes around it. Not handled (1).
+- **E-073. A field given twice.** The parser does not notice, so Loadline must. Not handled (1).
+- **E-074. Frontmatter that never ends, or a rule (`---`) in the body.** Only a first line of `---` starts it. Not handled (1).
+- **E-075. A `docs/decisions` folder in another format, or another tool's records with the same kind of ID.** `check` never fails because of either without a `[records]` table (D-027). Not handled (1).
+- **E-076. Hostile YAML, such as deep nesting, aliases and tags.** An error, quickly and in little memory. Not handled (1).
+- **E-077. Text that looks like an ID, such as `COVID-019` or `RFD-0123`.** Not a citation, because the prefix is part of a longer word. `B-737` in code is why a missing record is only a warning there. Not handled (2).
+- **E-078. IDs in records and documents that are examples, as in this project's own specification.** An ID in a code span or block is not checked in Markdown. Not handled (2).
+- **E-079. Generated and vendored files full of text like IDs, such as `B-737`.** At most a warning, because they are not managed documents, and only if that type has a record. Not handled (2).
+- **E-080. Links with percent-encoding, spaces, brackets or a different letter case.** Read as GitHub does. A link that differs only in case is broken, because it is on GitHub and Linux. Not handled (2).
+- **E-081. Links out of the repository.** Not read, and not called broken. Not handled (2).
+- **E-082. Records next to a log that has not been imported.** `new` never gives out an ID that the log uses. With a `[records]` table, managed documents that cite entries of the log get errors, so the table should come after `import` (phase 3). Not handled (2, 5).
+- **E-083. A filter named in the repository's config.** Git runs it whenever it compares the content of a file on disk. `git diff`, `git status` and `git ls-files -m` do. So do `git diff-index` and `git diff-files`, if a file is as new as the index, when looking for renames, and inside submodules (tried with Git 2.43). `git ls-files` with `--stage` or `--others`, the only listings Loadline uses today, does not. Not handled (3).
