@@ -72,6 +72,8 @@ Phase numbers say when each one is expected to be handled.
 - **E-062. AGENTS.md inside a skill, a template or vendored code.** Checked like any other, though agents may never load it. A key such as `".agents/**/AGENTS.md"` can set its own limit. Not handled further, low priority.
 - **E-063. An entry file in the wrong case, such as `claude.md`.** Not checked, without a word. Agents find it on macOS and Windows but not on Linux. Not handled, low priority.
 - **E-064. Skills, rules and commands, such as `SKILL.md`.** Not checked by default. `SKILL.md` was in 188 of 309 repositories, and is the best candidate for a new default. Any of them can have a limit in `loadline.toml`.
+- **E-067. An import that a sparse checkout left out.** Reported as missing, with advice to correct the path. Not handled, low priority.
+- **E-068. A named pipe as `core.excludesFile`.** Git waits for it for ever, and so does Loadline. A clone cannot bring that setting with it. Not handled, no plan to.
 
 ## Releases
 

@@ -346,27 +346,50 @@ fn thousands_of_files_are_compared_quickly() {
     );
 }
 
-/// Any of the files that each of these loads might cover it, but none does.
+/// Any of the files that each of these loads might cover it, but none does. What
+/// keeps it over its limit is found last. The imports are in one shared file,
+/// because finding the files that they lead to can take longer than all the rest.
 #[test]
 fn files_that_load_many_others_with_errors_are_compared_quickly() {
     let sandbox = Sandbox::new();
-    let files = [("shared", text(20_100))];
+    let files = [("between", "@shared".to_owned()), ("shared", text(20_100))];
     let repo = repo(
         &sandbox,
         &files,
         "\"**/AGENTS.md\" = 20000\n\"**/CLAUDE.md\" = 20000",
     );
     let mut all = String::new();
-    for number in 0..600 {
-        write(&repo, format!("{number}/AGENTS.md"), "@../shared");
-        all += &format!("@../{number}/AGENTS.md\n");
+    for number in 0..1_000 {
+        write(&repo, format!("{number}/AGENTS.md"), "@../between");
+        all += &format!("@{number}/AGENTS.md\n");
     }
-    for number in 0..300 {
-        write(&repo, format!("{number}/CLAUDE.md"), &all);
+    write(&repo, "all", all);
+    for number in 0..500 {
+        write(&repo, format!("{number}/CLAUDE.md"), "@../all");
     }
     let started = std::time::Instant::now();
-    assert_eq!(errors(&sandbox, &repo).len(), 900);
+    assert_eq!(errors(&sandbox, &repo).len(), 1_500);
     assert!(started.elapsed().as_secs() < 20);
+}
+
+/// Neither counts for the size of the file, so neither may keep it over.
+#[test]
+fn what_agents_do_not_load_does_not_need_an_error() {
+    let sandbox = Sandbox::new();
+    let files = [
+        ("AGENTS.md", text(5_000)),
+        ("CLAUDE.md", "@AGENTS.md @1.md @logo.png".to_owned()),
+        ("1.md", "@2.md".to_owned()),
+        ("2.md", "@3.md".to_owned()),
+        ("3.md", "@4.md".to_owned()),
+        // Five imports away, which is one more than agents follow.
+        ("4.md", "@5.md".to_owned()),
+        ("5.md", text(5_000)),
+        ("logo.png", format!("\0{}", text(5_000))),
+    ];
+    let repo = repo(&sandbox, &files, "");
+    let one = expected(&[("AGENTS.md", &["CLAUDE.md"])]);
+    assert_eq!(errors(&sandbox, &repo), one);
 }
 
 /// Creating symlinks on Windows needs a privilege that a user may not have. The

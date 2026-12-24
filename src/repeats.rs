@@ -3,6 +3,7 @@
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
+use std::iter;
 
 use crate::entry;
 use crate::imports::Imports;
@@ -61,23 +62,25 @@ pub fn find(repo: &Repo, imports: &Imports, files: &[Over]) -> Vec<Option<usize>
         };
         let file = &files[index];
         let follows = entry::loads_imports(file.path);
-        let loaded = if follows {
-            imports.loaded(real_path, None)
-        } else {
-            vec![(real_path, None)]
-        };
+        // Starts with the file itself.
+        let imported = follows.then(|| imports.loaded(real_path, None).skip(1));
+        let imported = imported.into_iter().flatten().map(|(path, _)| path);
+        let loaded = iter::once(real_path).chain(imported);
         let is_covered_by = |other: usize| {
             if !follows {
                 return true;
             }
-            let rest = imports.loaded(real_path, real[other].as_ref()).into_iter();
-            // Nothing if any of it could not be read, because it may be huge.
-            let rest: Option<usize> = rest.map(|(_, tokens)| tokens).sum();
-            rest.is_some_and(|rest| rest <= file.limit)
+            let mut rest = imports.loaded(real_path, real[other].as_ref());
+            // Not if any of it could not be read, because it may be huge. This
+            // stops as soon as the answer is known, which saves most of the work
+            // where hundreds of files import each other.
+            let within_limit = rest.try_fold(0, |sum, (_, tokens)| {
+                Some(sum + tokens?).filter(|&sum| sum <= file.limit)
+            });
+            within_limit.is_some()
         };
         covered_by[index] = loaded
-            .iter()
-            .filter_map(|(path, _)| errors.get(path))
+            .filter_map(|path| errors.get(path))
             .flatten()
             .copied()
             // No more can go than the other file loads. This is quick, and is all

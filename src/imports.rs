@@ -185,43 +185,44 @@ impl<'r> Imports<'r> {
     /// The files that agents load for an entry file, which `follow` must have
     /// read, by the path that `Repo::locate` gives. Each has its tokens, unless
     /// it could not be read. With `without`, this leaves out that file and
-    /// whatever only it brings in.
+    /// whatever only it brings in. Imports are followed only as far as the caller
+    /// asks for more files.
     pub fn loaded<'a>(
         &'a self,
         entry: &'a FilePath,
-        without: Option<&FilePath>,
-    ) -> Vec<(&'a FilePath, Option<usize>)> {
-        let Some(&first) = self.positions.get(entry) else {
-            return vec![(entry, None)];
-        };
-        let mut loaded = Vec::new();
+        without: Option<&'a FilePath>,
+    ) -> impl Iterator<Item = (&'a FilePath, Option<usize>)> {
+        let position = |path| self.positions.get(path).copied();
         let mut seen = vec![false; self.files.len()];
-        seen[first] = true;
-        let mut current = vec![first];
-        for hops in 0..=MAX_HOPS {
-            let mut next = Vec::new();
-            for position in current {
-                let File { path, contents } = &self.files[position];
-                let contents = contents.as_ref();
-                if without == Some(path) {
-                    continue;
-                }
-                let is_binary = contents.is_some_and(|contents| contents.is_binary);
-                if position == first || !is_binary {
-                    loaded.push((path, contents.map(|contents| contents.tokens)));
-                }
-                if hops == MAX_HOPS {
-                    continue;
-                }
+        if let Some(without) = without.and_then(position) {
+            seen[without] = true;
+        }
+        // Each with its hops, the nearest first.
+        let mut found = Vec::new();
+        if let Some(entry) = position(entry).filter(|&entry| !seen[entry]) {
+            seen[entry] = true;
+            found.push((entry, 0));
+        }
+        let mut given = 0;
+        let mut followed = 0;
+        std::iter::from_fn(move || {
+            while given == found.len() {
+                let &(position, hops) = found.get(followed)?;
+                followed += 1;
+                let contents = self.files[position].contents.as_ref();
                 for import in contents.map_or(&[][..], |contents| &contents.imports) {
-                    if !std::mem::replace(&mut seen[import.target], true) {
-                        next.push(import.target);
+                    let target = self.files[import.target].contents.as_ref();
+                    let is_binary = target.is_some_and(|target| target.is_binary);
+                    let is_new = !std::mem::replace(&mut seen[import.target], true);
+                    if is_new && !is_binary && hops < MAX_HOPS {
+                        found.push((import.target, hops + 1));
                     }
                 }
             }
-            current = next;
-        }
-        loaded
+            let File { path, contents } = &self.files[found[given].0];
+            given += 1;
+            Some((path, contents.as_ref().map(|contents| contents.tokens)))
+        })
     }
 
     /// Adds an imported file to what an entry file loads, or gives the reason

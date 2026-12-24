@@ -1617,6 +1617,24 @@ mod imports {
         }
     }
 
+    /// Git is asked only about the missing ones, so its answers must not be taken
+    /// for any other.
+    #[test]
+    fn each_missing_file_gets_its_own_answer_from_git() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        write(&repo, ".gitignore", "*.local.md\n");
+        write(&repo, "AGENTS.md", "@gone.md @~/home.md @a.local.md");
+        let run = check(&sandbox, &repo);
+        let lines: Vec<_> = run.stdout.lines().collect();
+        assert!(lines[0].starts_with("warning: AGENTS.md imports @gone.md,"));
+        assert!(lines[1].starts_with("note: AGENTS.md imports @~/home.md,"));
+        assert_eq!(
+            lines[2],
+            format!("note: AGENTS.md imports @a.local.md, {IGNORED}")
+        );
+    }
+
     /// Git ignores no file that it tracks, so it must be on other machines.
     #[test]
     fn a_missing_file_that_git_tracks_is_a_warning() {

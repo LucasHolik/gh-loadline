@@ -22,7 +22,7 @@ With Rust 1.88 or later, build it from [crates.io](https://crates.io/crates/load
 cargo install loadline
 ```
 
-Or download a binary for Linux, macOS or Windows from the [releases page](https://github.com/LucasHolik/gh-loadline/releases). Each is a single file that needs nothing else but Git. `darwin` is macOS, `arm64` is Apple Silicon and other ARM processors, and `amd64` is Intel and AMD. On Linux and macOS, rename it to `loadline`, make it executable with `chmod +x` and put it in a folder on your `PATH`.
+Or download a binary for Linux, macOS or Windows from the [releases page](https://github.com/LucasHolik/gh-loadline/releases). Each is a single file that needs nothing else but Git. `darwin` is macOS, `arm64` is Apple Silicon and other ARM processors, and `amd64` is Intel and AMD. Rename it to `loadline`, or `loadline.exe` on Windows, and put it in a folder on your `PATH`. On Linux and macOS, make it executable with `chmod +x loadline`. The binaries are not notarised by Apple, so macOS may refuse to open one that a browser downloaded. If so, run `xattr -d com.apple.quarantine loadline`.
 
 ## Use
 
