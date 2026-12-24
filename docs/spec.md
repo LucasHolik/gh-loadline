@@ -100,9 +100,9 @@ Commands that print data accept `--json`. Exit codes: 0 fine, 1 problems found, 
 - probable mistakes, such as an import of a missing file, as warnings (D-019)
 - other very large Markdown files, as notes that do not fail (D-024)
 
-With a `[records]` table in the config (D-027) it also reports:
+With a config it also reports files over the limits that it sets, as errors. With a `[records]` table in it (D-027) it also reports:
 
-- errors: a file over its limit; invalid frontmatter or status; a file name that does not match its ID; duplicate IDs; `supersedes` that is missing, looped or not matched by a `superseded` status; a glob on an open or active record that matches nothing; a managed document citing a missing record; a broken relative link in one. Managed means a record, an entry file or a file with a limit
+- errors: invalid frontmatter or status; a file name that does not match its ID; duplicate IDs; `supersedes` that is missing, looped or not matched by a `superseded` status; a glob on an open or active record that matches nothing; a managed document citing a missing record; a broken relative link in one. Managed means a record, an entry file or a file with a limit
 - warnings: any other file citing a missing record, which may be unrelated text; code citing a superseded decision, naming its replacement
 
 `--strict` makes warnings fail. A passing check prints one short line.

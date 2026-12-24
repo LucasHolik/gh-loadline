@@ -38,7 +38,7 @@ Tests with a time bound must leave room for the Intel macOS runner, where file s
 
 **Acceptance criteria**: tests pass, a repository with no records gives the same output as before, and none without a `[records]` table can get a new error or warning.
 
-**Existing tests affected**: those that list the valid keys of `loadline.toml`, and the one in `tests/config.rs` that uses `records` as its unknown key.
+**Existing tests affected**: those that list the valid keys of `loadline.toml`, and the two in `tests/config.rs` that use `records` as an unknown key, one of which is `only_a_similar_key_is_suggested`.
 
 ## Part 2: links and citations
 
@@ -72,7 +72,7 @@ Tests with a time bound must leave room for the Intel macOS runner, where file s
 - `loadline context <path>...`: open and active records that apply to files or folders, because a pattern in `paths` matches or the file cites them. For a folder, everything in it counts. A path that does not exist yet is fine, because agents create files.
 - Order: open, cited, most specific pattern, newest. Records that fit in `--limit` (4,000 tokens) are printed whole, and the rest are listed by ID, title and file, with how to see them. The list counts towards the limit, and is itself cut if it must be, with a count.
 - A cited record that is superseded leads to its replacement.
-- `--changed` uses files changed on this branch since it left the default branch, and in the working tree. Work out the default branch without the network, and say which was used. Every Git command starts from `git()` in `src/repo.rs`. `git diff` and `git status` can run a filter that the repository's config names, which `git()` does not stop (E-083). Use `git diff-index`, `git diff-files` and `git ls-files`, and test that nothing runs. They may list files that were only touched, which does no harm here.
+- `--changed` uses files changed on this branch since it left the default branch, and in the working tree. Work out the default branch without the network, and say which was used. Every Git command starts from `git()` in `src/repo.rs`. Any Git command that compares files on disk can run a filter that the repository's config names, which `git()` does not stop (E-083). `git diff-index` and `git diff-files` are no exception. List the filters with `git config --name-only -z --get-regexp '^filter\.'`, then set `clean` and `process` to nothing and `required` to false for each. Do that through `GIT_CONFIG_COUNT`, because `-c` fails for a name with `=`. Add `--no-renames` and `--ignore-submodules=dirty`. Test that nothing runs straight after `git add`, with a renamed file and with a changed submodule. Files that were only touched may be listed, which does no harm here.
 - A record that is invalid is never left out in silence: it is listed first, with the advice to run `check`.
 - `--all` includes retired records. `--json` gives each record with why it applies, within the same limit, and lists those left out.
 - If nothing applies, say so and exit with 0.
@@ -109,9 +109,9 @@ Tests with a time bound must leave room for the Intel macOS runner, where file s
 
 **Changes**
 
-- `loadline new <type> "<title>"` with `--path`, `--status` and `--supersedes`, as in the specification. It takes the next ID above every record and every citation in the working tree, so that IDs in a log that has not been imported are never given out again (E-082), and above every record in local and remote-tracking branches, without fetching. It prints the path, never overwrites a file, and never writes through a symlink or out of the repository.
+- `loadline new <type> "<title>"` with `--path`, `--status` and `--supersedes`, as in the specification. It takes the next ID above every record, and every citation in a Markdown file, in the working tree, so that IDs in a log that has not been imported are never given out again (E-082), and above every record in local and remote-tracking branches, without fetching. It prints the path, never overwrites a file, and never writes through a symlink or out of the repository.
 - The title is quoted whenever YAML would read it differently (E-070, E-071), and the result is read back before it is written.
-- The first status of the open group is the default. `--supersedes` needs an active one, and changes only the status of the old record. Every other byte stays. Positions count characters, not bytes (D-026).
+- The first status of the open group is the default. With `--supersedes` it is the first of the active group, and a status from another group is refused. `--supersedes` changes only the status of the old record. Every other byte stays. Positions count characters, not bytes (D-026).
 - A `--path` that matches nothing yet is allowed, with a warning that `check` will fail until it does.
 - `_template.md` in the type's folder replaces the body.
 - `loadline renumber <file>` gives a record the next free ID, renames it, and lists citations of the old ID for review. It refuses if no other record has the same ID, because every citation would then lead nowhere.
