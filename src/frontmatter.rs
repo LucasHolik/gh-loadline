@@ -131,6 +131,11 @@ impl<'a> Document<'a> {
         &self.text[self.body.unwrap_or(self.text.len())..]
     }
 
+    /// Where the body starts in the file, or nothing if the frontmatter never ends.
+    pub fn body_start(&self) -> Option<usize> {
+        self.body
+    }
+
     /// Reads every field in the order of the file, or explains the first mistake.
     pub fn fields(&self) -> Result<Vec<Field>, Mistake> {
         for (index, line) in self.yaml().lines().enumerate() {

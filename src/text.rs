@@ -63,6 +63,32 @@ pub fn list_in_words<T>(items: &[T], describe: impl Fn(&T) -> String) -> String 
     }
 }
 
+/// Finds the lines of places in a text, going forward through it once.
+pub struct Lines<'t> {
+    text: &'t str,
+    /// The last place that was asked for, in bytes, and its line.
+    place: usize,
+    line: usize,
+}
+
+impl<'t> Lines<'t> {
+    pub fn new(text: &'t str) -> Self {
+        Self {
+            text,
+            place: 0,
+            line: 1,
+        }
+    }
+
+    /// The line of a place, counting from 1. It must not come before the last one.
+    pub fn at(&mut self, place: usize) -> usize {
+        let passed = self.text.as_bytes()[self.place..place].iter();
+        self.line += passed.filter(|&&byte| byte == b'\n').count();
+        self.place = place;
+        self.line
+    }
+}
+
 /// The most characters of a value that a message repeats.
 const LONGEST_EXCERPT: usize = 80;
 

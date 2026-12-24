@@ -7,12 +7,12 @@ use std::fmt;
 use std::ops::Range;
 use std::path::Path;
 
-use globset::{Glob, GlobBuilder, GlobSet};
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
 use crate::entry;
-use crate::findings::{Finding, Kind as FindingKind};
+use crate::findings::{Finding, Kind};
+use crate::patterns::{self, Patterns};
 use crate::repo::{FilePath, ReadError, Repo};
 use crate::text::{nearest, printable};
 
@@ -79,27 +79,6 @@ pub struct Limit {
 pub struct ConfigError {
     line: Option<usize>,
     message: String,
-}
-
-/// A limit and what decides between several for one file. The greatest wins, by
-/// the fields in this order.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Rule {
-    kind: Kind,
-    /// How many characters of the key are not wildcards.
-    literals: usize,
-    is_from_user: bool,
-    tokens: Reverse<usize>,
-}
-
-/// What a key says about the files it matches, least specific first.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Kind {
-    /// Their folder, or part of their name.
-    Glob,
-    /// Their whole name, as in `**/AGENTS.md`.
-    NamedGlob,
-    Path,
 }
 
 /// What the file sets.
@@ -246,25 +225,6 @@ pub fn default_types() -> Vec<RecordType> {
     ]
 }
 
-impl Rule {
-    fn new(key: &str, tokens: usize, is_from_user: bool) -> Self {
-        let name = key.rsplit('/').next().unwrap_or(key);
-        let kind = if !key.contains('*') {
-            Kind::Path
-        } else if !name.contains('*') {
-            Kind::NamedGlob
-        } else {
-            Kind::Glob
-        };
-        Self {
-            kind,
-            literals: key.chars().filter(|&character| character != '*').count(),
-            is_from_user,
-            tokens: Reverse(tokens),
-        }
-    }
-}
-
 /// Finds the limit of each listed file, and which entries match any file, by
 /// their position. One pass gives both, because matching is the slow part.
 fn apply(
@@ -280,31 +240,29 @@ fn apply(
     let own = entries
         .iter()
         .map(|entry| (entry.key.as_str(), entry.tokens, true));
-    let (globs, rules): (Vec<_>, Vec<_>) = own
+    // Between equally specific ones, that of the user wins, then the lower.
+    let (keys, rules): (Vec<_>, Vec<_>) = own
         .chain(defaults)
-        .map(|(key, tokens, is_from_user)| (glob(key), Rule::new(key, tokens, is_from_user)))
+        .map(|(key, tokens, is_from_user)| (key, (is_from_user, Reverse(tokens))))
         .unzip();
-    let globs: Result<Vec<_>, _> = globs.into_iter().collect();
-    let keys = globs.and_then(GlobSet::new).map_err(|error| ConfigError {
+    let keys = Patterns::new(keys).map_err(|problem| ConfigError {
         line: None,
-        message: format!(
-            "has globs that cannot be used together: {}. Use fewer or shorter ones.",
-            error.kind()
-        ),
+        message: format!("has globs that cannot be used: {problem}. Use shorter ones."),
     })?;
 
     let mut limits = HashMap::new();
     let mut matched = HashSet::new();
     for path in repo.files() {
-        let matches = keys.matches(path);
-        if let Some(rule) = matches.iter().map(|&index| rules[index]).max() {
+        let matches = keys.matching(path);
+        let rules = matches.iter().map(|&(index, own)| (own, rules[index]));
+        if let Some((specificity, (_, Reverse(tokens)))) = rules.max() {
             let limit = Limit {
-                tokens: rule.tokens.0,
-                is_exact: rule.kind == Kind::Path,
+                tokens,
+                is_exact: specificity.is_exact(),
             };
             limits.insert(path.clone(), limit);
         }
-        matched.extend(matches);
+        matched.extend(matches.into_iter().map(|(index, _)| index));
     }
     Ok((limits, matched))
 }
@@ -323,23 +281,23 @@ fn review(repo: &Repo, entries: &[Entry], matched: &HashSet<usize>) -> Vec<Findi
              machines may use the default limits."
         );
         let next_step = "Commit it with exactly this name.";
-        findings.push(Finding::new(FindingKind::ConfigIgnored, message, next_step).in_file(FILE));
+        findings.push(Finding::new(Kind::ConfigIgnored, message, next_step).in_file(FILE));
     }
     for (index, Entry { line, key, .. }) in entries.iter().enumerate() {
-        let is_glob = key.contains('*');
+        let is_glob = patterns::is_glob(key);
         // Git lists a symlink to a folder as a file, so this comes first.
         let (kind, problem, next_step) = if !is_glob
             && matches!(repo.locate(key), Err(ReadError::Folder))
         {
             if folders.contains(Path::new(key)) {
                 (
-                    FindingKind::LimitOnFolder,
+                    Kind::LimitOnFolder,
                     "is a folder, so its limit applies to no file.",
                     format!("Write \"{key}/**\" to limit each file in it."),
                 )
             } else {
                 (
-                    FindingKind::LimitOnFolder,
+                    Kind::LimitOnFolder,
                     "is a folder, and Loadline checks no file under that path.",
                     "Correct any upper and lower case. If it is a symlink, write the path that it \
                      leads to. If it is a submodule, put the limit in a loadline.toml inside it. \
@@ -359,7 +317,7 @@ fn review(repo: &Repo, entries: &[Entry], matched: &HashSet<usize>) -> Vec<Findi
                  Git ignores, and those in submodules or symlinked folders, are not checked."
             };
             (
-                FindingKind::LimitMatchesNothing,
+                Kind::LimitMatchesNothing,
                 "matches no file.",
                 next_step.to_owned(),
             )
@@ -801,71 +759,10 @@ fn check_folder(folder: &str) -> Result<(), String> {
     check_key(folder)
 }
 
-/// Compiles a path or glob that means the same on every platform. The path
-/// separator is always a forward slash, and upper and lower case differ.
-fn glob(key: &str) -> Result<Glob, globset::Error> {
-    // Brackets are common in file names, as in `app/[id]/page.md`.
-    GlobBuilder::new(&key.replace('[', "\\["))
-        .literal_separator(true)
-        .backslash_escape(true)
-        .build()
-}
-
-/// Finds mistakes in a path or glob that would make it match nothing, or
-/// something other than it seems to.
+/// Finds mistakes in a path or glob, and says which one has them.
 fn check_key(key: &str) -> Result<(), String> {
-    let mistake = |problem: &str| Err(format!("\"{key}\" {problem}"));
-    if key.is_empty() {
-        return mistake(
-            "is an empty path. Write a path from the top of the repository, such as \
-             \"docs/plan.md\".",
-        );
-    }
-    if key.contains(|character: char| character == '\\' || character.is_control()) {
-        return mistake(
-            "has a backslash, or a control character that TOML made from one. Separate folders \
-             with forward slashes on every platform.",
-        );
-    }
-    if key.contains(['{', '}']) {
-        return mistake(
-            "has a brace, which is not supported. Write one line for each choice, or `*` in place \
-             of a brace in a name.",
-        );
-    }
-    if key.contains('?') {
-        return mistake("has a `?`, which is not supported. Write `*` instead.");
-    }
-    if key.starts_with('/') {
-        return mistake(
-            "starts with a slash. Remove it. Every path starts from the top of the repository.",
-        );
-    }
-    if let Some(folder) = key.strip_suffix('/') {
-        return mistake(&format!(
-            "ends with a slash. Write \"{folder}/**\" to limit each file in that folder."
-        ));
-    }
-    for part in key.split('/') {
-        match part {
-            "" => return mistake("has two slashes in a row. Remove one."),
-            "." => return mistake("has `.` as a folder. Remove the `./`."),
-            ".." => {
-                return mistake(
-                    "has `..` as a folder. Write the path from the top of the repository. Files \
-                     outside it are never read.",
-                );
-            }
-            part if part != "**" && part.contains("**") => {
-                return mistake(
-                    "has `**` next to other characters. Use `**` only as a whole folder, as in \
-                     \"docs/**/*.md\".",
-                );
-            }
-            _ => {}
-        }
-    }
-    Ok(())
+    patterns::check(key)
+        .map_err(|mistake| format!("\"{key}\" {} {}", mistake.problem, mistake.next_step))
 }
 
 impl ConfigError {

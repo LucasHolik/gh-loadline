@@ -16,7 +16,7 @@ const SUPERSEDED: &str = "superseded";
 const REQUIRED: [&str; 3] = ["id", "title", "status"];
 const OPTIONAL: [&str; 3] = ["date", "paths", "supersedes"];
 /// The fewest digits in an ID.
-const FEWEST_DIGITS: usize = 3;
+pub const FEWEST_DIGITS: usize = 3;
 
 /// Every record of a repository, each read once.
 pub struct Records {
@@ -24,12 +24,30 @@ pub struct Records {
     unreadable: Vec<Unreadable>,
     /// The positions in `records` of those with each ID.
     by_id: HashMap<String, Vec<usize>>,
+    ids: Ids,
     /// The tokens in every file that is held to the limit for records. Nothing
     /// for one that cannot be read.
     sizes: HashMap<FilePath, Option<usize>>,
     /// The limit in tokens, if records are checked.
     limit: Option<usize>,
     findings: Vec<Finding>,
+}
+
+/// What citations need to know about IDs.
+struct Ids {
+    /// Every ID that a file has in its name or in its `id` field.
+    known: HashSet<String>,
+    /// The IDs of each file that is a record, readable or not.
+    of_files: HashMap<FilePath, Vec<String>>,
+    /// The prefixes that records have.
+    prefixes: HashSet<String>,
+    /// Files in the folders of types that are never records, such as templates.
+    set_apart: HashSet<FilePath>,
+    /// For each superseded record, the positions of those that supersede it, and
+    /// nothing for any other. Records that share an ID count as the first of them.
+    replaced_by: Vec<Option<Vec<usize>>>,
+    /// The position of the first record with each ID.
+    first: HashMap<String, usize>,
 }
 
 /// A record whose ID, title, status and paths are known. Something else about it
@@ -39,13 +57,11 @@ pub struct Record {
     #[allow(dead_code, reason = "for `context`, `show` and `status`")]
     pub title: String,
     pub status: String,
-    #[allow(dead_code, reason = "for `context` and `status`")]
     pub group: Group,
     /// As `YYYY-MM-DD`, so later ones compare as greater.
     #[allow(dead_code, reason = "for `context`")]
     pub date: Option<String>,
     /// Patterns for the files that it applies to, as they were written.
-    #[allow(dead_code, reason = "for `context` and the check of patterns")]
     pub paths: Vec<Text>,
     /// The IDs of the records that it replaces.
     pub supersedes: Vec<String>,
@@ -161,6 +177,7 @@ impl Records {
         }
         unreadable.sort_by(|a, b| a.file.cmp(&b.file));
         Self {
+            ids: Ids::new(repo, &types, &records, &unreadable),
             records,
             unreadable,
             by_id,
@@ -171,7 +188,6 @@ impl Records {
     }
 
     /// Every record that can be used, in the order of their files.
-    #[allow(dead_code, reason = "for the commands that print records")]
     pub fn all(&self) -> &[Record] {
         &self.records
     }
@@ -188,6 +204,54 @@ impl Records {
     #[allow(dead_code, reason = "for the commands that print records")]
     pub fn unreadable(&self) -> &[Unreadable] {
         &self.unreadable
+    }
+
+    /// Whether a file has this ID, even if it is not a record that can be read.
+    pub fn exists(&self, id: &str) -> bool {
+        self.ids.known.contains(id)
+    }
+
+    /// Whether a file is next to records but left alone, because its name starts
+    /// with `_`. What a template mentions is only an example.
+    pub fn is_set_apart(&self, path: &FilePath) -> bool {
+        self.ids.set_apart.contains(path)
+    }
+
+    /// The prefixes that at least one record has.
+    pub fn prefixes(&self) -> &HashSet<String> {
+        &self.ids.prefixes
+    }
+
+    /// The IDs of a file that is a record, readable or not. There are two if its
+    /// name and its `id` differ, and none if neither can be read.
+    pub fn ids_in(&self, path: &FilePath) -> Option<&[String]> {
+        self.ids.of_files.get(path).map(Vec::as_slice)
+    }
+
+    /// The records that took the place of a superseded one, however many steps
+    /// away, that are not superseded themselves. None if the record is not
+    /// superseded, or if a mistake in the records hides what replaced it.
+    pub fn replacements(&self, id: &str) -> Vec<&Record> {
+        let Some(&start) = self.ids.first.get(id) else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        let mut seen = vec![false; self.records.len()];
+        seen[start] = true;
+        let mut next = vec![start];
+        while let Some(position) = next.pop() {
+            match &self.ids.replaced_by[position] {
+                Some(newer) => {
+                    let newer = newer.iter().copied();
+                    next.extend(newer.filter(|&newer| !std::mem::replace(&mut seen[newer], true)));
+                }
+                None if position != start => found.push(position),
+                None => {}
+            }
+        }
+        found.sort_unstable();
+        let records = found.into_iter().map(|position| &self.records[position]);
+        records.collect()
     }
 
     /// What is wrong with the records, or a note that they are not checked. Those
@@ -307,6 +371,67 @@ fn candidates<'a>(repo: &'a Repo, types: &Types) -> Vec<(&'a FilePath, usize)> {
         .into_iter()
         .map(|(path, folder_type, _)| (path, folder_type))
         .collect()
+}
+
+impl Ids {
+    fn new(repo: &Repo, types: &Types, records: &[Record], unreadable: &[Unreadable]) -> Self {
+        let mut known = HashSet::new();
+        let mut set_apart = HashSet::new();
+        for path in repo.files() {
+            let name = file_name(path);
+            let id = types.id_at_start(&name);
+            let is_set_apart = path.is_markdown() && name.starts_with('_');
+            if (id.is_some() || is_set_apart) && types.of_folder(path).is_some() {
+                known.extend(id.map(str::to_owned));
+                set_apart.extend(is_set_apart.then(|| path.clone()));
+            }
+        }
+
+        let mut of_files = HashMap::new();
+        let mut prefixes = HashSet::new();
+        let readable = records.iter().map(|own| (&own.file, Some(&own.id)));
+        let others = unreadable.iter().map(|own| (&own.file, own.id.as_ref()));
+        for (file, id) in readable.chain(others) {
+            let name = file_name(file);
+            let name_id = types.id_at_start(&name).map(str::to_owned);
+            let ids: Vec<_> = id.cloned().into_iter().chain(name_id).collect();
+            let mut own = ids.iter().filter_map(|id| Some(id.split_once('-')?.0));
+            // If the two are of different types, one is a mistake.
+            if let Some(prefix) = own.next().filter(|first| own.all(|other| other == *first)) {
+                prefixes.insert(prefix.to_owned());
+            }
+            known.extend(ids.iter().cloned());
+            of_files.insert(file.clone(), ids);
+        }
+
+        let mut first = HashMap::new();
+        for (position, record) in records.iter().enumerate() {
+            first.entry(record.id.clone()).or_insert(position);
+        }
+        let mut replaced_by = vec![None; records.len()];
+        for &position in first.values() {
+            replaced_by[position] = Some(Vec::new());
+        }
+        for record in records.iter().filter(|own| own.status != SUPERSEDED) {
+            replaced_by[first[&record.id]] = None;
+        }
+        for record in records {
+            for old in &record.supersedes {
+                let old = first.get(old).and_then(|&old| replaced_by[old].as_mut());
+                if let Some(newer) = old {
+                    newer.push(first[&record.id]);
+                }
+            }
+        }
+        Self {
+            known,
+            of_files,
+            prefixes,
+            set_apart,
+            replaced_by,
+            first,
+        }
+    }
 }
 
 /// What a file in the folder of a type turned out to be.

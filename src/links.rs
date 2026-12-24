@@ -1,0 +1,438 @@
+//! Finds out what paths in documents lead to, for anyone who has the repository.
+//! This goes by the files that Git lists, not by the disk, so the answer is the
+//! same on every system, whatever it thinks of upper and lower case.
+
+use std::cell::OnceCell;
+use std::collections::{HashMap, HashSet};
+use std::path::{Component, Path, PathBuf};
+
+use crate::repo::{FilePath, ReadError, Repo, path_from_bytes, path_to_bytes};
+
+/// Git is not asked about paths or names longer than any system allows.
+const LONGEST_PATH: usize = 4_096;
+const LONGEST_NAME: usize = 255;
+
+/// Everything that a path can lead to. Paths are bytes from the top with forward
+/// slashes, because only text has the same meaning on every platform.
+pub struct Targets<'r> {
+    repo: &'r Repo,
+    files: HashSet<&'r [u8]>,
+    /// Those that hold a file or another repository, however deep.
+    folders: HashSet<&'r [u8]>,
+    /// The folders of other repositories in this one.
+    nested: HashSet<&'r [u8]>,
+    /// Made only if something is missing.
+    names: OnceCell<Names<'r>>,
+}
+
+/// What a path leads to. Each path here is from the top, after following links to
+/// folders.
+#[derive(Debug, PartialEq)]
+pub enum Target {
+    File(String),
+    Folder(String),
+    /// Out of this repository.
+    Outside,
+    /// In a submodule or another nested repository, which has files of its own.
+    Nested,
+    Missing(Missing),
+}
+
+/// A path that leads to nothing that Git lists.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Missing(PathBuf);
+
+/// The most useful thing to know about a path that leads nowhere.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Reason {
+    /// Git ignores it, so it may exist here but not for others.
+    Ignored,
+    /// This exists, and differs only in upper and lower case.
+    OtherCase(String),
+    /// There is nothing. This may be the only file with the same name.
+    Absent { same_name: Option<String> },
+}
+
+struct Names<'r> {
+    /// Each file and folder by its path in lower case.
+    by_lower_case: HashMap<String, &'r [u8]>,
+    /// Each file by its name, or nothing if several have it.
+    by_name: HashMap<&'r [u8], Option<&'r [u8]>>,
+}
+
+impl<'r> Targets<'r> {
+    pub fn new(repo: &'r Repo) -> Self {
+        let bytes = |path: &'r Path| path_to_bytes(path);
+        let files = repo.files().iter().map(AsRef::as_ref);
+        let nested = repo.nested().iter().map(PathBuf::as_path);
+        let mut folders = HashSet::from([&b""[..]]);
+        for path in files.clone().chain(nested.clone()) {
+            for folder in path.ancestors().skip(1).filter_map(bytes) {
+                // Those above it are known too.
+                if !folders.insert(folder) {
+                    break;
+                }
+            }
+        }
+        Self {
+            repo,
+            files: files.filter_map(bytes).collect(),
+            folders,
+            nested: nested.filter_map(bytes).collect(),
+            names: OnceCell::new(),
+        }
+    }
+
+    /// Finds what a link in a document leads to, as GitHub does. Nothing if it is
+    /// not a relative path, such as a web address or only a heading.
+    pub fn of_link(&self, document: &FilePath, destination: &str) -> Option<Target> {
+        let path = destination.split(['#', '?']).next().unwrap_or_default();
+        if path.is_empty() || has_scheme(path) {
+            return None;
+        }
+        let path = decode(path);
+        // Windows takes a backslash for a slash, as in the name of a server.
+        if path.starts_with(b"/") || path.starts_with(b"\\") {
+            return None;
+        }
+        let folder = document.as_ref().parent().and_then(path_to_bytes)?;
+        let mut parts: Vec<&[u8]> = Vec::new();
+        for part in parts_of(folder).chain(parts_of(&path)) {
+            if part != b".." {
+                parts.push(part);
+            } else if parts.pop().is_none() {
+                return Some(Target::Outside);
+            }
+        }
+        Some(self.walk(&parts, false))
+    }
+
+    /// Finds what is at a path from the top that has no `..`. A path that is a link
+    /// to a folder is the file that Git lists, unless this is about what is in it.
+    pub fn at(&self, path: &str, is_about_contents: bool) -> Target {
+        let parts: Vec<_> = parts_of(path.as_bytes()).collect();
+        self.walk(&parts, is_about_contents)
+    }
+
+    /// Goes to a path one part at a time, through links to folders.
+    fn walk(&self, parts: &[&[u8]], follows_last: bool) -> Target {
+        let mut path = Vec::new();
+        for (index, part) in parts.iter().enumerate() {
+            let rest = &parts[index + 1..];
+            join(&mut path, part);
+            if self.nested.contains(&*path) {
+                return Target::Nested;
+            }
+            if self.folders.contains(&*path) {
+                continue;
+            }
+            let is_file = self.files.contains(&*path);
+            if is_file && rest.is_empty() && !follows_last {
+                return Target::File(text(&path));
+            }
+            // Git lists a link to a folder as a file.
+            let folder = if is_file {
+                path_from_bytes(&path).map(|link| self.repo.locate_folder(link))
+            } else {
+                None
+            };
+            match folder {
+                Some(Err(ReadError::Outside)) => return Target::Outside,
+                Some(Ok(Some(folder))) => {
+                    path = path_to_bytes(folder.as_ref()).unwrap_or_default().to_vec();
+                    let is_nested = |end| self.nested.contains(&path[..end]);
+                    let slashes = (0..path.len()).filter(|&end| path[end] == b'/');
+                    if slashes.chain([path.len()]).any(is_nested) {
+                        return Target::Nested;
+                    }
+                }
+                _ if is_file && rest.is_empty() => return Target::File(text(&path)),
+                _ => {
+                    rest.iter().for_each(|part| join(&mut path, part));
+                    return Target::Missing(Missing(path_from_bytes(&path).unwrap_or_default()));
+                }
+            }
+        }
+        Target::Folder(text(&path))
+    }
+
+    /// Finds the reason why each of these is missing. Give them all at once,
+    /// because this asks Git, which is slow to start.
+    pub fn explain(&self, missing: &[&Missing]) -> Vec<Reason> {
+        if missing.is_empty() {
+            return Vec::new();
+        }
+        let names = self.names.get_or_init(|| self.name_all());
+        let mut reasons: Vec<_> = missing.iter().map(|own| names.nearest_to(own)).collect();
+        // Where a file exists in other letter case, that is what to correct.
+        let is_asked = |index: &usize| {
+            matches!(reasons[*index], Reason::Absent { .. }) && can_ask(&missing[*index].0)
+        };
+        let asked: Vec<_> = (0..missing.len()).filter(is_asked).collect();
+        let paths: Vec<_> = asked.iter().map(|&own| missing[own].0.as_path()).collect();
+        for (index, is_ignored) in asked.into_iter().zip(self.repo.are_ignored(&paths)) {
+            if is_ignored {
+                reasons[index] = Reason::Ignored;
+            }
+        }
+        reasons
+    }
+
+    fn name_all(&self) -> Names<'r> {
+        let mut by_lower_case = HashMap::new();
+        let mut by_name = HashMap::new();
+        for file in self.repo.files() {
+            let path: &Path = file.as_ref();
+            for path in path.ancestors().filter_map(path_to_bytes) {
+                by_lower_case
+                    .entry(text(path).to_lowercase())
+                    .or_insert(path);
+            }
+            if let Some(path) = path_to_bytes(path) {
+                let name = path.rsplit(|&byte| byte == b'/').next().unwrap_or(path);
+                let known = by_name.entry(name);
+                known.and_modify(|only| *only = None).or_insert(Some(path));
+            }
+        }
+        Names {
+            by_lower_case,
+            by_name,
+        }
+    }
+}
+
+impl Names<'_> {
+    fn nearest_to(&self, Missing(path): &Missing) -> Reason {
+        let path = path_to_bytes(path).unwrap_or_default();
+        if let Some(other) = self.by_lower_case.get(&text(path).to_lowercase()) {
+            return Reason::OtherCase(text(other));
+        }
+        let name = path.rsplit(|&byte| byte == b'/').next();
+        let same_name = name.and_then(|name| self.by_name.get(name).copied());
+        Reason::Absent {
+            same_name: same_name.flatten().map(text),
+        }
+    }
+}
+
+/// Whether Git can be asked about a path. Not if it means something else to the
+/// system, such as `C:/x` on Windows.
+fn can_ask(path: &Path) -> bool {
+    let bytes = path_to_bytes(path).unwrap_or_default();
+    let is_name = |part| matches!(part, Component::Normal(name) if name.len() <= LONGEST_NAME);
+    (1..=LONGEST_PATH).contains(&bytes.len())
+        && !bytes.contains(&0)
+        && path.components().all(is_name)
+}
+
+impl Missing {
+    /// Takes a path from the top that is known to lead to nothing.
+    pub fn new(path: &str) -> Self {
+        Self(PathBuf::from(path))
+    }
+
+    /// The path as text, which is not safe to print.
+    pub fn path(&self) -> String {
+        path_to_bytes(&self.0).map_or_else(String::new, text)
+    }
+}
+
+/// The parts of a path that name something.
+fn parts_of(path: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let parts = path.split(|&byte| byte == b'/');
+    parts.filter(|part| !matches!(*part, b"" | b"."))
+}
+
+fn join(path: &mut Vec<u8>, part: &[u8]) {
+    if !path.is_empty() {
+        path.push(b'/');
+    }
+    path.extend(part);
+}
+
+fn text(path: &[u8]) -> String {
+    String::from_utf8_lossy(path).into_owned()
+}
+
+/// Whether text starts with the name of a scheme, such as `https:`, or a drive.
+fn has_scheme(path: &str) -> bool {
+    let path = path.as_bytes();
+    let end = path
+        .iter()
+        .position(|byte| !(byte.is_ascii_alphanumeric() || b"+-.".contains(byte)));
+    path[0].is_ascii_alphabetic() && end.is_some_and(|end| path[end] == b':')
+}
+
+/// Decodes `%20` and the like. A `%` that starts no code is left as it is, as in
+/// browsers.
+fn decode(path: &str) -> Vec<u8> {
+    let bytes = path.as_bytes();
+    let digit = |index: usize| {
+        let digit = char::from(*bytes.get(index)?).to_digit(16)?;
+        u8::try_from(digit).ok()
+    };
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut next = 0;
+    while let Some(&byte) = bytes.get(next) {
+        match (byte, digit(next + 1), digit(next + 2)) {
+            (b'%', Some(high), Some(low)) => {
+                decoded.push(high * 16 + low);
+                next += 3;
+            }
+            _ => {
+                decoded.push(byte);
+                next += 1;
+            }
+        }
+    }
+    decoded
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FILES: [&str; 4] = [
+        "README.md",
+        "docs/a b.md",
+        "docs/100%.md",
+        "docs/deep/Notes.md",
+    ];
+
+    fn of_link(document: usize, link: &str) -> Option<Target> {
+        let folder = tempfile::tempdir().unwrap();
+        let repo = Repo::with_files(folder.path(), &FILES);
+        Targets::new(&repo).of_link(&repo.files()[document], link)
+    }
+
+    fn file(path: &str) -> Option<Target> {
+        Some(Target::File(path.to_owned()))
+    }
+
+    fn folder(path: &str) -> Option<Target> {
+        Some(Target::Folder(path.to_owned()))
+    }
+
+    fn missing(path: &str) -> Option<Target> {
+        Some(Target::Missing(Missing::new(path)))
+    }
+
+    // Their positions, because the files are in order.
+    const README: usize = 0;
+    const NOTES: usize = 3;
+
+    /// None of these files is on disk, so this goes only by what Git lists.
+    #[test]
+    fn a_link_leads_to_what_git_lists() {
+        for (document, link, expected) in [
+            (README, "docs/a%20b.md", file("docs/a b.md")),
+            (README, "./docs/a b.md#x?y", file("docs/a b.md")),
+            (README, "docs/a%20b.md?raw=true#x", file("docs/a b.md")),
+            // Not a code, so it is only text.
+            (README, "docs/100%.md", file("docs/100%.md")),
+            (README, "docs/100%25.md", file("docs/100%.md")),
+            (README, "docs//deep/./Notes.md", file("docs/deep/Notes.md")),
+            (NOTES, "Notes.md", file("docs/deep/Notes.md")),
+            (NOTES, "../100%.md", file("docs/100%.md")),
+            (NOTES, "../../README.md", file("README.md")),
+            (NOTES, "../gone/../100%.md", file("docs/100%.md")),
+            (README, "docs", folder("docs")),
+            (README, "docs/deep/", folder("docs/deep")),
+            (NOTES, "..", folder("docs")),
+            (NOTES, "../..", folder("")),
+            (README, "docs/notes.md", missing("docs/notes.md")),
+            (README, "DOCS/a b.md", missing("DOCS/a b.md")),
+            (README, "docs/a%20b.md/x", missing("docs/a b.md/x")),
+            (README, "docs%5Ca b.md", missing("docs\\a b.md")),
+            (README, "a%3Ab.md", missing("a:b.md")),
+            (README, "x%", missing("x%")),
+            (README, "x%2", missing("x%2")),
+            (README, "x%zz", missing("x%zz")),
+            (README, "x%é", missing("x%é")),
+        ] {
+            assert_eq!(of_link(document, link), expected, "{link}");
+        }
+    }
+
+    /// E-081.
+    #[test]
+    fn a_link_out_of_the_repository_is_not_followed() {
+        for (document, link) in [
+            (README, ".."),
+            (README, "../issues"),
+            (README, "docs/../../repo/README.md"),
+            (NOTES, "../../../x.md"),
+            (README, "%2e%2e/x.md"),
+        ] {
+            assert_eq!(of_link(document, link), Some(Target::Outside), "{link}");
+        }
+    }
+
+    #[test]
+    fn only_relative_paths_are_links_to_files() {
+        for link in [
+            "",
+            "#top",
+            "?x",
+            "https://example.com/x.md",
+            "mailto:me@example.com",
+            "C:/x.md",
+            "x-y+z.1:x",
+            "/README.md",
+            "//example.com/x.md",
+            "\\\\server\\share\\x.md",
+            "%2F%2Fserver/x.md",
+            "%5C%5Cserver/x.md",
+        ] {
+            assert_eq!(of_link(README, link), None, "{link}");
+        }
+    }
+
+    /// Nothing that a link says may mean another place to the system, or end the
+    /// question early.
+    #[test]
+    fn git_is_not_asked_about_odd_paths() {
+        for path in [
+            "",
+            "a\0b",
+            "../x",
+            "/x",
+            &"a/".repeat(3_000),
+            &"a".repeat(300),
+        ] {
+            assert!(!can_ask(Path::new(path)), "{path:?}");
+        }
+        assert!(can_ask(Path::new("docs/a b.md")));
+        assert_eq!(can_ask(Path::new("C:/x")), !cfg!(windows));
+    }
+
+    #[test]
+    fn a_missing_path_is_explained_by_the_nearest() {
+        let folder = tempfile::tempdir().unwrap();
+        let files = ["a/x.md", "b/x.md", "Docs/Notes.md", "docs/É.md"];
+        let repo = Repo::with_files(folder.path(), &files);
+        let missing = [
+            "docs/notes.md",
+            "docs",
+            "docs/é.md",
+            "Notes.md",
+            "x.md",
+            "a/notes.md",
+        ]
+        .map(Missing::new);
+        let reasons = Targets::new(&repo).explain(&missing.each_ref());
+        let other = |path: &str| Reason::OtherCase(path.to_owned());
+        let absent = |same_name: Option<&str>| Reason::Absent {
+            same_name: same_name.map(str::to_owned),
+        };
+        let expected = [
+            other("Docs/Notes.md"),
+            other("Docs"),
+            other("docs/É.md"),
+            absent(Some("Docs/Notes.md")),
+            absent(None),
+            absent(None),
+        ];
+        assert_eq!(reasons, expected);
+    }
+}

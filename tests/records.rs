@@ -90,6 +90,8 @@ fn records_of_every_type_can_pass() {
             ),
             ("docs/decisions/D-005.txt", "x"),
             ("docs/D-006-x.md", "x"),
+            // The patterns need a file to match.
+            ("src/x.md", "x"),
         ],
     );
     assert_ok(

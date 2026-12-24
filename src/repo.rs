@@ -34,6 +34,8 @@ pub struct Repo {
     links: HashMap<PathBuf, Vec<String>>,
     /// Paths that Git tracks, but where there is no file on disk.
     deleted: HashSet<PathBuf>,
+    /// The folders of submodules and other nested repositories.
+    nested: Vec<PathBuf>,
     warnings: Vec<String>,
 }
 
@@ -74,6 +76,12 @@ pub enum ReadError {
     Io(io::Error),
 }
 
+/// What a path leads to, as its own path from the top.
+enum Place {
+    File(PathBuf),
+    Folder(PathBuf),
+}
+
 impl Repo {
     /// Opens the repository that contains the current folder.
     pub fn discover() -> Result<Self, DiscoverError> {
@@ -92,6 +100,7 @@ impl Repo {
             files: Vec::new(),
             links: HashMap::new(),
             deleted: HashSet::new(),
+            nested: Vec::new(),
             warnings: Vec::new(),
         })
     }
@@ -109,6 +118,12 @@ impl Repo {
     /// broken ones. Files in submodules and other nested repositories are not.
     pub fn files(&self) -> &[FilePath] {
         &self.files
+    }
+
+    /// The folders of submodules, even if they are not here, and of other nested
+    /// repositories, in no order.
+    pub fn nested(&self) -> &[PathBuf] {
+        &self.nested
     }
 
     /// What Git said while it listed the files, although it did not fail. Each
@@ -142,6 +157,9 @@ impl Repo {
             let Some(path) = parts.next().and_then(path_from_bytes) else {
                 continue;
             };
+            if mode == "160000" {
+                self.nested.push(path.clone());
+            }
             // This leaves out submodules too, because they are folders.
             if !self.is_on_disk(&path) {
                 self.deleted.insert(path);
@@ -155,8 +173,9 @@ impl Repo {
         }
         for path in records(untracked) {
             // Git lists a nested repository as a folder, without its files.
-            if !path.ends_with(b"/") {
-                files.extend(path_from_bytes(path).map(FilePath));
+            match path.strip_suffix(b"/") {
+                Some(folder) => self.nested.extend(path_from_bytes(folder)),
+                None => files.extend(path_from_bytes(path).map(FilePath)),
             }
         }
         // Each list from Git is nearly in this order already.
@@ -182,10 +201,18 @@ impl Repo {
     /// links that Git checked out as text files holding the target (E-008).
     /// Files over 10 MiB are refused.
     pub fn read(&self, path: impl AsRef<Path>) -> Result<Vec<u8>, ReadError> {
+        self.locate_and_read(path).map(|(_, contents)| contents)
+    }
+
+    /// Reads a file, and gives the path that `locate` does.
+    pub fn locate_and_read(
+        &self,
+        path: impl AsRef<Path>,
+    ) -> Result<(FilePath, Vec<u8>), ReadError> {
         let located = self.locate(path)?;
-        let file = File::open(self.root.join(located)).map_err(ReadError::Io)?;
+        let file = File::open(self.root.join(&located)).map_err(ReadError::Io)?;
         let size = file.metadata().map_err(ReadError::Io)?.len();
-        read_bounded(file, size)
+        Ok((located, read_bounded(file, size)?))
     }
 
     /// The size in bytes of the file that `read` would read.
@@ -199,7 +226,27 @@ impl Repo {
     /// that lead to one file give the same answer, except in a loop of links that
     /// Git checked out as text files, if somebody has edited one of them.
     pub fn locate(&self, path: impl AsRef<Path>) -> Result<FilePath, ReadError> {
-        let mut file = self.resolve(path.as_ref())?;
+        match self.follow(path.as_ref())? {
+            Place::File(file) => Ok(FilePath::from_the_top(&file)),
+            Place::Folder(_) => Err(ReadError::Folder),
+        }
+    }
+
+    /// Finds the folder that a path leads to, after following symlinks in the same
+    /// way. Nothing if it is not a folder.
+    pub fn locate_folder(&self, path: impl AsRef<Path>) -> Result<Option<FilePath>, ReadError> {
+        Ok(match self.follow(path.as_ref())? {
+            Place::Folder(folder) => Some(FilePath::from_the_top(&folder)),
+            Place::File(_) => None,
+        })
+    }
+
+    /// Follows any symlinks, including those checked out as text files.
+    fn follow(&self, path: &Path) -> Result<Place, ReadError> {
+        let mut file = match self.resolve(path)? {
+            Place::File(file) => file,
+            folder => return Ok(folder),
+        };
         let mut followed = HashSet::new();
         // Real symlinks are resolved by now, so if Git tracks this file as one,
         // it is a stand-in, or somebody has replaced the link with a file.
@@ -216,32 +263,31 @@ impl Repo {
             };
             let target = file.parent().unwrap_or(Path::new("")).join(target);
             followed.insert(file.clone());
-            let next = self.resolve(&target).and_then(|next| {
-                if followed.len() > MAX_LINKS || followed.contains(&next) {
+            let next = match self.resolve(&target) {
+                Ok(Place::File(next)) => {
+                    if followed.len() <= MAX_LINKS && !followed.contains(&next) {
+                        file = next;
+                        continue;
+                    }
                     let reason = "too many levels of symbolic links";
-                    return Err(ReadError::Io(io::Error::other(reason)));
+                    Err(ReadError::Io(io::Error::other(reason)))
                 }
-                Ok(next)
-            });
-            match next {
-                Ok(next) => file = next,
-                // If this leads nowhere, only a file that still matches what Git
-                // recorded is a link. Anything else is the file's own text.
-                Err(error) if objects.iter().any(|object| holds(object, &contents)) => {
-                    return Err(match error {
-                        ReadError::Missing => ReadError::BrokenLink,
-                        error => error,
-                    });
-                }
-                Err(_) => break,
+                Err(ReadError::Missing) => Err(ReadError::BrokenLink),
+                other => other,
+            };
+            // If this leads to no file, only one that still matches what Git
+            // recorded is a link. Anything else is the file's own text.
+            if objects.iter().any(|object| holds(object, &contents)) {
+                return next;
             }
+            break;
         }
-        Ok(FilePath::from_the_top(&file))
+        Ok(Place::File(file))
     }
 
-    /// Whether Git ignores each of these paths, given like those for `read`, at
-    /// which `locate` found nothing. As for Git, a tracked file is not ignored.
-    /// If Git cannot say, none is.
+    /// Whether Git ignores each of these paths, given like those for `read`, that
+    /// `files` does not have. As for Git, a tracked file is not ignored. If Git
+    /// cannot say, none is.
     pub fn are_ignored(&self, paths: &[&Path]) -> Vec<bool> {
         let questions: Vec<_> = paths
             .iter()
@@ -274,8 +320,8 @@ impl Repo {
             .collect()
     }
 
-    /// Where a file that does not exist would be, as a path from the top, after
-    /// following the symlinks to its folder. Git stops at a path that goes
+    /// Where a file that Git does not list is, or would be, as a path from the top,
+    /// after following the symlinks to its folder. Git stops at a path that goes
     /// through one. Nothing if Git tracks the file, or it would be outside.
     fn locate_absent(&self, path: &Path) -> Option<PathBuf> {
         let exists = |part: &&Path| fs::metadata(self.root.join(part)).is_ok();
@@ -287,13 +333,22 @@ impl Repo {
         {
             return None;
         }
+        // Git also stops at a path that goes through a broken link.
+        let mut parts = rest.iter();
+        let next = self
+            .root
+            .join(folder)
+            .join(parts.next().unwrap_or_default());
+        if parts.next().is_some() && next.symlink_metadata().is_ok() {
+            return None;
+        }
         let folder = self.root.join(folder).canonicalize().ok()?;
         let absent = folder.strip_prefix(&self.root).ok()?.join(rest);
         (!self.deleted.contains(&absent)).then(|| FilePath::from_the_top(&absent).0)
     }
 
-    /// Follows any real symlinks to a file, and gives its path from the top.
-    fn resolve(&self, path: &Path) -> Result<PathBuf, ReadError> {
+    /// Follows any real symlinks.
+    fn resolve(&self, path: &Path) -> Result<Place, ReadError> {
         if is_on_network(path) {
             return Err(ReadError::Outside);
         }
@@ -308,12 +363,12 @@ impl Repo {
         // Checked before opening, because opening a named pipe can wait forever.
         let kind = fs::metadata(&target).map_err(ReadError::Io)?;
         if kind.is_dir() {
-            return Err(ReadError::Folder);
+            return Ok(Place::Folder(from_the_top.to_owned()));
         }
         if !kind.is_file() {
             return Err(ReadError::NotAFile);
         }
-        Ok(from_the_top.to_owned())
+        Ok(Place::File(from_the_top.to_owned()))
     }
 
     /// Finds out why nothing is at a path, from the longest part of it that
@@ -642,7 +697,7 @@ fn path_from_git(line: &[u8]) -> Result<PathBuf, DiscoverError> {
 
 /// Turns the bytes that Git uses for a path into a path. Unix allows any bytes.
 #[cfg(unix)]
-fn path_from_bytes(path: &[u8]) -> Option<PathBuf> {
+pub fn path_from_bytes(path: &[u8]) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     Some(PathBuf::from(std::ffi::OsStr::from_bytes(path)))
 }
@@ -650,20 +705,20 @@ fn path_from_bytes(path: &[u8]) -> Option<PathBuf> {
 /// Turns the bytes that Git uses for a path into a path. They are UTF-8,
 /// whatever the code page, and no file here can have a name that is not.
 #[cfg(not(unix))]
-fn path_from_bytes(path: &[u8]) -> Option<PathBuf> {
+pub fn path_from_bytes(path: &[u8]) -> Option<PathBuf> {
     std::str::from_utf8(path).ok().map(PathBuf::from)
 }
 
 /// The opposite of `path_from_bytes`.
 #[cfg(unix)]
-fn path_to_bytes(path: &Path) -> Option<&[u8]> {
+pub fn path_to_bytes(path: &Path) -> Option<&[u8]> {
     use std::os::unix::ffi::OsStrExt;
     Some(path.as_os_str().as_bytes())
 }
 
 /// The opposite of `path_from_bytes`.
 #[cfg(not(unix))]
-fn path_to_bytes(path: &Path) -> Option<&[u8]> {
+pub fn path_to_bytes(path: &Path) -> Option<&[u8]> {
     path.to_str().map(str::as_bytes)
 }
 
