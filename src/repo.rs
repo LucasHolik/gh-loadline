@@ -1,5 +1,7 @@
 //! Finds the Git repository being checked, lists its files and reads them safely.
 
+mod changed;
+
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -29,6 +31,8 @@ pub struct Repo {
     /// Git's paths lack, so the two kinds must not be compared.
     root: PathBuf,
     files: Vec<FilePath>,
+    /// Those of `files` that Git does not track.
+    untracked: Vec<FilePath>,
     /// Paths that Git tracks as symlinks, with the objects that hold their
     /// targets. There are several only during a merge conflict.
     links: HashMap<PathBuf, Vec<String>>,
@@ -100,6 +104,7 @@ impl Repo {
         Ok(Self {
             root: root.canonicalize()?,
             files: Vec::new(),
+            untracked: Vec::new(),
             links: HashMap::new(),
             deleted: HashSet::new(),
             left_out: Vec::new(),
@@ -189,9 +194,10 @@ impl Repo {
             // Git lists a nested repository as a folder, without its files.
             match path.strip_suffix(b"/") {
                 Some(folder) => self.nested.extend(path_from_bytes(folder)),
-                None => files.extend(path_from_bytes(path).map(FilePath)),
+                None => self.untracked.extend(path_from_bytes(path).map(FilePath)),
             }
         }
+        files.extend_from_slice(&self.untracked);
         // Each list from Git is nearly in this order already.
         files.sort();
         files.dedup();
@@ -656,14 +662,12 @@ fn failure(output: &Output) -> DiscoverError {
 /// The installed `git`, set up to work on the repository of the current folder.
 /// It closes every way we know of for the commands in this file, which only list
 /// and read, to run a program chosen by the repository's config or hooks (E-018).
-/// Other commands may have more. Every Git command must start here.
+/// Other commands may have more. One that compares files on disk also needs
+/// `without_filters` in `changed.rs`. Every Git command must start here.
 fn git() -> Command {
     let mut command = Command::new("git");
     // Git asks this program which files have changed.
     command.args(["-c", "core.fsmonitor=false"]);
-    // A newer Git would say how to work faster in a sparse checkout, which
-    // is not a warning about the repository.
-    command.args(["-c", "advice.sparseIndexExpanded=false"]);
     // In a partial clone, Git fetches objects it lacks, and the config can name
     // programs for that, such as `remote.<name>.uploadpack`. This stops it, but
     // Git 2.44.0 and other old versions ignore it. The rest is for them.
@@ -685,6 +689,9 @@ fn git() -> Command {
     for name in ["LITERAL", "GLOB", "NOGLOB", "ICASE"] {
         command.env_remove(format!("GIT_{name}_PATHSPECS"));
     }
+    // Hints are advice for people who use Git by hand, in several lines that would
+    // each look like a warning. Git before 2.46 does not know this.
+    command.env("GIT_ADVICE", "0");
     // Messages are recognised by their English text.
     command.env("LC_ALL", "C");
     // Git hooks run with GIT_DIR set. On its own, it makes Git treat the current
