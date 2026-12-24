@@ -103,6 +103,7 @@ Why: cited at src/auth/login.rs:2
         "gaps": [],
         "missing_paths": [],
         "missing_records": [],
+        "unreplaced_records": [],
         "records": [
             {
                 "id": "D-012",
@@ -142,13 +143,58 @@ fn it_is_said_if_nothing_applies() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo("repo");
     write(&repo, "a.rs", "x");
-    let none = "No record applies to a.rs, because this repository has none.";
-    assert_ok(&context(&sandbox, &repo, &["a.rs"]), none);
+    let because = "because Loadline found none in docs/decisions, docs/bugs and docs/edge-cases.";
+    // Decisions in another format are none.
+    for path in [
+        "a.rs",
+        "docs/decisions/0001-x.md",
+        "docs/decisions/D-001-x.md",
+    ] {
+        let title = if path.contains("D-") {
+            "# D-001: x"
+        } else {
+            "x"
+        };
+        write(&repo, path, title);
+        let none = format!("No record applies to {path}, {because}");
+        assert_ok(&context(&sandbox, &repo, &[path]), &none);
+    }
+    let json = context_json(&sandbox, &repo, &["docs"]);
+    let folders = json!(["docs/decisions", "docs/bugs", "docs/edge-cases"]);
+    assert_eq!(json["no_records_in"], folders);
+    let run = context(&sandbox, &repo, &["--changed"]);
+    assert!(run.stdout.contains(because), "{run:?}");
+
+    // Many folders are counted.
+    let types = ["one", "two", "three"].map(|name| {
+        let prefix = name[..2].to_uppercase();
+        format!("[records.{name}]\nprefix = \"{prefix}\"\nfolder = \"{name}\"\nopen = [\"x\"]\n")
+    });
+    write(
+        &repo,
+        "loadline.toml",
+        format!("version = 1\n{}", types.concat()),
+    );
+    fs::remove_dir_all(repo.join("docs")).unwrap();
+    let run = context(&sandbox, &repo, &["a.rs"]);
+    assert_ok(
+        &run,
+        &format!(
+            "No record applies to a.rs, {}",
+            because
+                .replace(" and ", ", ")
+                .replace("cases.", "cases and 3 more.")
+        ),
+    );
+    fs::remove_file(repo.join("loadline.toml")).unwrap();
+    write(&repo, "a.rs", "x");
+
     record(&repo, "D-001", "paths: [b.rs]", "");
     let run = context(&sandbox, &repo, &["a.rs"]);
     assert_ok(&run, "No record applies to a.rs.");
     let json = context_json(&sandbox, &repo, &["a.rs"]);
     assert_eq!(json["records"], json!([]));
+    assert_eq!(json.get("no_records_in"), None);
 }
 
 /// Without `--all`, retired records are only counted.
@@ -256,6 +302,117 @@ fn a_citation_of_a_superseded_record_leads_to_its_replacements() {
     assert_eq!(json["records"][1]["more_reasons"], 1);
 }
 
+/// The records of a repository without the table, so nothing else reports this.
+mod superseded_by_what_is_not_known {
+    use super::*;
+
+    /// What is said about the citations in `a.rs`, in the text and in the JSON.
+    fn unreplaced(sandbox: &Sandbox, repo: &Path) -> (String, Value) {
+        let run = context(sandbox, repo, &["a.rs"]);
+        let start = "Superseded by a record that is not known: ";
+        let line = run.stdout.lines().find_map(|line| line.strip_prefix(start));
+        let json = context_json(sandbox, repo, &["a.rs"]);
+        (
+            line.unwrap_or_default().to_owned(),
+            json["unreplaced_records"].clone(),
+        )
+    }
+
+    #[test]
+    fn is_said_if_no_record_supersedes_it() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        record(&repo, "D-001", "status: superseded", "");
+        record(&repo, "D-002", "status: superseded", "");
+        write(&repo, "a.rs", "\n// D-001\n// D-001");
+        let (line, json) = unreplaced(&sandbox, &repo);
+        assert_eq!(line, "D-001 (a.rs:2).");
+        write(&repo, "b.rs", "// D-001");
+        let both = context_json(&sandbox, &repo, &["a.rs", "b.rs"]);
+        assert_eq!(both["unreplaced_records"], json);
+        let expected = json!([{"id": "D-001", "path": "a.rs", "line": 2}]);
+        assert_eq!(json, expected);
+
+        // The replacement was replaced in turn.
+        record(&repo, "D-002", "status: superseded\nsupersedes: D-001", "");
+        let (line, json) = unreplaced(&sandbox, &repo);
+        assert_eq!(line, "D-002 (a.rs:2 cites D-001, which this replaced).");
+        let expected = json!([{"id": "D-002", "path": "a.rs", "line": 2, "replaced_id": "D-001"}]);
+        assert_eq!(json, expected);
+
+        // Each says that it replaced the other.
+        record(&repo, "D-001", "status: superseded\nsupersedes: D-002", "");
+        assert_eq!(unreplaced(&sandbox, &repo).0, "D-001 (a.rs:2).");
+
+        record(&repo, "D-001", "status: superseded", "");
+        record(&repo, "D-002", "supersedes: D-001", "");
+        assert_eq!(unreplaced(&sandbox, &repo), (String::new(), json!([])));
+    }
+
+    #[test]
+    fn names_the_files_that_may_have_replaced_it() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        record(
+            &repo,
+            "D-001",
+            "status: superseded\nsupersedes: [D-001, {}]",
+            "",
+        );
+        write(&repo, "a.rs", "// D-001");
+        let two = "docs/decisions/D-002.md";
+        for (fields, body) in [
+            ("supersedes: {by: D-001}", ""),
+            ("supersedes: D-001\nsupersedes: D-003", ""),
+            ("supersedes: [D-001, x]", ""),
+            // The whole record cannot be used.
+            ("supersedes: D-001\nstatus: acepted", ""),
+            ("supersedes: D-001\nx: a: b", ""),
+        ] {
+            record(&repo, "D-002", fields, body);
+            let (line, json) = unreplaced(&sandbox, &repo);
+            assert_eq!(
+                line,
+                format!("D-001 (a.rs:1, perhaps by {two})."),
+                "{fields}"
+            );
+            assert_eq!(json[0]["perhaps_by"], json!([two]), "{fields}");
+        }
+        // A replacement that is known does not hide another.
+        record(&repo, "D-003", "supersedes: D-001", "");
+        assert!(unreplaced(&sandbox, &repo).0.contains(two));
+        let json = context_json(&sandbox, &repo, &["a.rs"]);
+        assert_eq!(ids(&json, "records"), ["D-003"]);
+
+        for id in ["D-004", "D-005", "D-006"] {
+            record(&repo, id, "supersedes: {by: D-001}", "");
+        }
+        let (_, json) = unreplaced(&sandbox, &repo);
+        assert_eq!(json[0]["perhaps_by"].as_array().unwrap().len(), 3);
+        record(&repo, "D-001", "status: superseded", "");
+        let (_, json) = unreplaced(&sandbox, &repo);
+        assert_eq!(json[0]["perhaps_by"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn is_counted_if_there_are_many() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        let mut code = String::new();
+        for number in 1_000..1_100 {
+            let id = format!("D-{number}");
+            record(&repo, &id, "status: superseded", "");
+            code += &format!("{id} ");
+        }
+        write(&repo, "a.rs", code);
+        let (line, json) = unreplaced(&sandbox, &repo);
+        assert!(line.ends_with("D-1004 (a.rs:1), 95 more."), "{line}");
+        let cut = context_json(&sandbox, &repo, &["a.rs"])["cut"].clone();
+        let cut = usize::try_from(cut["unreplaced_records"].as_u64().unwrap()).unwrap();
+        assert_eq!(json.as_array().unwrap().len() + cut, 100);
+    }
+}
+
 #[test]
 fn an_id_without_a_record_is_named_once() {
     let sandbox = Sandbox::new();
@@ -328,9 +485,91 @@ mod unusable_records {
         }
         let json = context_json(&sandbox, &repo, &["a.rs"]);
         assert_eq!(ids(&json, "unreadable"), ["D-001", "B-002", "D-003"]);
+        // The names are those of a finding of `check --json`.
+        let status = json!({
+            "id": "D-001",
+            "path": "docs/decisions/D-001.md",
+            "line": 4,
+            "message": "docs/decisions/D-001.md:4: `acepted` is not a status of the type `decision`.",
+            "next_step": "Did you mean `accepted`?",
+        });
+        assert_eq!(json["unreadable"][0], status);
         assert_eq!(json["unreadable"][1]["path"], "docs/bugs/B-002-x.md");
+        assert_eq!(json["unreadable"][1].get("line"), None);
+        assert_eq!(json["unreadable"][2]["line"], 5);
+        assert_eq!(json["unreadable"][2]["more_problems"], 1);
+        record(&repo, "D-001", "status: acepted\ndate: soon", "");
+        let json = context_json(&sandbox, &repo, &["a.rs"]);
+        assert_eq!(json["unreadable"][0]["message"], status["message"]);
+        assert_eq!(json["unreadable"][0]["more_problems"], 1);
         let json = context_json(&sandbox, &repo, &["a.rs", "--all"]);
         assert_eq!(ids(&json, "unreadable").len(), 4);
+    }
+
+    /// D-027. They may be in the format of another tool, so nothing is said until a
+    /// file cites one.
+    #[test]
+    fn without_frontmatter_are_named_if_they_are_cited() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        let utf_16 = "\u{feff}---\nid: D-002\n---\n".encode_utf16();
+        let utf_16: Vec<_> = utf_16.flat_map(u16::to_le_bytes).collect();
+        write(
+            &repo,
+            "docs/decisions/D-001-x.md",
+            "# D-001: x\n\nLike D-001.",
+        );
+        write(&repo, "docs/decisions/D-002-x.md", utf_16);
+        write(&repo, "docs/decisions/D-003-x.md", "# D-003: x");
+        write(&repo, "a.rs", "// D-002 D-001 D-099");
+        write(&repo, "b.rs", "");
+        for has_others in [false, true] {
+            if has_others {
+                record(&repo, "D-004", "", "");
+            }
+            let run = context(&sandbox, &repo, &["a.rs"]);
+            let start = "No record applies to a.rs.\n\n\
+                         2 records cannot be used, but might apply:\n\
+                         - docs/decisions/D-001-x.md has a name that starts with the ID D-001, but \
+                         no frontmatter, because its first line is not `---`. Start the file with";
+            assert!(run.stdout.starts_with(start), "{run:?}");
+            let second = "\n- docs/decisions/D-002-x.md:1: this line is not valid UTF-8";
+            assert!(run.stdout.contains(second), "{run:?}");
+            let end = "\n\nIDs that are cited, but that no record has: D-099 (a.rs:1).\n";
+            assert!(run.stdout.ends_with(end), "{run:?}");
+            let json = context_json(&sandbox, &repo, &["a.rs"]);
+            assert_eq!(ids(&json, "unreadable"), ["D-001", "D-002"]);
+            assert_eq!(json.get("no_records_in"), None);
+
+            // One does not cite itself.
+            for typed in ["b.rs", "docs"] {
+                let json = context_json(&sandbox, &repo, &[typed]);
+                assert_eq!(json["unreadable"], json!([]), "{typed}");
+            }
+        }
+    }
+
+    /// Nobody means to keep one, and it hides what the record says.
+    #[test]
+    fn with_a_merge_conflict_at_the_start_are_always_named() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        let text = "<<<<<<< HEAD\n---\nid: D-001\n=======\n>>>>>>> other\n";
+        write(&repo, "docs/decisions/D-001-x.md", text);
+        // Not a record by any sign.
+        write(&repo, "docs/decisions/README.md", text);
+        write(&repo, "a.rs", "");
+        let run = context(&sandbox, &repo, &["a.rs"]);
+        let start = "No record applies to a.rs.\n\n\
+                     1 record cannot be used, but might apply:\n\
+                     - docs/decisions/D-001-x.md:1: a merge conflict starts here";
+        assert!(run.stdout.starts_with(start), "{run:?}");
+        // Whoever has not asked for checks gets no more than before.
+        let check = common::check(&sandbox, &repo);
+        assert!(
+            check.stdout.starts_with("ok: nothing to check"),
+            "{check:?}"
+        );
     }
 
     #[test]
@@ -440,6 +679,59 @@ mod paths {
         let run = context(&sandbox, &repo, &["a", "b", "c", "d"]);
         let note = "\nnote: a, b, c and 1 more do not exist, ";
         assert!(run.stdout.contains(note), "{run:?}");
+    }
+
+    /// `src/auth` stands for what is in it too, but only itself is the exact path. The
+    /// closest match counts, whatever was asked about last.
+    #[test]
+    fn the_most_specific_match_decides_the_place() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        record(&repo, "D-001", "paths: [src/auth]", "");
+        record(&repo, "D-002", "paths: ['**/x.rs']", "");
+        write(&repo, "src/auth/x.rs", "");
+        let file = "src/auth/x.rs";
+        assert_eq!(applying(&sandbox, &repo, &[file]), ["D-002", "D-001"]);
+        for typed in [["src/auth", file], [file, "src/auth"]] {
+            assert_eq!(applying(&sandbox, &repo, &typed), ["D-001", "D-002"]);
+        }
+    }
+
+    #[test]
+    fn a_path_typed_as_a_folder_is_one_before_it_exists() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        // Matches a file in any folder, but not at the top.
+        record(&repo, "D-001", "paths: ['*/*']", "");
+        for typed in ["new/", "new/.", "new/x/.."] {
+            let json = context_json(&sandbox, &repo, &[typed]);
+            assert_eq!(json["paths"], json!(["new/"]), "{typed}");
+            assert_eq!(ids(&json, "records"), ["D-001"], "{typed}");
+        }
+        for typed in ["new", "new.", "x/../new"] {
+            let json = context_json(&sandbox, &repo, &[typed]);
+            assert_eq!(json["records"], json!([]), "{typed}");
+        }
+    }
+
+    /// Git remembers what was in it.
+    #[test]
+    fn a_folder_that_was_deleted_is_still_one() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        record(&repo, "D-001", "paths: ['*/*']", "");
+        record(&repo, "D-002", "paths: ['**/gone.rs']", "");
+        write(&repo, "old/gone.rs", "");
+        write(&repo, "kept/gone.rs", "");
+        write(&repo, "kept/a.rs", "");
+        sandbox.commit(&repo);
+        fs::remove_dir_all(repo.join("old")).unwrap();
+        let json = context_json(&sandbox, &repo, &["old"]);
+        assert_eq!(json["paths"], json!(["old/"]));
+        assert_eq!(json["missing_paths"], json!(["old/"]));
+        assert_eq!(ids(&json, "records"), ["D-002", "D-001"]);
+        fs::remove_file(repo.join("kept/gone.rs")).unwrap();
+        assert_eq!(applying(&sandbox, &repo, &["kept"]), ["D-002", "D-001"]);
     }
 
     #[test]
@@ -576,6 +868,14 @@ mod paths {
         }
         let json = context_json(&sandbox, &repo, &["src"]);
         assert_eq!(json["gaps"], json!([]));
+
+        // Once, however many paths lead to one.
+        sandbox.git(&repo, &["init", "--quiet", "another"]);
+        write(&repo, "another/a.rs", "x");
+        let typed = [".", "module", "another", "module/a.rs"];
+        let json = context_json(&sandbox, &repo, &typed);
+        let gap = gap.replace("module.", "another, module.");
+        assert_eq!(json["gaps"], json!([gap]));
     }
 
     #[test]
@@ -592,6 +892,71 @@ mod paths {
         let gap = "in src/ that a sparse checkout left out could not be searched for citations.";
         let gaps = json["gaps"].as_array().unwrap();
         assert!(gaps[0].as_str().unwrap().ends_with(gap), "{json}");
+        let json = context_json(&sandbox, &repo, &["src/auth2/a.rs"]);
+        let gap = "1 file (src/auth2/a.rs) that a sparse checkout left out could not be \
+                   searched for citations.";
+        assert_eq!(json["gaps"], json!([gap]));
+    }
+
+    /// Nothing may be called missing because it is not on disk.
+    #[test]
+    fn records_that_a_sparse_checkout_left_out_are_said_to_be() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        for id in ["D-001", "D-002"] {
+            record(&repo, id, "paths: ['app/**']", "");
+        }
+        record(&repo, "B-001", "", "");
+        // Its ID is not in its name. A template is no record.
+        let text = "---\nid: E-001\ntitle: x\nstatus: handled\n---\n";
+        write(&repo, "docs/edge-cases/x.md", text);
+        write(&repo, "docs/edge-cases/_template.md", text);
+        write(&repo, "app/x.rs", "// D-001 D-099");
+        write(&repo, "app/y.rs", "");
+        sandbox.commit(&repo);
+        sandbox.git(&repo, &["sparse-checkout", "set", "--cone", "app"]);
+
+        let gets = "`git sparse-checkout add <folder>` gets";
+        let gap = format!(
+            "A sparse checkout left out 4 files in docs/bugs, docs/decisions and docs/edge-cases \
+             that may be records. {gets} them."
+        );
+        let run = context(&sandbox, &repo, &["app/y.rs"]);
+        let expected = format!("No record here applies to app/y.rs.\n\nnote: {gap}");
+        assert_ok(&run, &expected);
+
+        let one = "docs/decisions/D-001.md was left out by a sparse checkout.";
+        let expected = format!(
+            "No record here applies to app/x.rs.\n\n\
+             1 record cannot be used, but might apply:\n- {one} {gets} it.\n\n\
+             note: {gap}\n\n\
+             IDs that are cited, but that no record here has: D-099 (app/x.rs:1)."
+        );
+        assert_ok(&context(&sandbox, &repo, &["app/x.rs"]), &expected);
+        let json = context_json(&sandbox, &repo, &["app/x.rs"]);
+        assert_eq!(json["gaps"], json!([gap]));
+        let expected = json!([{
+            "id": "D-001",
+            "path": "docs/decisions/D-001.md",
+            "message": one,
+            "next_step": format!("{gets} it."),
+        }]);
+        assert_eq!(json["unreadable"], expected);
+        assert_eq!(ids(&json, "missing_records"), ["D-099"]);
+        assert_eq!(json.get("no_records_in"), None);
+
+        // The advice works, and one record that is left out is still said to be.
+        let add = ["sparse-checkout", "add", "docs/decisions", "docs/bugs"];
+        sandbox.git(&repo, &add);
+        let json = context_json(&sandbox, &repo, &["app/x.rs"]);
+        assert_eq!(ids(&json, "records"), ["D-001", "D-002"]);
+        let gap = format!(
+            "A sparse checkout left out 1 file in docs/edge-cases that may be a record. {gets} it."
+        );
+        assert_eq!(json["gaps"], json!([gap]));
+        sandbox.git(&repo, &["sparse-checkout", "add", "docs/edge-cases"]);
+        let json = context_json(&sandbox, &repo, &["app/x.rs"]);
+        assert_eq!(json["gaps"], json!([]));
     }
 
     /// Creating symlinks on Windows needs a privilege that a user may not have.
@@ -760,7 +1125,11 @@ mod changes {
         // A file that is gone cites nothing.
         let json = context_json(&sandbox, &repo, &["--changed"]);
         assert_eq!(ids(&json, "records"), ["D-001", "D-003", "D-002"]);
-        assert_eq!(json["paths"], json!(["gone.rs", "new.rs", "old.rs"]));
+        assert_eq!(json["paths"], json!([]));
+        assert_eq!(
+            json["changed_paths"],
+            json!(["gone.rs", "new.rs", "old.rs"])
+        );
         assert_eq!(json["missing_paths"], json!([]));
         write(&repo, "new.rs", "// D-007");
         let json = context_json(&sandbox, &repo, &["--changed"]);
@@ -778,9 +1147,50 @@ mod changes {
         let json = context_json(&sandbox, &repo, &["--changed", "same.rs", "none.rs"]);
         assert_eq!(ids(&json, "records").len(), 6);
         assert_eq!(json["missing_paths"], json!(["none.rs"]));
+        assert_eq!(json["paths"], json!(["same.rs", "none.rs"]));
+        assert_eq!(
+            json["changed_paths"],
+            json!(["gone.rs", "new.rs", "old.rs"])
+        );
+        let json = context_json(&sandbox, &repo, &["same.rs"]);
+        assert_eq!(json.get("changed_paths"), None);
         let run = context(&sandbox, &repo, &["--changed", "same.rs", "none.rs"]);
         let start = "6 records apply to same.rs and none.rs and 3 changed files. ";
         assert!(run.stdout.starts_with(start), "{run:?}");
+    }
+
+    /// A pattern for what is in it can only match its folder.
+    #[test]
+    fn a_changed_submodule_counts_as_a_folder() {
+        let sandbox = Sandbox::new();
+        let repo = committed(&sandbox);
+        record(&repo, "D-008", "paths: ['module/**']", "");
+        record(&repo, "D-009", "paths: [module]", "");
+        sandbox.commit(&repo);
+        // It is not checked out, and Git does not ask whether its commit exists.
+        let commit = sandbox.git(&repo, &["rev-parse", "HEAD"]);
+        let entry = format!("160000,{commit},module");
+        sandbox.git(&repo, &["update-index", "--add", "--cacheinfo", &entry]);
+        let json = context_json(&sandbox, &repo, &["--changed"]);
+        assert_eq!(json["changed_paths"], json!(["module"]));
+        assert_eq!(ids(&json, "records"), ["D-009", "D-008"]);
+        assert_eq!(json["gaps"], json!([]));
+    }
+
+    /// What it cites may matter, but nobody can see it.
+    #[test]
+    fn a_changed_file_that_a_sparse_checkout_left_out_is_counted() {
+        let sandbox = Sandbox::new();
+        let repo = committed(&sandbox);
+        sandbox.git(&repo, &["checkout", "--quiet", "-b", "feature"]);
+        write(&repo, "far/new.rs", "// D-006");
+        sandbox.commit(&repo);
+        sandbox.git(&repo, &["sparse-checkout", "set", "--cone", "docs"]);
+        let json = context_json(&sandbox, &repo, &["--changed"]);
+        assert_eq!(json["changed_paths"], json!(["far/new.rs"]));
+        let gap = "1 changed file that a sparse checkout left out could not be searched for \
+                   citations.";
+        assert_eq!(json["gaps"], json!([gap]));
     }
 
     #[test]
@@ -948,6 +1358,26 @@ mod limit {
         assert_eq!(json["records"][0]["title"], json!(title));
     }
 
+    /// Starts a branch, and gives the default one the longest name that the first line
+    /// shows. Git keeps it in a file, whose name may have no double quote on Windows.
+    fn with_long_default_branch(sandbox: &Sandbox, repo: &Path) {
+        let pair = if cfg!(windows) { "'é" } else { "\"é" };
+        let branch = format!("refs/remotes/origin/{}", pair.repeat(60));
+        sandbox.git(repo, &["update-ref", &branch, "HEAD"]);
+        let head = "refs/remotes/origin/HEAD";
+        sandbox.git(repo, &["symbolic-ref", head, &branch]);
+        sandbox.git(repo, &["checkout", "--quiet", "-b", "feature"]);
+    }
+
+    /// 200 paths that do not exist. The text names three of them. The others are
+    /// shorter on Windows, where a command has at most 32,767 characters, and each
+    /// quote takes two.
+    fn long_paths() -> Vec<String> {
+        let length = |n| if cfg!(windows) && n > 2 { 40 } else { 100 };
+        let paths = (0..200).map(|n| format!("{n}{}", "\"é".repeat(length(n))));
+        paths.collect()
+    }
+
     /// Every kind of note at once, each as long as it can be.
     #[test]
     fn the_lowest_limit_holds_with_every_kind_of_note() {
@@ -962,18 +1392,9 @@ mod limit {
             let _ = writeln!(code, "D-9{number}");
         }
         sandbox.commit(&repo);
-        // The name of the default branch is part of the first line.
-        let branch = format!("refs/remotes/origin/{}", "\"é".repeat(60));
-        sandbox.git(&repo, &["update-ref", &branch, "HEAD"]);
-        sandbox.git(
-            &repo,
-            &["symbolic-ref", "refs/remotes/origin/HEAD", &branch],
-        );
-        sandbox.git(&repo, &["checkout", "--quiet", "-b", "feature"]);
+        with_long_default_branch(&sandbox, &repo);
         write(&repo, format!("{}.md", "code".repeat(8)), code);
-        let paths: Vec<_> = (0..200)
-            .map(|n| format!("{n}{}", "\"é".repeat(100)))
-            .collect();
+        let paths = long_paths();
         for limit in 500..504 {
             let limit_option = format!("--limit={limit}");
             let mut args = vec!["--changed", &limit_option];
@@ -999,6 +1420,93 @@ mod limit {
             assert_eq!(accounted_in_json(&json), 100, "{json}");
             assert!(json["compared_with"].as_str().unwrap().contains('é'));
         }
+    }
+
+    /// The notes that need a repository in which not everything is on disk.
+    #[test]
+    fn the_lowest_limit_holds_with_records_that_were_left_out_or_replaced() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        let mut code = String::new();
+        for number in 1_000..1_050 {
+            // Two more that cannot be used: without frontmatter, and left out.
+            record(&repo, &format!("D-{number}"), "status: superseded", "");
+            write(&repo, format!("docs/decisions/D-2{number}.md"), "x");
+            write(&repo, format!("docs/bugs/B-{number}.md"), "x");
+            let _ = writeln!(code, "D-{number} D-2{number} D-9{number} B-{number}");
+        }
+        // This does not fit, so the list of records needs room too.
+        let fields = "supersedes: {by: D-1000}\npaths: ['**']";
+        record(&repo, "D-0999", fields, &"x".repeat(2_000));
+        write(&repo, format!("{}.md", "code".repeat(8)), code);
+        sandbox.commit(&repo);
+        with_long_default_branch(&sandbox, &repo);
+        let set = ["sparse-checkout", "set", "--cone", "docs/decisions"];
+        sandbox.git(&repo, &set);
+        sandbox.git(&repo, &["init", "--quiet", "nested"]);
+        write(&repo, "nested/a.rs", "x");
+        let paths = long_paths();
+        for limit in 500..504 {
+            let limit_option = format!("--limit={limit}");
+            let mut args = vec!["--changed", ".", &limit_option];
+            args.extend(paths.iter().map(String::as_str));
+            let run = context(&sandbox, &repo, &args);
+            assert_eq!(run.code, Some(0), "{run:?}");
+            assert!(tokens(&run.stdout) <= limit, "{run:?}");
+            assert_eq!(accounted_in_text(&run.stdout), 1, "{run:?}");
+            for part in [
+                "100 records cannot be used",
+                "that no record here has: ",
+                "Superseded by a record that is not known: ",
+                "50 retired",
+            ] {
+                assert!(run.stdout.contains(part), "{part}: {run:?}");
+            }
+
+            args.push("--json");
+            let run = context(&sandbox, &repo, &args);
+            assert!(tokens(&run.stdout) <= limit, "{run:?}");
+            let json: Value = serde_json::from_str(&run.stdout).unwrap();
+            assert_eq!(accounted_in_json(&json), 1, "{json}");
+            for (list, all) in [
+                ("unreadable", 100),
+                ("gaps", 3),
+                ("missing_records", 50),
+                ("unreplaced_records", 50),
+            ] {
+                assert_eq!(accounted_in(&json, list), all, "{list}: {json}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_lowest_limit_holds_without_records_in_folders_with_long_names() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        let mut config = "version = 1\n[records]\n".to_owned();
+        for (name, prefix) in [("decision", "D"), ("bug", "B"), ("edge-case", "E")] {
+            let folder = name.repeat(100);
+            let _ = writeln!(
+                config,
+                "[records.{name}]\nprefix = \"{prefix}\"\nfolder = \"{folder}\""
+            );
+        }
+        write(&repo, "loadline.toml", config);
+        sandbox.commit(&repo);
+        with_long_default_branch(&sandbox, &repo);
+        let paths = long_paths();
+        for json in [&["--json"][..], &[]] {
+            let args = ["--changed", "--limit=500"]
+                .into_iter()
+                .chain(json.iter().copied());
+            let args: Vec<_> = args.chain(paths.iter().map(String::as_str)).collect();
+            let run = context(&sandbox, &repo, &args);
+            assert_eq!(run.code, Some(0), "{run:?}");
+            assert!(tokens(&run.stdout) <= 500, "{run:?}");
+        }
+        let run = context(&sandbox, &repo, &["a.rs", "--limit=500"]);
+        let start = "No record applies to a.rs, because Loadline found none in decisiondecision";
+        assert!(run.stdout.starts_with(start), "{run:?}");
     }
 
     /// A small generator, so that every run tests the same.
@@ -1042,9 +1550,13 @@ mod limit {
     }
 
     fn accounted_in_json(json: &Value) -> usize {
-        let listed = ids(json, "records").len() + ids(json, "left_out").len();
-        let more = json["cut"]["left_out"].as_u64().unwrap_or(0);
-        listed + usize::try_from(more).unwrap()
+        accounted_in(json, "records") + accounted_in(json, "left_out")
+    }
+
+    /// The entries of a list, with those that were cut.
+    fn accounted_in(json: &Value, list: &str) -> usize {
+        let more = json["cut"][list].as_u64().unwrap_or(0);
+        json[list].as_array().unwrap().len() + usize::try_from(more).unwrap()
     }
 
     /// The hard promise, with as much as possible that is long.
@@ -1128,6 +1640,46 @@ mod limit {
                     );
                 }
             }
+        }
+    }
+
+    /// The limit that the output advises, if a record did not fit.
+    fn advised(run: &Run) -> Option<usize> {
+        if run.stdout.starts_with('{') {
+            let json: Value = serde_json::from_str(&run.stdout).unwrap();
+            let limit = json.get("limit_for_all")?;
+            return Some(usize::try_from(limit.as_u64().unwrap()).unwrap());
+        }
+        let (_, advice) = run.stdout.split_once("use `--limit ")?;
+        Some(advice.split('`').next().unwrap().parse().unwrap())
+    }
+
+    /// Notes are cut to their share at any limit, so they must not count in full.
+    #[test]
+    fn the_limit_that_is_advised_is_not_much_more_than_enough() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        let mut code = String::new();
+        for number in 1_000..1_300 {
+            record(&repo, &format!("D-{number}"), "status: x", "");
+            let _ = writeln!(code, "D-9{number}");
+        }
+        record(&repo, "E-001", "paths: [a.rs]", &"long ".repeat(500));
+        write(&repo, "a.rs", code);
+        for json in [&["--json"][..], &[]] {
+            let ask = |limit: usize| {
+                let limit = format!("--limit={limit}");
+                advised(&context(
+                    &sandbox,
+                    &repo,
+                    &[&["a.rs", &limit], json].concat(),
+                ))
+            };
+            let enough = ask(500).unwrap();
+            assert_eq!(ask(enough), None, "{enough}");
+            // It is rounded up to a hundred, after 125 to spare.
+            assert_eq!(ask(enough - 226), Some(enough));
+            assert!(enough < 2_500, "{enough}");
         }
     }
 

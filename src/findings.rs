@@ -196,9 +196,18 @@ impl Finding {
         self
     }
 
-    /// What is wrong and what to do about it, safe to print.
-    pub fn explain(&self) -> String {
-        format!("{} {}", self.message, self.next_step)
+    /// What is wrong, safe to print.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    /// What to do about it, safe to print.
+    pub fn next_step(&self) -> &str {
+        &self.next_step
+    }
+
+    pub fn line(&self) -> Option<usize> {
+        self.line
     }
 
     fn to_json(&self) -> Value {

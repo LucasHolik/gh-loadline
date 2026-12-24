@@ -123,8 +123,13 @@ Numbers in brackets are parts of phase 2 in `docs/plan.md`.
 - **E-096. Files marked with `git update-index --assume-unchanged` or `--skip-worktree`.** Git does not compare them, so a sentence names them. Handled: `files_that_git_was_told_not_to_compare_are_named`.
 - **E-097. A shallow clone, or a branch that shares no commit with the default one.** More files are listed than changed, and a sentence says so. Handled: `a_shallow_clone_without_the_shared_commit_says_so`.
 - **E-098. `--changed` in the middle of a rebase or a merge.** Commits that are not replayed yet are not listed, and while merging the default branch its own changes are. Not handled, low priority.
-- **E-099. Changes inside a submodule or a nested repository.** Not looked at. A submodule at another commit is listed as one path: `a_submodule_at_another_commit_is_listed_as_one_path`.
+- **E-099. Changes inside a submodule or a nested repository.** Not looked at, and one sentence names those on disk: `other_repositories_on_disk_are_named_in_one_sentence`. A submodule at another commit is listed as one path: `a_submodule_at_another_commit_is_listed_as_one_path`.
 - **E-100. A Git LFS file as new as the index.** May be listed although it did not change. Not handled, no plan to.
 - **E-101. Tens of thousands of filters in the config.** Too many for one command line, so changes that are not staged are left out, and a sentence says so.
-- **E-102. Another tool's records in the same folders.** Those that Loadline cannot read are named on every call. Not handled, low priority.
+- **E-102. Another tool's records in the same folders.** Those that start like records but that Loadline cannot read are named on every call. Not handled, low priority.
 - **E-103. A `git loadline` alias run from a subfolder.** Git runs it from the top, so a relative path is wrong. Not handled, phase 3.
+- **E-104. Records or files that a sparse checkout left out.** Counted, never called missing. Handled: `records_that_a_sparse_checkout_left_out_are_said_to_be`, `a_changed_file_that_a_sparse_checkout_left_out_is_counted`. A path that was asked about and left out is still also said not to exist.
+- **E-105. A cited record that was superseded by nobody knows what.** Named, with the files that may have replaced it. Handled: the tests in `superseded_by_what_is_not_known`.
+- **E-106. A superseded record that applies only by its pattern.** Counted as retired. Its replacement is found only by its own `paths` or a citation. Not handled, low priority.
+- **E-107. A folder of records that is itself a submodule.** `context` says that it found none there. Not handled, low priority.
+- **E-108. Hundreds of records with hundreds of patterns each that start with `**/`.** `check` and `context` take minutes. Not handled, low priority.

@@ -4,13 +4,13 @@
 mod report;
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::citations::Citations;
 use crate::config::Group;
 use crate::patterns::{self, Patterns, Specificity};
-use crate::records::{Record, Records};
+use crate::records::{Problem, Record, Records, Successors};
 use crate::repo::{Asked, FilePath, ReadError, Repo};
 use crate::text::{count, excerpt, list, list_in_words, printable};
 
@@ -42,7 +42,10 @@ pub struct Context<'r> {
     changed: Option<Changes>,
     /// Whether the question was about more than one file.
     is_broad: bool,
-    has_records: bool,
+    /// Whether a sparse checkout left out files that may be records.
+    lacks_records: bool,
+    /// The folders that were searched for records, if there are none in any.
+    no_records_in: Option<&'r [String]>,
     /// The best first.
     applying: Vec<Applying<'r>>,
     /// How many retired records apply too, unless they are in `applying`.
@@ -50,6 +53,7 @@ pub struct Context<'r> {
     /// Records that might apply, but nobody can tell.
     unreadable: Vec<Unreadable<'r>>,
     missing_records: Vec<MissingRecord>,
+    unreplaced: Vec<Unreplaced<'r>>,
     missing_paths: Vec<String>,
     /// What was not looked at, as sentences.
     gaps: Vec<String>,
@@ -68,8 +72,9 @@ struct Applying<'r> {
     /// The first few, with those of the record itself before those of one that it
     /// replaced.
     citations: Vec<Citing>,
-    /// How many files cite it.
-    citing_files: usize,
+    /// How many citations lead to it. A file has one for this record, and one for
+    /// each older one that it cites.
+    citation_count: usize,
     /// Those that match, the most specific first.
     patterns: Vec<(Specificity, &'r str)>,
 }
@@ -86,7 +91,17 @@ struct Citing {
 struct Unreadable<'r> {
     file: &'r FilePath,
     id: Option<&'r str>,
-    problem: String,
+    problem: Problem,
+}
+
+/// A superseded record that a file cites, or that a citation leads to, if nobody can
+/// tell what replaced it.
+struct Unreplaced<'r> {
+    id: &'r str,
+    /// The first citation.
+    citing: Citing,
+    /// Files that may supersede it, but have a mistake.
+    perhaps_by: &'r [FilePath],
 }
 
 /// An ID without a record, and the first place that has it.
@@ -118,6 +133,7 @@ pub fn find<'r>(
     let mut named = Vec::new();
     let mut missing_paths = Vec::new();
     let mut gaps = Vec::new();
+    let mut nested = BTreeSet::new();
     let mut is_broad = question.changed;
 
     for typed in &question.paths {
@@ -138,13 +154,26 @@ pub fn find<'r>(
             missing_paths.push(name.clone());
         }
         named.push(name);
-        look_at(repo, &asked, &mut patterns, &mut files, &mut gaps);
+        look_at(
+            repo,
+            &asked,
+            &mut patterns,
+            &mut files,
+            &mut nested,
+            &mut gaps,
+        );
     }
 
     let mut changed = None;
     if question.changed {
         let changes = repo.changed().map_err(|error| error.to_string())?;
         gaps.extend(changes.gaps);
+        // Git does not say what changed in these.
+        let on_disk = repo.nested().iter().map(PathBuf::as_path);
+        nested.extend(on_disk.filter(|own| repo.is_checked_out(own)));
+        let left_out: HashSet<_> = repo.left_out().iter().collect();
+        let left_out = changes.paths.iter().filter(|own| left_out.contains(own));
+        gaps.extend(not_checked_out(left_out.count(), "changed file", ""));
         for path in &changes.paths {
             patterns.match_file(path.as_ref());
             if repo.files().binary_search(path).is_ok() {
@@ -159,17 +188,40 @@ pub fn find<'r>(
         });
     }
 
+    if !nested.is_empty() {
+        let nested: Vec<_> = nested.into_iter().map(FilePath::from_the_top).collect();
+        let sentence = format!(
+            "What belongs to another Git repository, such as a submodule, is not included: {}.",
+            list(&nested, FilePath::to_string)
+        );
+        gaps.insert(0, sentence);
+    }
     patterns.add_to(&mut found);
     gaps.extend(search(repo, records, &files, &mut found));
     let is_cited = |file: &Unreadable| file.id.is_some_and(|id| found.unusable.contains(id));
     // One that applies anyway needs no guess.
     unreadable.retain(|own| !found.applying.contains_key(own.file));
-    unreadable.extend(records.unreadable().iter().map(|own| Unreadable {
-        file: &own.file,
-        id: own.id.as_deref(),
-        problem: own.problem.clone(),
-    }));
+    let doubtful = records.doubtful().iter();
+    let doubtful = doubtful.filter(|own| {
+        let id = own.id.as_deref();
+        id.is_some_and(|id| found.unusable.contains(id))
+    });
+    unreadable.extend(
+        records
+            .unreadable()
+            .iter()
+            .chain(doubtful)
+            .map(|own| Unreadable {
+                file: &own.file,
+                id: own.id.as_deref(),
+                problem: own.problem.clone(),
+            }),
+    );
     unreadable.sort_by_key(|own| (!is_cited(own), own.file));
+    let left_out = records.explain_left_out();
+    let lacks_records = left_out.is_some();
+    // This says the most, so it comes first.
+    gaps.splice(0..0, left_out);
 
     let mut applying: Vec<_> = found.applying.into_values().collect();
     for own in &mut applying {
@@ -185,11 +237,13 @@ pub fn find<'r>(
         named,
         changed,
         is_broad,
-        has_records: !(records.all().is_empty() && records.unreadable().is_empty()),
+        lacks_records,
+        no_records_in: records.searched_in_vain().filter(|_| unreadable.is_empty()),
         applying,
         retired,
         unreadable,
         missing_records: found.missing,
+        unreplaced: found.unreplaced,
         missing_paths,
         gaps,
     })
@@ -211,11 +265,12 @@ fn exact(path: &FilePath) -> String {
 
 /// Matches one path that somebody named with the patterns, and notes which files to
 /// search for citations.
-fn look_at(
-    repo: &Repo,
+fn look_at<'r>(
+    repo: &'r Repo,
     asked: &Asked,
     patterns: &mut Matcher,
     files: &mut BTreeMap<FilePath, bool>,
+    nested: &mut BTreeSet<&'r Path>,
     gaps: &mut Vec<String>,
 ) {
     let real = asked.real.as_ref().unwrap_or(&asked.path);
@@ -224,17 +279,16 @@ fn look_at(
     let mut places = vec![asked.path.as_ref()];
     places.extend((asked.path != *real).then_some(real_path));
 
-    let mut left_out = 0;
+    // One file is inside itself.
+    let is_inside = |file: &&FilePath| file.as_ref().starts_with(real_path);
+    let left_out = repo.left_out().iter().filter(is_inside).count();
     let mut listed = Vec::new();
     if asked.is_folder {
         listed = files_in(repo.files(), real_path);
-        let absent = repo.left_out().iter();
-        let absent: Vec<_> = absent
-            .filter(|file| file.as_ref().starts_with(real_path))
-            .collect();
-        left_out = absent.len();
-        for file in listed.iter().chain(&absent) {
-            let rest = file.as_ref().strip_prefix(real_path);
+        // A file that was deleted or left out may be the only one that matches.
+        let absent = repo.absent().filter(|file| file.starts_with(real_path));
+        for file in listed.iter().map(|file| (*file).as_ref()).chain(absent) {
+            let rest = file.strip_prefix(real_path);
             let rest = rest.unwrap_or(Path::new(""));
             for place in &places {
                 patterns.match_file(&place.join(rest));
@@ -260,30 +314,35 @@ fn look_at(
         files.entry((*file).clone()).or_insert(false);
     }
 
-    let nested = repo.nested().iter().filter(|nested| {
-        real_path.starts_with(nested) || asked.is_folder && nested.starts_with(real_path)
-    });
-    let nested: Vec<_> = nested
-        .map(|nested| FilePath::from_the_top(nested))
-        .collect();
-    if !nested.is_empty() {
-        gaps.push(format!(
-            "What belongs to another Git repository, such as a submodule, is not included: {}.",
-            list(&nested, FilePath::to_string)
-        ));
+    let others = repo.nested().iter().map(PathBuf::as_path);
+    let mut others = others
+        .filter(|own| real_path.starts_with(own) || asked.is_folder && own.starts_with(real_path))
+        .peekable();
+    if others.peek().is_some() {
+        nested.extend(others);
     } else if asked.is_folder && asked.exists && listed.is_empty() && left_out == 0 {
         gaps.push(format!(
             "Git lists no files in {}, so none were searched for citations.",
             printable(&name(asked))
         ));
     }
-    if left_out > 0 {
-        gaps.push(format!(
-            "{} in {} that a sparse checkout left out could not be searched for citations.",
-            count(left_out, "file"),
-            printable(&name(asked))
-        ));
-    }
+    let place = printable(&name(asked));
+    let place = if asked.is_folder {
+        format!(" in {place}")
+    } else {
+        format!(" ({place})")
+    };
+    gaps.extend(not_checked_out(left_out, "file", &place));
+}
+
+/// A sentence about files whose citations nobody can see, if there are any.
+fn not_checked_out(number: usize, unit: &str, place: &str) -> Option<String> {
+    (number > 0).then(|| {
+        format!(
+            "{}{place} that a sparse checkout left out could not be searched for citations.",
+            count(number, unit)
+        )
+    })
 }
 
 /// The part of a list of files, which are in order, that is in a folder. Git lists
@@ -303,7 +362,8 @@ struct Found<'r> {
     /// By the file of the record, because two may have one ID by mistake.
     applying: HashMap<&'r FilePath, Applying<'r>>,
     missing: Vec<MissingRecord>,
-    /// The IDs that are cited and belong to unreadable records.
+    unreplaced: Vec<Unreplaced<'r>>,
+    /// The IDs that are cited and belong to files that cannot be used.
     unusable: HashSet<String>,
 }
 
@@ -315,14 +375,14 @@ impl<'r> Found<'r> {
                 record,
                 tokens: None,
                 citations: Vec::new(),
-                citing_files: 0,
+                citation_count: 0,
                 patterns: Vec::new(),
             })
     }
 
     fn cite(&mut self, record: &'r Record, citing: Citing) {
         let own = self.entry(record);
-        own.citing_files += 1;
+        own.citation_count += 1;
         let is_direct = citing.replaced.is_none();
         let place = own
             .citations
@@ -340,15 +400,16 @@ fn search<'r>(
     files: &BTreeMap<FilePath, bool>,
     found: &mut Found<'r>,
 ) -> Option<String> {
-    if records.prefixes().is_empty() {
+    if records.possible_prefixes().is_empty() {
         return None;
     }
-    let citations = Citations::new(records);
-    let unreadable = records.unreadable().iter();
-    let unreadable: HashSet<&str> = unreadable.filter_map(|own| own.id.as_deref()).collect();
+    let citations = Citations::of_doubtful_too(records);
+    let unusable = records.unreadable().iter().chain(records.doubtful());
+    let unusable: HashSet<&str> = unusable.filter_map(|own| own.id.as_deref()).collect();
     // Finding them takes long for one that starts a long chain.
-    let mut replacements: HashMap<String, Vec<&'r Record>> = HashMap::new();
+    let mut successors: HashMap<String, Successors<'r>> = HashMap::new();
     let mut missing = HashSet::new();
+    let mut unreplaced = HashSet::new();
     let mut not_searched = Vec::new();
     let mut searched = HashSet::new();
     for (file, &is_named) in files {
@@ -387,10 +448,12 @@ fn search<'r>(
                 found.cite(record, citing(None));
                 is_known = true;
             }
+            let is_unusable = unusable.contains(&*citation.id);
+            if is_unusable {
+                found.unusable.insert(citation.id.clone());
+            }
             if !is_known {
-                if unreadable.contains(&*citation.id) {
-                    found.unusable.insert(citation.id);
-                } else if missing.insert(citation.id.clone()) {
+                if !is_unusable && missing.insert(citation.id.clone()) {
                     found.missing.push(MissingRecord {
                         file: file.clone(),
                         line: citation.line,
@@ -399,11 +462,21 @@ fn search<'r>(
                 }
                 continue;
             }
-            let newer = replacements
+            let newer = successors
                 .entry(citation.id.clone())
-                .or_insert_with(|| records.replacements(&citation.id));
-            for record in newer.iter() {
+                .or_insert_with(|| records.successors(&citation.id));
+            for record in &newer.known {
                 found.cite(record, citing(Some(citation.id.clone())));
+            }
+            for record in &newer.unknown {
+                if unreplaced.insert(&*record.id) {
+                    let is_other = record.id != citation.id;
+                    found.unreplaced.push(Unreplaced {
+                        id: &record.id,
+                        citing: citing(is_other.then(|| citation.id.clone())),
+                        perhaps_by: records.may_replace(&record.id),
+                    });
+                }
             }
         }
     }
@@ -444,7 +517,7 @@ impl<'r> Matcher<'r> {
     /// what is wrong with it.
     fn new(
         records: &'r Records,
-        mut invalid: impl FnMut(&'r Record, String),
+        mut invalid: impl FnMut(&'r Record, Problem),
     ) -> Result<Self, String> {
         let mut texts: BTreeMap<&str, Vec<&Record>> = BTreeMap::new();
         for record in records.all() {
@@ -464,18 +537,18 @@ impl<'r> Matcher<'r> {
                 }
             }
             if let Some((pattern, mistake)) = problems.first() {
-                let more = match problems.len() {
-                    1 => String::new(),
-                    all => format!(" (and {} there)", count(all - 1, "more problem")),
+                let problem = Problem {
+                    message: format!(
+                        "{}:{}: \"{}\" in `paths` {}",
+                        record.file,
+                        pattern.line,
+                        excerpt(&pattern.text),
+                        printable(mistake.problem),
+                    ),
+                    next_step: printable(&mistake.next_step),
+                    line: Some(pattern.line),
+                    more: problems.len() - 1,
                 };
-                let problem = format!(
-                    "{}:{}: \"{}\" in `paths` {} {}{more}",
-                    record.file,
-                    pattern.line,
-                    excerpt(&pattern.text),
-                    printable(mistake.problem),
-                    printable(&mistake.next_step),
-                );
                 invalid(record, problem);
             }
         }
@@ -561,6 +634,6 @@ impl Applying<'_> {
 
     /// How many reasons there are.
     fn reasons(&self) -> usize {
-        self.citing_files + self.patterns.len()
+        self.citation_count + self.patterns.len()
     }
 }

@@ -249,9 +249,10 @@ fn find_base(head: &str, gaps: &mut Vec<String>) -> Result<Option<Base>, Discove
     let references = parse_references(&String::from_utf8_lossy(&listed.stdout));
     let defaults = default_branches(&references);
     let Some(first) = defaults.first() else {
+        let [others @ .., last] = BRANCHES;
         gaps.push(format!(
-            "No default branch was found: no remote has a HEAD, and there is no {}.{}",
-            BRANCHES.join(", "),
+            "No default branch was found: no remote has a HEAD, and there is no {} or {last}.{}",
+            others.join(", "),
             advise_fetching_a_default_branch()
         ));
         return Ok(None);

@@ -164,9 +164,9 @@ Why: matches src/auth/**
   Why this was chosen, and what was ruled out.
 ```
 
-Open records come first, then those that the file cites, then those with the most specific pattern, then the newest. A citation of a superseded record leads to the one that replaced it.
+Open records come first, then those that the file cites, then those with the most specific pattern, then the newest. A citation of a superseded record leads to the one that replaced it, or a line says that it is not known.
 
-The output is never longer than `--limit`, which is 4,000 estimated tokens unless you set another. Records that fit are printed whole. The others are listed or counted, never left out in silence. So are records that cannot be read, and cited IDs that no record has.
+The output is never longer than `--limit`, which is 4,000 estimated tokens unless you set another. Records that fit are printed whole. The others are listed or counted, never left out in silence. So are records that cannot be read, cited IDs that no record has, and what could not be looked at, such as files that a sparse checkout left out, or submodules.
 
 | Option | Meaning |
 | --- | --- |
@@ -220,14 +220,17 @@ The first two fields and `error` are those of `check`. If the command could run,
 
 | Field | Meaning |
 | --- | --- |
-| `paths` | What was asked about, except changed files. A folder ends with `/`, and the top of the repository is `./`. |
+| `paths` | The paths that were named. A folder ends with `/`, and the top of the repository is `./`. |
+| `changed_paths` | The files changed, with `--changed`. A submodule at another commit is the path of its folder, without a slash at the end. |
 | `compared_with` | What changed files were compared with, with `--changed`. |
 | `records` | The records printed, best first. Each has an `id`, `title`, `status`, `group` (`open`, `active` or `retired`), `path`, `tokens`, `reasons` and `body`, and a `date` if it has one. |
-| `reasons` | Each has a `kind`: `citation` with the `path` and `line`, and `replaced_id` if that record was superseded, or `pattern` with the `pattern`. `more_reasons` counts the others. |
+| `reasons` | In each record. Each has a `kind`: `citation` with the `path` and `line`, and `replaced_id` if that record was superseded, or `pattern` with the `pattern`. `more_reasons`, next to it, counts the others. |
 | `left_out` | Records that apply but did not fit, in the same form without the `body`. |
-| `limit`, `limit_for_all` | The limit used, and one that is enough for everything if something did not fit. |
+| `limit`, `limit_for_all` | The limit used, and one at which every record is printed, if some did not fit. Other lists may still be cut there. |
 | `retired_left_out` | How many retired records apply too, without `--all`. |
-| `unreadable` | Records that might apply but cannot be used, each with a `path`, a `problem` and usually an `id`. |
+| `unreadable` | Records that might apply but cannot be used. Each has a `path`, a `message` and a `next_step`, and if known an `id` and a `line`. `more_problems` counts its other mistakes. |
+| `unreplaced_records` | Superseded records that are cited, but whose replacement is not known. Each has the `id`, the `path` and `line` that cite it, and if they apply `replaced_id`, the ID cited there, and `perhaps_by`, the files that may be the replacement. |
+| `no_records_in` | The folders where Loadline looked, if it found no records at all. |
 | `missing_records` | IDs that are cited but that no record has, each with an `id`, `path` and `line`. |
 | `missing_paths`, `gaps` | Paths that do not exist, and sentences that say what could not be looked at. |
 | `cut` | For each list above that was cut to stay within the limit, how many entries are missing. |

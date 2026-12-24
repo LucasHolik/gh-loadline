@@ -143,6 +143,24 @@ impl Repo {
         &self.nested
     }
 
+    /// Whether a submodule or nested repository is on disk, and not only an empty
+    /// folder or nothing, as a submodule is until somebody checks it out.
+    pub fn is_checked_out(&self, nested: &Path) -> bool {
+        !is_on_network(nested)
+            && self
+                .root
+                .join(nested)
+                .join(".git")
+                .symlink_metadata()
+                .is_ok()
+    }
+
+    /// Paths that Git tracks, but where there is no file on disk, in no order: files
+    /// that were deleted or left out, submodules, and files that became folders.
+    pub fn absent(&self) -> impl Iterator<Item = &Path> {
+        self.deleted.iter().map(PathBuf::as_path)
+    }
+
     /// What Git said while it listed the files, although it did not fail. Each
     /// line is given once, and is safe to print.
     pub fn git_warnings(&self) -> &[String] {

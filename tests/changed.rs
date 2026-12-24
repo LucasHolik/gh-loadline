@@ -39,7 +39,7 @@ fn changed_by(command: &mut Command) -> Changes {
     };
     Changes {
         compared_with: json["compared_with"].as_str().unwrap().to_owned(),
-        paths: texts("paths"),
+        paths: texts("changed_paths"),
         gaps: texts("gaps"),
     }
 }
@@ -47,12 +47,18 @@ fn changed_by(command: &mut Command) -> Changes {
 /// Asserts what was compared, that these are all the paths, and no gaps.
 #[track_caller]
 fn assert_changed(changes: &Changes, compared_with: &str, paths: &[&str]) {
+    assert_changed_except(changes, compared_with, paths, &[]);
+}
+
+/// The same with these gaps, in full.
+#[track_caller]
+fn assert_changed_except(changes: &Changes, compared_with: &str, paths: &[&str], gaps: &[&str]) {
     assert!(
         changes.compared_with.contains(compared_with),
         "{compared_with:?} is not in {changes:?}"
     );
     assert_eq!(changes.paths, paths, "{changes:?}");
-    assert!(changes.gaps.is_empty(), "{changes:?}");
+    assert_eq!(changes.gaps, gaps, "{changes:?}");
 }
 
 #[track_caller]
@@ -427,7 +433,8 @@ mod default_branch {
         assert_eq!(changes.compared_with, "the last commit");
         assert_eq!(changes.paths, ["untracked.md"]);
         let commits = "Changes in the commits of this branch are not included.";
-        assert_gaps(&changes, &["No default branch was found", commits]);
+        let none = "there is no main, master or trunk.";
+        assert_gaps(&changes, &["No default branch was found", none, commits]);
     }
 
     /// The advice given when none is found must work, whatever the remote is called.
@@ -772,6 +779,10 @@ fn a_file_that_git_cannot_examine_is_named() {
     assert_gaps(&changes, &["While comparing, Git said: docs/a.md"]);
 }
 
+/// What is said while the submodule at `module` is on disk.
+const NOT_IN_MODULE: &str = "What belongs to another Git repository, such as a submodule, is not \
+                             included: module.";
+
 /// Adds a submodule at `module`, and commits it to main and to `origin/main`.
 fn with_submodule(sandbox: &Sandbox) -> (PathBuf, PathBuf) {
     let library = repo_on(sandbox, "library", "main");
@@ -797,15 +808,40 @@ fn a_submodule_at_another_commit_is_listed_as_one_path() {
     let (repo, module) = with_submodule(&sandbox);
     write(&module, "untracked.md", "new");
     write(&module, "inside.md", "changed since");
-    assert_changed(&changed(&sandbox, &repo), "origin/main", &[]);
+    let assert_module = |paths: &[&str]| {
+        let changes = changed(&sandbox, &repo);
+        assert_changed_except(&changes, "origin/main", paths, &[NOT_IN_MODULE]);
+    };
+    assert_module(&[]);
 
     commit_file(&sandbox, &module, "new.md");
-    assert_changed(&changed(&sandbox, &repo), "origin/main", &["module"]);
+    assert_module(&["module"]);
     // Git would leave it out with this setting.
     sandbox.git(&repo, &["config", "submodule.module.ignore", "all"]);
-    assert_changed(&changed(&sandbox, &repo), "origin/main", &["module"]);
+    assert_module(&["module"]);
     sandbox.git(&repo, &["add", "--force", "module"]);
-    assert_changed(&changed(&sandbox, &repo), "origin/main", &["module"]);
+    assert_module(&["module"]);
+}
+
+/// Git says nothing about changes in them, so Loadline must.
+#[test]
+fn other_repositories_on_disk_are_named_in_one_sentence() {
+    let sandbox = Sandbox::new();
+    let (repo, module) = with_submodule(&sandbox);
+    sandbox.git(&repo, &["init", "--quiet", "nested"]);
+    write(&repo, "nested/new.md", "new");
+    let both = NOT_IN_MODULE.replace("module.", "module, nested.");
+    let changes = changed(&sandbox, &repo);
+    assert_changed_except(&changes, "origin/main", &[], &[&both]);
+    let args = ["context", "--changed", "module", "nested", "."];
+    let changes = changed_by(&mut sandbox.loadline(&repo, &args));
+    assert_changed_except(&changes, "origin/main", &[], &[&both]);
+
+    // Until it is checked out, a submodule is an empty folder, or no folder.
+    fs::remove_dir_all(repo.join("nested")).unwrap();
+    fs::rename(&module, sandbox.path("moved")).unwrap();
+    fs::create_dir(&module).unwrap();
+    assert_changed(&changed(&sandbox, &repo), "origin/main", &[]);
 }
 
 /// A submodule is a folder, like nothing else that Git tracks.
@@ -820,7 +856,8 @@ fn a_submodule_that_git_was_told_not_to_compare_is_named() {
         assert!(changes.paths.is_empty(), "{flag}: {changes:?}");
         assert_gaps(&changes, &["1 file, ", ": module. Undo"]);
         follow(&sandbox, &repo, &advice(&changes, "module"));
-        assert_changed(&changed(&sandbox, &repo), "origin/main", &["module"]);
+        let changes = changed(&sandbox, &repo);
+        assert_changed_except(&changes, "origin/main", &["module"], &[NOT_IN_MODULE]);
 
         // Without its folder, it is a change like any other.
         sandbox.git(&repo, &["update-index", flag, "module"]);
@@ -1063,7 +1100,7 @@ mod programs_named_in_the_config {
             let changes = changed(&sandbox, &repo);
             assert_nothing_ran(&sandbox, &changes);
             let expected: &[&str] = if has_moved { &["module"] } else { &[] };
-            assert_changed(&changes, "origin/main", expected);
+            assert_changed_except(&changes, "origin/main", expected, &[NOT_IN_MODULE]);
         }
     }
 
