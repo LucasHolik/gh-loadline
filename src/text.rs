@@ -15,7 +15,9 @@ pub fn printable(text: &str) -> String {
     safe
 }
 
-fn is_unsafe(character: char) -> bool {
+/// Whether a character could alter the terminal, start a new line or change the
+/// order in which text is shown.
+pub fn is_unsafe(character: char) -> bool {
     character.is_control()
         || matches!(
             character,
@@ -25,6 +27,33 @@ fn is_unsafe(character: char) -> bool {
             | '\u{061c}' | '\u{200e}' | '\u{200f}'
             | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
         )
+}
+
+/// How many items are named in one list, to keep the output short.
+const MOST_NAMED: usize = 3;
+
+/// Such as `1 token` or `2,000 tokens`.
+pub fn count(number: usize, unit: &str) -> String {
+    let plural = if number == 1 { "" } else { "s" };
+    format!("{} {unit}{plural}", thousands(number))
+}
+
+/// Names the first few items, and counts the rest.
+pub fn list<T>(items: &[T], describe: impl Fn(&T) -> String) -> String {
+    let named: Vec<_> = items.iter().take(MOST_NAMED).map(describe).collect();
+    let mut list = named.join(", ");
+    if items.len() > MOST_NAMED {
+        let more = items.len() - MOST_NAMED;
+        list.push_str(&format!(" and {} more", thousands(more)));
+    }
+    list
+}
+
+/// Formats a size in bytes as `12.3 MiB`, rounded up so that a file just over a
+/// limit does not seem to be at it.
+pub fn mebibytes(bytes: u64) -> String {
+    let tenths = (u128::from(bytes) * 10).div_ceil(1 << 20);
+    format!("{}.{} MiB", tenths / 10, tenths % 10)
 }
 
 /// Formats a number with thousands separators, such as `12,345`.
@@ -42,7 +71,7 @@ pub fn thousands(number: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{printable, thousands};
+    use super::{mebibytes, printable, thousands};
 
     #[test]
     fn printable_leaves_ordinary_text_alone() {
@@ -72,5 +101,12 @@ mod tests {
         assert_eq!(thousands(1_000), "1,000");
         assert_eq!(thousands(123_456), "123,456");
         assert_eq!(thousands(1_234_567), "1,234,567");
+    }
+
+    #[test]
+    fn mebibytes_are_rounded_up() {
+        assert_eq!(mebibytes(10 << 20), "10.0 MiB");
+        assert_eq!(mebibytes((10 << 20) + 1), "10.1 MiB");
+        assert_eq!(mebibytes(u64::MAX), "17592186044416.0 MiB");
     }
 }

@@ -1012,7 +1012,7 @@ mod links_checked_out_as_files {
         let run = check(&sandbox, &repo);
         assert!(
             run.stdout.starts_with(
-                "note: GEMINI.md imports @broken.md, which is not counted: it leads to a symlink"
+                "warning: GEMINI.md imports @broken.md, which is not counted: it leads to a symlink"
             ),
             "{run:?}"
         );
@@ -1177,11 +1177,10 @@ mod symlinks {
 mod imports {
     use super::*;
 
-    /// Asserts that the check passed with these notes, and then this line.
+    /// Asserts that the check passed with these findings, and then this line.
     #[track_caller]
     fn assert_notes(run: &Run, notes: &[&str], line: &str) {
-        let mut expected: Vec<_> = notes.iter().map(|note| format!("note: {note}")).collect();
-        expected.push(line.to_owned());
+        let expected = [notes, &[line]].concat();
         assert_eq!(run.stdout.lines().collect::<Vec<_>>(), expected);
         assert_eq!(run.stderr, "");
         assert_eq!(run.code, Some(0));
@@ -1291,7 +1290,7 @@ mod imports {
         assert_notes(
             &check(&sandbox, &repo),
             &[
-                "docs/4.md imports @5.md, which is not counted: it is 5 imports away from \
+                "warning: docs/4.md imports @5.md, which is not counted: it is 5 imports away from \
                CLAUDE.md, and agents follow only 4. Import it from a file nearer to that one if \
                agents need it.",
             ],
@@ -1391,7 +1390,7 @@ mod imports {
         let run = check(&sandbox, &repo);
         for (line, import) in run.stdout.lines().zip(imports) {
             let expected = format!(
-                "note: AGENTS.md imports @{import}, which is not counted: the file does not exist."
+                "warning: AGENTS.md imports @{import}, which is not counted: the file does not exist."
             );
             assert!(line.starts_with(&expected), "{line:?}");
         }
@@ -1409,9 +1408,9 @@ mod imports {
         assert_notes(
             &check(&sandbox, &repo),
             &[
-                "docs/a.md imports @gone.md, which is not counted: the file does not exist. \
+                "warning: docs/a.md imports @gone.md, which is not counted: the file does not exist. \
                  Correct the path, or put backticks around it if it is not an import.",
-                "docs/a.md imports @sub\\b.md, which is not counted: agents do not follow a path \
+                "warning: docs/a.md imports @sub\\b.md, which is not counted: agents do not follow a path \
                  with a backslash, except before a space. Use forward slashes.",
             ],
             "ok: AGENTS.md 12 tokens with 1 import, CLAUDE.md 12 tokens with 1 import \
@@ -1431,7 +1430,7 @@ mod imports {
         let run = check(&sandbox, &repo);
         assert_problem(&run, &["error: AGENTS.md is 5,003 tokens"]);
         let lines: Vec<_> = run.stdout.lines().collect();
-        assert!(lines[1].starts_with("note: AGENTS.md imports @gone.md"));
+        assert!(lines[1].starts_with("warning: AGENTS.md imports @gone.md"));
         assert_eq!(lines[2..], ["failed: 1 problem"]);
     }
 
@@ -1529,7 +1528,7 @@ mod imports {
         assert_notes(
             &check(&sandbox, &repo),
             &[
-                "CLAUDE.md imports @docs/logo.png, which is not counted: it is a binary file. \
+                "note: CLAUDE.md imports @docs/logo.png, which is not counted: it is a binary file. \
                Remove the @ to only mention it.",
             ],
             "ok: CLAUDE.md 4 tokens (limit 4,000, estimated)",
@@ -1609,7 +1608,7 @@ mod imports {
             let run = check(&sandbox, &repo);
             assert!(
                 run.stdout
-                    .starts_with("note: docs/agents.md imports @gone.md,"),
+                    .starts_with("warning: docs/agents.md imports @gone.md,"),
                 "{run:?}"
             );
             assert!(
@@ -1653,10 +1652,10 @@ mod imports {
             let run = check(&sandbox, &repo);
             let lines: Vec<_> = run.stdout.lines().collect();
             for (line, expected) in lines.iter().zip([
-                "imports @out, which is not counted: it is outside this repository",
                 "imports @broken, which is not counted: it leads to a symlink whose target",
                 "imports @loop, which is not counted: it cannot be read",
                 "imports @socket, which is not counted: it is not a regular file",
+                "imports @out, which is not counted: it is outside this repository",
                 "ok: AGENTS.md 7 tokens (limit 4,000, estimated)",
             ]) {
                 assert!(line.contains(expected), "{line:?}");

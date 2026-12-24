@@ -89,7 +89,11 @@ Every part keeps the output rules in the specification: a passing check prints o
 
 **Acceptance criteria**: tests pass, and the JSON format is described in the README.
 
-**Existing tests affected**: those that expect `note:` for a finding that is now a warning, as listed above, change only that word (D-019). No other change.
+**Existing tests affected** (D-019), and no others:
+
+- those that expect `note:` for a finding that is now a warning change only that word. The helper `assert_notes` no longer adds it, so its callers write it.
+- `links_that_lead_nowhere_or_outside_are_named` expects the note after the warnings.
+- `a_config_without_limits_keeps_the_defaults` has a smaller README.md, still over the default limit, that does not get the new note about large files.
 
 ## Part 5: the full release workflow
 

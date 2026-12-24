@@ -1,14 +1,22 @@
 //! Finds the Git repository being checked, lists its files and reads them safely.
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt;
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf, Prefix};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
-use crate::text::printable;
+use crate::text::{mebibytes, printable};
+use crate::tokens;
+
+/// The largest file that is read, in bytes, to bound the memory used (E-003).
+const MAX_SIZE: u64 = 10 << 20;
+/// The longest target that Linux or Git for Windows allows for a symlink, in
+/// bytes. Only a file this small can stand in for one.
+const MAX_TARGET: u64 = 4_096;
 
 /// Bounds the work for a long chain of links that Git checked out as text files.
 const MAX_LINKS: usize = 40;
@@ -23,6 +31,7 @@ pub struct Repo {
     /// Paths that Git tracks as symlinks, with the objects that hold their
     /// targets. There are several only during a merge conflict.
     links: HashMap<PathBuf, Vec<String>>,
+    warnings: Vec<String>,
 }
 
 /// The path of a file from the top of the repository, with forward slashes on
@@ -53,6 +62,12 @@ pub enum ReadError {
     Folder,
     /// Something else that has no fixed contents, such as a named pipe.
     NotAFile,
+    /// The file has more than `MAX_SIZE` bytes, so it was not read. Its start
+    /// still shows whether it is binary.
+    TooLarge {
+        bytes: u64,
+        is_binary: bool,
+    },
     Io(io::Error),
 }
 
@@ -63,7 +78,8 @@ impl Repo {
             .map_err(|error| DiscoverError::Io("open the top folder of this repository", error))?;
         let tracked = ls_files(&["--stage"])?;
         let untracked = ls_files(&["--others", "--exclude-standard"])?;
-        repo.add_files(&tracked, &untracked);
+        repo.add_files(&tracked.stdout, &untracked.stdout);
+        repo.add_warnings(&[tracked.stderr, untracked.stderr]);
         Ok(repo)
     }
 
@@ -72,6 +88,7 @@ impl Repo {
             root: root.canonicalize()?,
             files: Vec::new(),
             links: HashMap::new(),
+            warnings: Vec::new(),
         })
     }
 
@@ -80,6 +97,24 @@ impl Repo {
     /// broken ones. Files in submodules and other nested repositories are not.
     pub fn files(&self) -> &[FilePath] {
         &self.files
+    }
+
+    /// What Git said while it listed the files, although it did not fail. Each
+    /// line is given once, and is safe to print.
+    pub fn git_warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    /// Takes in what each command printed on stderr.
+    fn add_warnings(&mut self, messages: &[Vec<u8>]) {
+        let mut known = HashSet::new();
+        for message in messages {
+            for line in lines(&String::from_utf8_lossy(message)) {
+                if known.insert(line.clone()) {
+                    self.warnings.push(line);
+                }
+            }
+        }
     }
 
     /// Takes in what Git lists as tracked, with `--stage`, and as untracked.
@@ -129,9 +164,19 @@ impl Repo {
     /// Reads a file, given its path from the top of the repository. Symlinks
     /// are followed only while they stay inside the repository. This includes
     /// links that Git checked out as text files holding the target (E-008).
+    /// Files over 10 MiB are refused.
     pub fn read(&self, path: impl AsRef<Path>) -> Result<Vec<u8>, ReadError> {
-        let file = self.locate(path)?;
-        fs::read(self.root.join(file)).map_err(ReadError::Io)
+        let located = self.locate(path)?;
+        let file = File::open(self.root.join(located)).map_err(ReadError::Io)?;
+        let size = file.metadata().map_err(ReadError::Io)?.len();
+        read_bounded(file, size)
+    }
+
+    /// The size in bytes of the file that `read` would read.
+    pub fn size(&self, path: impl AsRef<Path>) -> Result<u64, ReadError> {
+        let located = self.locate(path)?;
+        let metadata = fs::metadata(self.root.join(located)).map_err(ReadError::Io)?;
+        Ok(metadata.len())
     }
 
     /// Finds the file that `read` would read, after following symlinks. Paths
@@ -143,7 +188,13 @@ impl Repo {
         // Real symlinks are resolved by now, so if Git tracks this file as one,
         // it is a stand-in, or somebody has replaced the link with a file.
         while let Some(objects) = self.links.get(&file) {
-            let contents = fs::read(self.root.join(&file)).map_err(ReadError::Io)?;
+            let mut contents = Vec::new();
+            File::open(self.root.join(&file))
+                .and_then(|file| file.take(MAX_TARGET + 1).read_to_end(&mut contents))
+                .map_err(ReadError::Io)?;
+            if contents.len() as u64 > MAX_TARGET {
+                break;
+            }
             let Some(target) = path_from_bytes(&contents) else {
                 break;
             };
@@ -235,6 +286,11 @@ impl ReadError {
                 "it is not a regular file",
                 "Replace it with a file or remove it.",
             ),
+            Self::TooLarge { bytes, .. } => {
+                let (size, most) = (mebibytes(*bytes), MAX_SIZE >> 20);
+                let reason = format!("it is {size}, and Loadline reads no file over {most} MiB");
+                return (reason, "Shorten it.");
+            }
             Self::Io(error) => {
                 let reason = printable(&error.to_string());
                 return (reason, "Check the file and its permissions.");
@@ -259,6 +315,14 @@ impl FilePath {
     }
 }
 
+impl FilePath {
+    /// The path as it is, for a program to use. It is not safe to print. Bytes
+    /// that are not Unicode are replaced.
+    pub fn exact(&self) -> Cow<'_, str> {
+        self.0.to_string_lossy()
+    }
+}
+
 impl AsRef<Path> for FilePath {
     fn as_ref(&self) -> &Path {
         &self.0
@@ -267,8 +331,29 @@ impl AsRef<Path> for FilePath {
 
 impl fmt::Display for FilePath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&printable(&self.0.to_string_lossy()))
+        f.write_str(&printable(&self.exact()))
     }
+}
+
+/// Reads a file that said it has this size. Believing it only saves work, because
+/// a file may grow while it is being read.
+fn read_bounded(file: impl Read, size: u64) -> Result<Vec<u8>, ReadError> {
+    let most = if size > MAX_SIZE {
+        tokens::BINARY_SAMPLE as u64
+    } else {
+        MAX_SIZE + 1
+    };
+    let mut contents = Vec::new();
+    let read = file.take(most).read_to_end(&mut contents);
+    read.map_err(ReadError::Io)?;
+    let bytes = size.max(contents.len() as u64);
+    if bytes > MAX_SIZE {
+        return Err(ReadError::TooLarge {
+            bytes,
+            is_binary: tokens::is_binary(&contents),
+        });
+    }
+    Ok(contents)
 }
 
 /// Whether an error means that nothing is there, including a path that treats
@@ -322,11 +407,11 @@ fn top_level() -> Result<PathBuf, DiscoverError> {
 ///
 /// It runs in the current folder, like `top_level`, because variables such as
 /// GIT_WORK_TREE may hold paths relative to it.
-fn ls_files(selection: &[&str]) -> Result<Vec<u8>, DiscoverError> {
+fn ls_files(selection: &[&str]) -> Result<Output, DiscoverError> {
     let from_the_top = ["-z", "--full-name", "--", ":/"];
     let output = run_git(&[&["ls-files"], selection, &from_the_top].concat())?;
     if output.status.success() {
-        Ok(output.stdout)
+        Ok(output)
     } else {
         Err(failure(&output))
     }
@@ -342,10 +427,37 @@ fn records(output: &[u8]) -> impl Iterator<Item = &[u8]> {
 /// Whether a Git object holds exactly these contents. If Git cannot say, it is
 /// assumed to, so that a doubtful symlink is reported rather than measured.
 fn holds(object: &str, contents: &[u8]) -> bool {
-    match run_git(&["cat-file", "blob", object]) {
-        Ok(output) if output.status.success() => output.stdout == contents,
+    let child = git()
+        .args(["cat-file", "blob", object])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn();
+    let Ok(mut child) = child else {
+        return true;
+    };
+    // The object may be huge, so no more is read than shows a difference.
+    let mut held = Vec::new();
+    let read = child.stdout.take().map(|stdout| {
+        let most = contents.len() as u64 + 1;
+        stdout.take(most).read_to_end(&mut held)
+    });
+    if held.len() > contents.len() {
+        // Git has more to write, but nobody is reading.
+        let _ = child.kill();
+        let _ = child.wait();
+        return false;
+    }
+    match (read, child.wait()) {
+        (Some(Ok(_)), Ok(status)) if status.success() => held == contents,
         _ => true,
     }
+}
+
+/// The lines of a message from Git that are not empty, safe to print.
+fn lines(message: &str) -> impl Iterator<Item = String> {
+    let lines = message.lines().map(str::trim);
+    lines.filter(|line| !line.is_empty()).map(printable)
 }
 
 fn run_git(args: &[&str]) -> Result<Output, DiscoverError> {
@@ -455,12 +567,8 @@ impl fmt::Display for DiscoverError {
                 f.write_str(
                     "Git could not open this repository. Fix what Git reports here, then try again:",
                 )?;
-                for line in message
-                    .lines()
-                    .map(str::trim)
-                    .filter(|line| !line.is_empty())
-                {
-                    write!(f, "\n  {}", printable(line))?;
+                for line in lines(message) {
+                    write!(f, "\n  {line}")?;
                 }
                 Ok(())
             }
@@ -549,6 +657,21 @@ mod tests {
             Err(ReadError::Outside)
         ));
         assert!(matches!(repo.read("../no.md"), Err(ReadError::Outside)));
+    }
+
+    /// E-003. Reading any of these to its end would never finish.
+    #[test]
+    fn no_more_is_read_than_the_most_allowed() {
+        for size in [0, MAX_SIZE, u64::MAX] {
+            let result = read_bounded(io::repeat(b'x'), size);
+            let Err(ReadError::TooLarge { bytes, is_binary }) = result else {
+                panic!("{size}");
+            };
+            assert_eq!(bytes, size.max(MAX_SIZE + 1));
+            assert!(!is_binary);
+        }
+        let most = read_bounded(io::repeat(b'x').take(MAX_SIZE), 0).unwrap();
+        assert_eq!(most.len() as u64, MAX_SIZE);
     }
 
     /// Making every folder in the path canonical would take minutes here. Unix
