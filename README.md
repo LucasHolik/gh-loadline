@@ -2,7 +2,9 @@
 
 Loadline keeps the documents that AI coding agents rely on small, linked and current. It works in any Git repository, whatever the language, using plain Markdown files.
 
-Repositories built with AI agents collect instruction files, plans, decision logs and bug lists that grow with every task. Agents then load far more than they need, or miss the one entry that mattered. Loadline is a command line tool that checks those files, so that keeping them small does not depend on anyone remembering.
+Repositories built with AI agents collect instruction files, plans, decision logs and bug lists that grow with every task. Agents then load far more than they need, or miss the one entry that mattered. Loadline is a command line tool being built to check those files, so that keeping them small does not depend on anyone remembering.
+
+Loadline checks size, structure and links. It cannot tell whether a document is true.
 
 A load line is the mark on a ship's hull showing how much it can safely carry.
 

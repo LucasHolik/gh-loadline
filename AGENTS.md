@@ -39,8 +39,9 @@ Make your own decisions on design, dependencies, scope, interfaces and plans. Do
 ## 3. Tests
 
 - Every feature has tests, and a bug fix has a test that fails without it. A part is not done until they exist and pass.
-- Existing tests are a contract. If one fails, assume the new code is wrong. A test may change only when the behaviour is meant to change: say so in `docs/plan.md`, record why in `docs/decisions.md`, and have the reviewer check it. Never weaken, skip or delete a test to get a pass.
+- Existing tests are a contract. If one fails, assume the new code is wrong. An implementer who thinks the test is wrong stops and reports, and does not edit it. A test may change only when the behaviour is meant to change: say so in `docs/plan.md`, record why in `docs/decisions.md`, and have the reviewer check it. Never weaken, skip or delete a test to get a pass.
 - Tests build temporary Git repositories and check the real output of the binary.
+- Keep the default suite quick enough to run after every part. Slow tests and benchmarks go behind `#[ignore]` with the reason, and reports say whether they were run.
 - Tests run on Linux, macOS and Windows. Avoid hard-coded separators, line-ending assumptions and shell scripts. A test that needs one platform is marked and skipped elsewhere, with the reason.
 - Before a part is done, run the full suite, formatting and clippy locally. Then CI runs the same on every PR for all three platforms. Do not add `[skip ci]`.
 
@@ -81,9 +82,9 @@ Only `README.md`, `AGENTS.md`, `CLAUDE.md` and `ARCHITECTURE.md` live in the roo
 | `docs/edge_cases.md` | Edge cases, grouped by area. |
 
 - **Parts** are one coherent change, reviewable as a single diff. Each has: Goal, Changes (files and interfaces), Tests, Acceptance criteria, Existing tests affected, and Status (`todo`, `in progress`, `done`).
-- **Decisions** (`### D-001. Title`) have context, options, choice, reason, who decided and the date. Never rewrite a closed one: add a new entry that supersedes it.
-- **Bugs** (`### B-001. Title`) have steps to reproduce, severity, location and status. A fixed one names its regression test. Bugs outside the current part are recorded, not fixed on the spot.
-- **Edge cases** (`- **E-001. Title.**`) say the expected behaviour and either `handled` with its test, or `not handled`.
+- **Decisions** (`### D-001. Title`) have context, options, choice, reason, who decided and the date. Never rewrite a closed one: add a new entry that supersedes it. Close an open one before building anything that depends on it.
+- **Bugs** (`### B-001. Title`) have steps to reproduce, severity (`low`, `medium`, `high`, `critical`), location and status. A fixed one names its regression test. Bugs outside the current part are recorded, not fixed on the spot.
+- **Edge cases** (`- **E-001. Title.**`) say the expected behaviour and one of `handled` with its test, `not handled`, or `needs decision` with a link.
 
 Size limits, in estimated tokens (characters divided by 4): `AGENTS.md` 4,000, `ARCHITECTURE.md` 5,000. We are building the tool that enforces this, so live by it.
 
@@ -96,14 +97,14 @@ Size limits, in estimated tokens (characters divided by 4): `AGENTS.md` 4,000, `
 
 ## 7. Git and releases
 
-- Never commit to main directly or force-push it. Use PRs for everything.
+- Never commit to main directly, force-push it or rewrite shared history. Use PRs for everything.
 - Merge only when a reviewer has approved and CI is green on all three platforms.
 - Name the phase and part in commits, such as `Phase 1, part 2: follow imports`.
 - PR descriptions summarise the change and say where tests were run.
 - A release happens when a PR that changes the version in `Cargo.toml` is merged. Before every one, run `cargo publish --dry-run` and check `cargo package --list`. Published versions are permanent.
 - Workflows get the least permissions they need, and actions are pinned to commit SHAs.
 
-**Secrets and privacy.** Everything here is public. Never commit credentials, or personal details about the user, including their email address and other projects. Never print the crates.io token or expose it to workflows that run on pull requests.
+**Secrets and privacy.** Everything here is public. Never commit credentials, or personal details about the user, including their email address and other projects. Never print the crates.io token or expose it to workflows that run on pull requests. If a secret is ever committed, stop and tell the user at once: deleting it later is not enough, because it stays in the history and must be revoked.
 
 ## 8. When to stop for the user
 
@@ -114,7 +115,7 @@ Only if a secret has been committed or exposed, or if something would cost money
 - Each session completes 3 parts of `docs/plan.md`, moving on to the next phase if needed, then stops.
 - Before stopping, merge everything finished into main, because the next agent starts from a fresh clone of it. Bring every planning file up to date, and push unfinished work to a named branch.
 - Write in British English, without em dashes, in code comments, documentation and messages. Report failures and skipped steps honestly.
-- Final reports are short and have three headings: **Done**, **Not done, and why**, and **Needs your input** (only if there is something).
+- Final reports are short and have three headings: **Done**, **Not done, and why**, and **Needs your input** (only if there is something, including new `high` or `critical` bugs).
 - End the final message with a prompt for the next overseer in one code block. Pasting it into a new cloud session is all the user should have to do. It must work for an agent with no memory: restate the permissions in section 1 in the user's voice, point to `AGENTS.md` and `docs/plan.md`, say which parts come next and anything they need to know, and tell them to end with a prompt of the same kind.
 - When the roadmap is finished, say so plainly instead of inventing more work.
 
@@ -127,5 +128,5 @@ Only if a secret has been committed or exposed, or if something would cost money
 - **Run tests**: `cargo test --locked`
 - **Lint and format**: `cargo clippy --locked --all-targets -- -D warnings` and `cargo fmt --check`
 - **Type check**: part of `cargo clippy`
-- **Build or run**: `cargo run -- check`
+- **Build or run**: `cargo run -- check` (the command arrives in phase 0, part 1)
 - **Unusual**: cloud sessions reach GitHub through a proxy that may refuse tags, secrets and settings, so releases run entirely in Actions.
