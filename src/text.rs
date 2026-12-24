@@ -49,6 +49,20 @@ pub fn list<T>(items: &[T], describe: impl Fn(&T) -> String) -> String {
     list
 }
 
+/// Such as `a, b and c`, or `a, b, c and 2 more`, for use in a sentence.
+pub fn list_in_words<T>(items: &[T], describe: impl Fn(&T) -> String) -> String {
+    let mut named: Vec<_> = items.iter().take(MOST_NAMED).map(describe).collect();
+    if items.len() > MOST_NAMED {
+        named.push(format!("{} more", thousands(items.len() - MOST_NAMED)));
+    }
+    let last = named.pop().unwrap_or_default();
+    if named.is_empty() {
+        last
+    } else {
+        format!("{} and {last}", named.join(", "))
+    }
+}
+
 /// Formats a size in bytes as `12.3 MiB`, rounded up so that a file just over a
 /// limit does not seem to be at it.
 pub fn mebibytes(bytes: u64) -> String {
@@ -71,7 +85,7 @@ pub fn thousands(number: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{mebibytes, printable, thousands};
+    use super::{list_in_words, mebibytes, printable, thousands};
 
     #[test]
     fn printable_leaves_ordinary_text_alone() {
@@ -101,6 +115,15 @@ mod tests {
         assert_eq!(thousands(1_000), "1,000");
         assert_eq!(thousands(123_456), "123,456");
         assert_eq!(thousands(1_234_567), "1,234,567");
+    }
+
+    #[test]
+    fn a_list_in_words_ends_with_and() {
+        let words = |items: &[&str]| list_in_words(items, |item| (*item).to_owned());
+        assert_eq!(words(&["a"]), "a");
+        assert_eq!(words(&["a", "b"]), "a and b");
+        assert_eq!(words(&["a", "b", "c"]), "a, b and c");
+        assert_eq!(words(&["a", "b", "c", "d", "e"]), "a, b, c and 2 more");
     }
 
     #[test]

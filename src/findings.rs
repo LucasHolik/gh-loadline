@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use crate::json::{Fields, Value};
-use crate::text::thousands;
+use crate::text::{count, thousands};
 
 /// How many findings of one kind the text shows (E-039). JSON has them all.
 const MOST_SHOWN: usize = 10;
@@ -42,6 +42,7 @@ pub enum Kind {
     ImportFromOutside,
     LargeFile,
     GitWarning,
+    ImportIgnored,
 }
 
 /// One thing that was found, and what to do about it.
@@ -53,6 +54,8 @@ pub struct Finding {
     line: Option<usize>,
     /// The import that it is about. Not safe to print either.
     import: Option<String>,
+    /// Other files that this finding is about too. Not safe to print either.
+    also_loaded_by: Vec<String>,
     message: String,
     next_step: String,
 }
@@ -108,6 +111,7 @@ impl Kind {
             Self::ImportFromOutside => (Note, "import-from-outside"),
             Self::LargeFile => (Note, "large-file"),
             Self::GitWarning => (Note, "git-warning"),
+            Self::ImportIgnored => (Note, "import-ignored"),
         }
     }
 }
@@ -121,6 +125,7 @@ impl Finding {
             path: None,
             line: None,
             import: None,
+            also_loaded_by: Vec::new(),
             message,
             next_step: next_step.into(),
         }
@@ -144,12 +149,23 @@ impl Finding {
         self
     }
 
+    /// Adds the files that load the same text, so that this finding stands for
+    /// one about each of them. The message must name them or give their number.
+    pub fn also_loaded_by(mut self, paths: Vec<String>) -> Self {
+        self.also_loaded_by = paths;
+        self
+    }
+
     fn to_json(&self) -> Value {
         let (severity, kind) = self.kind.describe();
         let mut fields: Fields = vec![("severity", severity.name().into()), ("kind", kind.into())];
         fields.extend(self.path.as_deref().map(|path| ("path", path.into())));
         fields.extend(self.line.map(|line| ("line", Value::Number(line))));
         fields.extend(self.import.as_deref().map(|text| ("import", text.into())));
+        if !self.also_loaded_by.is_empty() {
+            let paths = self.also_loaded_by.iter().map(|path| path.as_str().into());
+            fields.push(("also_loaded_by", Value::List(paths.collect())));
+        }
         fields.push(("message", self.message.as_str().into()));
         fields.push(("next_step", self.next_step.as_str().into()));
         Value::Object(fields)
@@ -215,8 +231,10 @@ impl fmt::Display for Findings {
         for severity in Severity::ALL {
             let name = severity.name();
             let mut found: HashMap<Kind, usize> = HashMap::new();
-            // In the order they were first found, unlike the map.
+            // In the order in which each had one too many to show, unlike the map.
             let mut kinds_cut = Vec::new();
+            // The files that only a finding which is not shown would name.
+            let mut files_cut: HashMap<Kind, usize> = HashMap::new();
             for item in self.of(severity) {
                 let number = found.entry(item.kind()).or_default();
                 *number += 1;
@@ -224,6 +242,8 @@ impl fmt::Display for Findings {
                     kinds_cut.push(item.kind());
                 }
                 if *number > MOST_SHOWN {
+                    let files = item.findings().iter().map(|cut| cut.also_loaded_by.len());
+                    *files_cut.entry(item.kind()).or_default() += files.sum::<usize>();
                     continue;
                 }
                 match item {
@@ -234,9 +254,14 @@ impl fmt::Display for Findings {
                 }
             }
             for kind in kinds_cut {
+                let files = match files_cut[&kind] {
+                    0 => String::new(),
+                    files => format!(", which {} load too", count(files, "other file")),
+                };
                 writeln!(
                     f,
-                    "{name}: {} more of the kind {}. `loadline check --json` shows all of them.",
+                    "{name}: {} more of the kind {}{files}. `loadline check --json` shows all of \
+                     them.",
                     thousands(found[&kind] - MOST_SHOWN),
                     kind.describe().1
                 )?;
@@ -284,6 +309,7 @@ mod tests {
             Note ImportFromOutside "import-from-outside",
             Note LargeFile "large-file",
             Note GitWarning "git-warning",
+            Note ImportIgnored "import-ignored",
         }
         let names = Severity::ALL.map(Severity::name);
         assert_eq!(names, ["error", "warning", "note"]);

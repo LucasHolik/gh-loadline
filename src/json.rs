@@ -4,7 +4,7 @@ use std::fmt::{self, Write};
 
 use crate::text::is_unsafe;
 
-/// Raised only if a field is removed or changes meaning.
+/// Raised only if a field or kind is removed or changes meaning.
 const VERSION: usize = 1;
 
 /// A JSON value. Displays as JSON on one line, with every character that could

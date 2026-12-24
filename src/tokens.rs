@@ -9,20 +9,29 @@ pub const BINARY_SAMPLE: usize = 8_000;
 /// the same commit gives the same result on every platform (D-004).
 pub fn estimate(contents: &[u8]) -> usize {
     let contents = contents.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(contents);
-    let characters: usize = contents
-        .utf8_chunks()
-        .map(|chunk| {
-            let valid = chunk.valid();
-            let replacement = usize::from(!chunk.invalid().is_empty());
-            valid.chars().count() - valid.matches("\r\n").count() + replacement
-        })
-        .sum();
-    characters.div_ceil(CHARACTERS_PER_TOKEN)
+    let characters = match std::str::from_utf8(contents) {
+        // Nearly every file, and much faster than going through the chunks.
+        Ok(text) => text.chars().count(),
+        Err(_) => contents
+            .utf8_chunks()
+            .map(|chunk| {
+                let replacement = usize::from(!chunk.invalid().is_empty());
+                chunk.valid().chars().count() + replacement
+            })
+            .sum(),
+    };
+    // Most files have none, which is quicker to find out than to count.
+    let pairs = if contents.contains(&b'\r') {
+        contents.windows(2).filter(|pair| pair == b"\r\n").count()
+    } else {
+        0
+    };
+    (characters - pairs).div_ceil(CHARACTERS_PER_TOKEN)
 }
 
 /// Whether contents are binary rather than text, by the rule that Git uses.
 pub fn is_binary(contents: &[u8]) -> bool {
-    contents.iter().take(BINARY_SAMPLE).any(|&byte| byte == 0)
+    contents[..contents.len().min(BINARY_SAMPLE)].contains(&0)
 }
 
 #[cfg(test)]
@@ -67,6 +76,44 @@ mod tests {
         assert!(!is_binary(&contents));
         contents[7_999] = 0;
         assert!(is_binary(&contents));
+    }
+
+    /// The definition is the text with invalid sequences replaced and line
+    /// endings made the same. This tries every order of the bytes that are
+    /// awkward for a faster way to count it.
+    #[test]
+    fn counts_the_same_as_the_plain_definition() {
+        let pieces = [
+            &b"a"[..],
+            b"\r",
+            b"\n",
+            b"\xEF\xBB\xBF",
+            // Two whole characters, and the start of each.
+            b"\xC3\xA9",
+            b"\xF0\x9F\x9A\xA2",
+            b"\xC3",
+            b"\xF0\x9F",
+            // Never valid.
+            b"\xFF",
+            b"\0",
+        ];
+        for number in 0..pieces.len().pow(5) {
+            let mut contents = Vec::new();
+            let mut rest = number;
+            for _ in 0..5 {
+                contents.extend(pieces[rest % pieces.len()]);
+                rest /= pieces.len();
+            }
+            // Three more places, so that each character changes the estimate
+            // for one of them.
+            for length in contents.len()..contents.len() + 4 {
+                contents.resize(length, b'x');
+                let text = String::from_utf8_lossy(&contents).replace("\r\n", "\n");
+                let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+                let expected = text.chars().count().div_ceil(4);
+                assert_eq!(estimate(&contents), expected, "{contents:?}");
+            }
+        }
     }
 
     #[test]

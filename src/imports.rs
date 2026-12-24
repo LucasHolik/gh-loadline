@@ -55,12 +55,17 @@ pub struct NotCounted {
 /// Why an import was not counted.
 #[derive(Debug, PartialEq)]
 pub enum Reason {
-    Missing,
+    /// Nothing is at this path from the top of the repository.
+    Missing(PathBuf),
     BrokenLink,
     /// The path has a backslash that does not escape a space.
     Backslash,
     Home,
-    Outside,
+    Outside {
+        /// Whether the import has a relative path that leads out by itself,
+        /// rather than an absolute one or a symlink.
+        by_relative_path: bool,
+    },
     /// The import is one more than agents follow from this entry file.
     TooDeep {
         entry: FilePath,
@@ -175,6 +180,48 @@ impl<'r> Imports<'r> {
             current = next;
         }
         Ok(load)
+    }
+
+    /// The files that agents load for an entry file, which `follow` must have
+    /// read, by the path that `Repo::locate` gives. Each has its tokens, unless
+    /// it could not be read. With `without`, this leaves out that file and
+    /// whatever only it brings in.
+    pub fn loaded<'a>(
+        &'a self,
+        entry: &'a FilePath,
+        without: Option<&FilePath>,
+    ) -> Vec<(&'a FilePath, Option<usize>)> {
+        let Some(&first) = self.positions.get(entry) else {
+            return vec![(entry, None)];
+        };
+        let mut loaded = Vec::new();
+        let mut seen = vec![false; self.files.len()];
+        seen[first] = true;
+        let mut current = vec![first];
+        for hops in 0..=MAX_HOPS {
+            let mut next = Vec::new();
+            for position in current {
+                let File { path, contents } = &self.files[position];
+                let contents = contents.as_ref();
+                if without == Some(path) {
+                    continue;
+                }
+                let is_binary = contents.is_some_and(|contents| contents.is_binary);
+                if position == first || !is_binary {
+                    loaded.push((path, contents.map(|contents| contents.tokens)));
+                }
+                if hops == MAX_HOPS {
+                    continue;
+                }
+                for import in contents.map_or(&[][..], |contents| &contents.imports) {
+                    if !std::mem::replace(&mut seen[import.target], true) {
+                        next.push(import.target);
+                    }
+                }
+            }
+            current = next;
+        }
+        loaded
     }
 
     /// Adds an imported file to what an entry file loads, or gives the reason
@@ -328,28 +375,34 @@ fn locate(repo: &Repo, folder: &Path, text: &str) -> Result<FilePath, Option<Rea
         matches!(path.as_bytes(), [drive, b':', b'/', ..] if drive.is_ascii_alphabetic());
     let is_absolute = has_drive || path.starts_with('/');
     // Many projects write `@/components/Button` for a folder of their own.
-    let outside = |is_import: bool| Err(is_import.then_some(Reason::Outside));
+    let outside = |is_import: bool, by_relative_path: bool| {
+        Err(is_import.then_some(Reason::Outside { by_relative_path }))
+    };
     if has_drive && !cfg!(windows) {
-        return outside(is_markdown);
+        return outside(is_markdown, false);
     }
     let path = if is_absolute {
         PathBuf::from(path)
     } else {
         join(folder, &path)
     };
-    let may_leave = is_absolute || path.starts_with("..");
+    let leaves = path.starts_with("..");
+    let may_leave = is_absolute || leaves;
     repo.locate(&path).or_else(|error| match error {
-        ReadError::Missing => Err(is_markdown.then_some(Reason::Missing)),
+        ReadError::Missing => Err(is_markdown.then(|| Reason::Missing(path.clone()))),
         ReadError::Folder => Err(None),
         ReadError::BrokenLink => Err(Some(Reason::BrokenLink)),
         ReadError::NotAFile => Err(Some(Reason::NotAFile)),
         // Only reading a file finds this, and this does not read it.
         ReadError::TooLarge { .. } => Err(Some(Reason::Unreadable(error.explain().0))),
-        ReadError::Outside => {
-            outside(is_markdown || !is_absolute && !is_pattern && path.file_name().is_some())
-        }
+        ReadError::Outside => outside(
+            is_markdown || !is_absolute && !is_pattern && path.file_name().is_some(),
+            leaves,
+        ),
         // What the system says about other folders differs between machines.
-        ReadError::Io(_) if may_leave => outside(is_markdown || !is_absolute && !is_pattern),
+        ReadError::Io(_) if may_leave => {
+            outside(is_markdown || !is_absolute && !is_pattern, leaves)
+        }
         ReadError::Io(error) => {
             use std::io::ErrorKind::{InvalidFilename, InvalidInput};
             let is_name = !matches!(error.kind(), InvalidFilename | InvalidInput);
