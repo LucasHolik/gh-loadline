@@ -174,7 +174,7 @@ fn an_id_that_belongs_to_a_link_or_a_url_needs_no_record_here() {
     );
 }
 
-/// That is what the error says to do.
+/// The error says to do that, and a file name can be an example as well as an ID.
 #[test]
 fn backticks_around_an_id_work_everywhere_in_a_document() {
     let agents = |id: &str| {
@@ -186,7 +186,9 @@ fn backticks_around_an_id_work_everywhere_in_a_document() {
             .contains("AGENTS.md:2: this cites D-099 (and 3 more times below)"),
         "{run:?}"
     );
-    assert_findings(&check_files(&[("AGENTS.md", &agents("`D-099`"))]), &[]);
+    for example in ["`D-099`", "`docs/D-099.md`", "`D-099-x.md`"] {
+        assert_findings(&check_files(&[("AGENTS.md", &agents(example))]), &[]);
+    }
 }
 
 #[test]
@@ -367,6 +369,14 @@ fn a_pattern_that_matches_nothing_is_an_error() {
     );
     // Not `src/b`, which would be the next error.
     assert_pattern(&files, "SRC/b", &format!("{case} \"src/b/**\" instead."));
+    // Correcting the letters would only lead to the next error.
+    assert_pattern(&files, "SRC/*.py", &format!("{NO_MATCH} {wildcards}"));
+    assert_pattern(&files, "SRC/*.rs", &format!("{NO_MATCH} {wildcards}"));
+    assert_pattern(
+        &files,
+        "SRC/*/*.rs",
+        &format!("{case} \"src/*/*.rs\" instead."),
+    );
     // Only the letters of an example differ, which may not be what is wrong.
     let files = ["docs/X/A.md"];
     assert_pattern(&files, "docs/*/a.md", &format!("{NO_MATCH} {wildcards}"));
@@ -524,6 +534,10 @@ fn hundreds_of_thousands_of_citations_are_checked_quickly() {
         ("d.txt", &"D-".repeat(200_000)),
         ("e.rs", &each(|number| format!("x://D-{number} "))),
         ("f.rs", &format!("x://{}", "D-099/".repeat(200_000))),
+        // Each of these lines is one word.
+        ("h.md", &"D-099/".repeat(200_000)),
+        ("i.md", &format!("<!-- `{}` -->", "D-099/".repeat(200_000))),
+        ("j.md", &format!("<!-- {} -->", "`D-099`".repeat(200_000))),
         // Each ID is in the text of every link around it.
         (
             "g.md",

@@ -234,6 +234,31 @@ fn a_suggested_link_can_be_copied() {
         write(&repo, document, suggested.collect::<String>());
     }
     assert_errors(&check(&sandbox, &repo), &[]);
+    // What is not read as a link would cause no error either.
+    for name in &names {
+        std::fs::remove_file(repo.join("docs/deep").join(name)).unwrap();
+    }
+    let run = common::run(&mut sandbox.loadline(&repo, &["check", "--json"]));
+    let json: serde_json::Value = serde_json::from_str(&run.stdout).unwrap();
+    let findings = json["findings"].as_array().unwrap().iter();
+    let broken = findings.filter(|own| own["kind"] == "link-broken");
+    assert_eq!(broken.count(), documents.len() * names.len(), "{run:?}");
+}
+
+#[test]
+fn a_suggested_link_keeps_the_heading() {
+    let agents = "[a](gone/guide.md#setup) [b](<gone/guide.md?x#a (b> \"t\") [c](gone/guide.md#) \
+                  [d](gone/guide.md#%E6%97%A5%20x)\n";
+    let run = check_files(&[("docs/AGENTS.md", agents), ("docs/x/guide.md", "x")]);
+    let suggested: Vec<_> = problems(&run)
+        .into_iter()
+        .filter_map(|line| Some(line.split_once("Did you mean ")?.1))
+        .collect();
+    let expected = ["#setup", "#a%20%28b", "", "#日%20x"];
+    assert_eq!(
+        suggested,
+        expected.map(|heading| format!("x/guide.md{heading}?"))
+    );
 }
 
 #[test]

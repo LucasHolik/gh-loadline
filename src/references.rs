@@ -29,9 +29,19 @@ pub fn check(repo: &Repo, config: &Config, records: &Records) -> Vec<Finding> {
 
     let missing: Vec<_> = found.iter().flat_map(Found::missing).collect();
     let mut reasons = targets.explain(&missing).into_iter();
-    let findings = found.into_iter().map(|item| {
+    let explained = found.into_iter().map(|item| {
         let own: Vec<_> = reasons.by_ref().take(item.missing().len()).collect();
-        item.into_finding(&own, &targets)
+        let in_other_case = item.in_other_case(&own, &targets);
+        (item, own, in_other_case)
+    });
+    let explained: Vec<_> = explained.collect();
+    let corrected = explained.iter().filter_map(|(.., own)| own.as_deref());
+    // If they cannot be used, they are not worth suggesting.
+    let matched = matched(repo, corrected).unwrap_or_default();
+    let matched: HashSet<_> = matched.into_iter().map(str::to_owned).collect();
+    let findings = explained.into_iter().map(|(item, reasons, in_other_case)| {
+        let in_other_case = in_other_case.filter(|own| matched.contains(own));
+        item.into_finding(&reasons, in_other_case.as_deref())
     });
     findings.collect()
 }
@@ -314,22 +324,14 @@ fn check_patterns<'r>(repo: &Repo, records: &Records, targets: &Targets) -> Vec<
             }
         }
     }
-    let texts: BTreeSet<&str> = valid.iter().map(|(_, pattern)| &*pattern.text).collect();
-    let texts: Vec<_> = texts.into_iter().collect();
-    let mut matched = HashSet::new();
-    match Patterns::new(texts.iter().copied()) {
-        Ok(patterns) => {
-            for path in repo.files().iter().chain(repo.left_out()) {
-                let matches = patterns.matching(path).into_iter();
-                matched.extend(matches.map(|(position, _)| texts[position]));
-            }
-        }
+    let matched = match matched(repo, valid.iter().map(|(_, pattern)| &*pattern.text)) {
+        Ok(matched) => matched,
         Err(problem) => {
             let message = format!("the patterns in `paths` cannot be used: {problem}.");
             let finding = Finding::new(Kind::RecordInvalidField, message, "Use shorter ones.");
             return vec![Found::Finding(finding)];
         }
-    }
+    };
     for (file, pattern) in valid {
         let item = if matched.contains(&*pattern.text) {
             link_to_folder(targets, file, pattern)
@@ -340,6 +342,26 @@ fn check_patterns<'r>(repo: &Repo, records: &Records, targets: &Targets) -> Vec<
     }
     found.sort_by_key(|&(file, line, _)| (file, line));
     found.into_iter().map(|(_, _, item)| item).collect()
+}
+
+/// Finds which of these patterns match a file. They must have passed
+/// `patterns::check`. Give them all at once, because this goes through every file.
+fn matched<'p>(
+    repo: &Repo,
+    texts: impl Iterator<Item = &'p str>,
+) -> Result<HashSet<&'p str>, String> {
+    let texts: BTreeSet<&str> = texts.collect();
+    let texts: Vec<_> = texts.into_iter().collect();
+    let mut matched = HashSet::new();
+    if texts.is_empty() {
+        return Ok(matched);
+    }
+    let patterns = Patterns::new(texts.iter().copied())?;
+    for path in repo.files().iter().chain(repo.left_out()) {
+        let matches = patterns.matching(path).into_iter();
+        matched.extend(matches.map(|(position, _)| texts[position]));
+    }
+    Ok(matched)
 }
 
 /// Describes what is wrong with a pattern. The texts need not be safe to print.
@@ -447,8 +469,26 @@ impl Found<'_> {
         }
     }
 
-    /// Words this, given the reason for each of `missing`.
-    fn into_finding(self, reasons: &[Reason], targets: &Targets) -> Finding {
+    /// The pattern that this is about, in the letter case of what exists, if that
+    /// differs. It may match nothing either.
+    fn in_other_case(&self, reasons: &[Reason], targets: &Targets) -> Option<String> {
+        let Self::Pattern { pattern, .. } = self else {
+            return None;
+        };
+        let (_, rest) = patterns::split(&pattern.text);
+        match reasons.first() {
+            // For a pattern without a missing start, this is only about the example.
+            Some(Reason::OtherCase(other)) if rest.is_empty() || reasons.len() > 1 => {
+                let corrected = corrected(targets, other, rest);
+                patterns::check(&corrected).is_ok().then_some(corrected)
+            }
+            _ => None,
+        }
+    }
+
+    /// Words this, given the reason for each of `missing`, and the pattern to write
+    /// if only the letter case is wrong.
+    fn into_finding(self, reasons: &[Reason], in_other_case: Option<&str>) -> Finding {
         match self {
             Self::Finding(finding) => finding,
             Self::Link {
@@ -470,7 +510,10 @@ impl Found<'_> {
                         .chain(documents.iter().copied())
                         .any(|own| own.exact() == **other)
                 {
-                    next_step = format!("Did you mean {}?", links::relative(&file, other));
+                    next_step = format!(
+                        "Did you mean {}?",
+                        links::relative(&file, other, &destination)
+                    );
                 }
                 let message = format!(
                     "{file}:{line}: the link to {}{} is broken, because {reason}",
@@ -482,7 +525,7 @@ impl Found<'_> {
                     .on_line(line)
             }
             Self::Pattern { file, pattern, .. } => {
-                let (problem, next_step) = explain_pattern(&pattern.text, reasons, targets);
+                let (problem, next_step) = explain_pattern(&pattern.text, reasons, in_other_case);
                 let kind = Kind::PatternMatchesNothing;
                 about_pattern(kind, &file, &pattern, problem, &next_step)
             }
@@ -523,7 +566,11 @@ fn explain_link(path: &str, reason: &Reason) -> (String, String) {
 
 /// Says why a pattern matches nothing, and what to do. The second is not safe to
 /// print.
-fn explain_pattern(pattern: &str, reasons: &[Reason], targets: &Targets) -> (&'static str, String) {
+fn explain_pattern(
+    pattern: &str,
+    reasons: &[Reason],
+    in_other_case: Option<&str>,
+) -> (&'static str, String) {
     let (_, rest) = patterns::split(pattern);
     if reasons.contains(&Reason::Ignored) {
         return (
@@ -531,12 +578,13 @@ fn explain_pattern(pattern: &str, reasons: &[Reason], targets: &Targets) -> (&'s
             "Write the path of files that are in the repository, or remove it.".to_owned(),
         );
     }
-    match reasons.first() {
-        // For a pattern without a missing start, this is only about the example.
-        Some(Reason::OtherCase(other)) if rest.is_empty() || reasons.len() > 1 => (
+    if let Some(corrected) = in_other_case {
+        return (
             "matches no file, because upper and lower case differ.",
-            format!("Write \"{}\" instead.", corrected(targets, other, rest)),
-        ),
+            format!("Write \"{corrected}\" instead."),
+        );
+    }
+    match reasons.first() {
         Some(Reason::Absent {
             same_name: Some(other),
         }) if rest.is_empty() => (
