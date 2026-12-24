@@ -14,7 +14,7 @@ use crate::entry;
 use crate::findings::{Finding, Kind};
 use crate::patterns::{self, Patterns};
 use crate::repo::{FilePath, ReadError, Repo};
-use crate::text::{nearest, printable};
+use crate::text::{excerpt, nearest, printable};
 
 /// The path of the config from the top of the repository.
 pub const FILE: &str = "loadline.toml";
@@ -82,9 +82,18 @@ pub struct ConfigError {
 }
 
 /// What the file sets.
+#[derive(Default)]
 struct Settings {
     limits: Vec<Entry>,
     records: Option<RecordRules>,
+    folders: Vec<Folder>,
+}
+
+/// A folder that the file chooses for a type of record.
+struct Folder {
+    line: usize,
+    path: String,
+    record_type: String,
 }
 
 /// One line of the `[limits]` table.
@@ -109,18 +118,16 @@ impl Config {
             }
         };
         let has_file = settings.is_some();
-        let (entries, records) = settings.map_or_else(Default::default, |settings| {
-            (settings.limits, settings.records)
-        });
-        let (limits, matched) = apply(repo, &entries)?;
+        let settings = settings.unwrap_or_default();
+        let (limits, matched) = apply(repo, &settings.limits)?;
         let findings = if has_file {
-            review(repo, &entries, &matched)
+            review(repo, &settings, &matched)
         } else {
             Vec::new()
         };
         Ok(Self {
             limits,
-            records: records.unwrap_or_else(|| RecordRules {
+            records: settings.records.unwrap_or_else(|| RecordRules {
                 types: default_types(),
                 limit: None,
             }),
@@ -268,7 +275,7 @@ fn apply(
 }
 
 /// Finds settings that may not do what their author meant.
-fn review(repo: &Repo, entries: &[Entry], matched: &HashSet<usize>) -> Vec<Finding> {
+fn review(repo: &Repo, settings: &Settings, matched: &HashSet<usize>) -> Vec<Finding> {
     let files: HashSet<&Path> = repo.files().iter().map(AsRef::as_ref).collect();
     let folders: HashSet<&Path> = files
         .iter()
@@ -283,7 +290,7 @@ fn review(repo: &Repo, entries: &[Entry], matched: &HashSet<usize>) -> Vec<Findi
         let next_step = "Commit it with exactly this name.";
         findings.push(Finding::new(Kind::ConfigIgnored, message, next_step).in_file(FILE));
     }
-    for (index, Entry { line, key, .. }) in entries.iter().enumerate() {
+    for (index, Entry { line, key, .. }) in settings.limits.iter().enumerate() {
         let is_glob = patterns::is_glob(key);
         // Git lists a symlink to a folder as a file, so this comes first.
         let (kind, problem, next_step) = if !is_glob
@@ -325,6 +332,22 @@ fn review(repo: &Repo, entries: &[Entry], matched: &HashSet<usize>) -> Vec<Findi
         let message = printable(&format!("{FILE}:{line}: \"{key}\" {problem}"));
         let finding = Finding::new(kind, message, printable(&next_step));
         findings.push(finding.in_file(FILE).on_line(*line));
+    }
+    // Only a note, because a new repository may have no records yet.
+    for folder in &settings.folders {
+        if folders.contains(Path::new(&folder.path)) {
+            continue;
+        }
+        let message = format!(
+            "{FILE}:{}: no file that Loadline checks is in \"{}\", the folder for records of the \
+             type `{}`.",
+            folder.line, folder.path, folder.record_type
+        );
+        let next_step = "If there should be records in it, correct the path, including upper and \
+                         lower case. Files that Git ignores, and those in submodules or symlinked \
+                         folders, are not checked.";
+        let finding = Finding::new(Kind::RecordFolderEmpty, printable(&message), next_step);
+        findings.push(finding.in_file(FILE).on_line(folder.line));
     }
     findings
 }
@@ -391,6 +414,7 @@ fn parse(contents: &[u8]) -> Result<Settings, ConfigError> {
 
     let mut entries = Vec::new();
     let mut rules = None;
+    let mut folders = Vec::new();
     for (key, value) in in_order(document) {
         match key.get_ref().as_ref() {
             "version" => {}
@@ -424,7 +448,13 @@ fn parse(contents: &[u8]) -> Result<Settings, ConfigError> {
                     ));
                 };
                 let found = record_rules(table).map_err(|(span, message)| error_at(span, message));
-                rules = Some(found?);
+                let (found, places) = found?;
+                folders.extend(places.into_iter().map(|(index, place)| Folder {
+                    line: line_of(place),
+                    path: found.types[index].folder.clone(),
+                    record_type: found.types[index].name.clone(),
+                }));
+                rules = Some(found);
             }
             unknown => return Err(error_at(key.span(), unknown_key(unknown))),
         }
@@ -432,6 +462,7 @@ fn parse(contents: &[u8]) -> Result<Settings, ConfigError> {
     Ok(Settings {
         limits: entries,
         records: rules,
+        folders,
     })
 }
 
@@ -533,12 +564,22 @@ fn nearest_key(unknown: &str) -> Option<&'static str> {
 
 /// A mistake in the `[records]` table, with its place in the file.
 type Misplaced = (Range<usize>, String);
+/// The position of a type of record, with a place in the file.
+type TypePlace = (usize, Range<usize>);
 
 /// Reads the `[records]` table. A default type keeps what the table leaves out.
-fn record_rules(table: &DeTable) -> Result<RecordRules, Misplaced> {
+/// Also gives each type with a folder that is not a default, by its position, and
+/// the place of that setting.
+fn record_rules(table: &DeTable) -> Result<(RecordRules, Vec<TypePlace>), Misplaced> {
     let mut limit = DEFAULT_RECORD_LIMIT;
     let mut types = default_types();
-    // The names that the table has, with their places.
+    let defaults: HashMap<_, _> = default_types()
+        .into_iter()
+        .enumerate()
+        .map(|(index, own)| (own.name, index))
+        .collect();
+    let mut folders = Vec::new();
+    // The types that the table has, by their positions, with their places.
     let mut given = Vec::new();
     for (key, value) in in_order(table) {
         let name = key.get_ref().as_ref();
@@ -575,8 +616,8 @@ fn record_rules(table: &DeTable) -> Result<RecordRules, Misplaced> {
                  digits, `-` and `_`, and start with a letter."
             )));
         }
-        given.push((name, key.span()));
-        let known = types.iter().position(|known| known.name == name);
+        // No name comes twice in valid TOML, so only a default can be known.
+        let known = defaults.get(name).copied();
         let mut changed = known.map_or_else(
             || RecordType {
                 name: name.to_owned(),
@@ -586,7 +627,7 @@ fn record_rules(table: &DeTable) -> Result<RecordRules, Misplaced> {
             },
             |index| types[index].clone(),
         );
-        change_type(&mut changed, settings)?;
+        let folder_place = change_type(&mut changed, settings)?;
         if changed.prefix.is_empty() || changed.folder.is_empty() {
             let known = types.iter().map(|known| known.name.as_str());
             let next_step = match nearest(name, known) {
@@ -606,52 +647,61 @@ fn record_rules(table: &DeTable) -> Result<RecordRules, Misplaced> {
                 "the type `{name}` has no status. Add at least one, such as `open = [\"open\"]`."
             )));
         }
+        let index = known.unwrap_or(types.len());
+        given.push((index, key.span()));
+        let is_default = known.is_some_and(|index| types[index].folder == changed.folder);
+        folders.extend(
+            folder_place
+                .filter(|_| !is_default)
+                .map(|place| (index, place)),
+        );
         match known {
             Some(index) => types[index] = changed,
             None => types.push(changed),
         }
     }
     check_shared(&types, &given)?;
-    Ok(RecordRules {
-        types,
-        limit: Some(limit),
-    })
+    let limit = Some(limit);
+    Ok((RecordRules { types, limit }, folders))
 }
 
 /// Finds two types with one prefix or one folder. This comes after reading every
-/// type, because two of them may swap theirs.
-fn check_shared(types: &[RecordType], given: &[(&str, Range<usize>)]) -> Result<(), Misplaced> {
-    for (index, (name, place)) in given.iter().enumerate() {
-        let later = &given[index + 1..];
-        let Some(own) = types.iter().find(|own| own.name == *name) else {
+/// type, because two of them may swap theirs. Two that the table has are reported
+/// at the second.
+fn check_shared(types: &[RecordType], given: &[TypePlace]) -> Result<(), Misplaced> {
+    let places: HashMap<_, _> = given.iter().cloned().collect();
+    let untouched = (0..types.len()).filter(|index| !places.contains_key(index));
+    let mut by_prefix = HashMap::new();
+    let mut by_folder = HashMap::new();
+    for index in untouched.chain(given.iter().map(|&(index, _)| index)) {
+        let own = &types[index];
+        let (same, other) = if let Some(other) = by_prefix.insert(&own.prefix, own) {
+            (format!("prefix `{}`", own.prefix), other)
+        } else if let Some(other) = by_folder.insert(&own.folder, own) {
+            (format!("folder \"{}\"", own.folder), other)
+        } else {
             continue;
         };
-        for other in types {
-            // Two that the table has are reported once, at the second.
-            if other.name == *name || later.iter().any(|(later, _)| other.name == *later) {
-                continue;
-            }
-            let same = if own.prefix == other.prefix {
-                format!("prefix `{}`", own.prefix)
-            } else if own.folder == other.folder {
-                format!("folder \"{}\"", own.folder)
-            } else {
-                continue;
-            };
-            let message = format!(
-                "the types `{name}` and `{}` both have the {same}. Change one of them, below \
-                 `[records.{name}]` or `[records.{}]`.",
-                other.name, other.name
-            );
-            return Err((place.clone(), message));
-        }
+        // No two defaults share anything, so this one is in the table.
+        let place = places.get(&index).cloned().unwrap_or_default();
+        let message = format!(
+            "the types `{}` and `{}` both have the {same}. Change one of them, below \
+             `[records.{}]` or `[records.{}]`.",
+            own.name, other.name, own.name, other.name
+        );
+        return Err((place, message));
     }
     Ok(())
 }
 
-/// Reads the table of one type into it.
-fn change_type(record_type: &mut RecordType, settings: &DeTable) -> Result<(), Misplaced> {
+/// Reads the table of one type into it, and gives the place of its folder, if it
+/// has one.
+fn change_type(
+    record_type: &mut RecordType,
+    settings: &DeTable,
+) -> Result<Option<Range<usize>>, Misplaced> {
     const KEYS: [&str; 5] = ["prefix", "folder", "open", "active", "retired"];
+    let mut folder_place = None;
     let mut last = None;
     for (key, value) in in_order(settings) {
         let name = key.get_ref().as_ref();
@@ -661,12 +711,7 @@ fn change_type(record_type: &mut RecordType, settings: &DeTable) -> Result<(), M
             _ => None,
         };
         if let Some(group) = Group::ALL.into_iter().find(|group| group.key() == name) {
-            let statuses = statuses(value.get_ref()).ok_or_else(|| {
-                error(format!(
-                    "`{name}` must be a list of statuses, each in quotes, such as `{name} = \
-                     [\"{name}\"]`."
-                ))
-            })?;
+            let statuses = statuses(name, value.get_ref()).map_err(error)?;
             record_type.set_statuses(group, statuses);
             last = Some(key.span());
         } else if name == "prefix" {
@@ -691,6 +736,7 @@ fn change_type(record_type: &mut RecordType, settings: &DeTable) -> Result<(), M
             })?;
             check_folder(folder).map_err(error)?;
             folder.clone_into(&mut record_type.folder);
+            folder_place = Some(key.span());
         } else {
             let next_step = match nearest(name, KEYS) {
                 Some(key) => format!("Did you mean `{key}`?"),
@@ -723,17 +769,28 @@ fn change_type(record_type: &mut RecordType, settings: &DeTable) -> Result<(), M
         );
         return Err((place.clone(), message));
     }
-    Ok(())
+    Ok(folder_place)
 }
 
-/// Reads a list of statuses, or nothing if it is anything else.
-fn statuses(value: &DeValue) -> Option<Vec<String>> {
+/// Reads the list of statuses at a key, or explains what is wrong with it.
+fn statuses(key: &str, value: &DeValue) -> Result<Vec<String>, String> {
+    let no_list = || {
+        format!(
+            "`{key}` must be a list of statuses, each in quotes, such as `{key} = [\"{key}\"]`."
+        )
+    };
     let DeValue::Array(items) = value else {
-        return None;
+        return Err(no_list());
     };
     let status = |item: &Spanned<DeValue>| match item.get_ref() {
-        DeValue::String(text) if !text.trim().is_empty() => Some(text.to_string()),
-        _ => None,
+        DeValue::String(text) if text.trim().is_empty() => Err(no_list()),
+        DeValue::String(text) if text.trim() != text.as_ref() => Err(format!(
+            "`{key}` has the status \"{}\", which starts or ends with a space, so no record would \
+             match it. Remove the space.",
+            excerpt(text)
+        )),
+        DeValue::String(text) => Ok(text.to_string()),
+        _ => Err(no_list()),
     };
     items.iter().map(status).collect()
 }

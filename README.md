@@ -114,7 +114,7 @@ supersedes:
 Why this was chosen, and what was ruled out.
 ```
 
-`id`, `title` and `status` are required, and other fields are allowed. The name of the file starts with the ID. These types are built in:
+`id`, `title` and `status` are required, and other fields are allowed. The name of the file starts with the ID. A file in the folder without an ID in its name or an `id:` that starts like one is not a record, and neither is one whose name starts with `_`. These types are built in:
 
 | Type | IDs | Folder | Statuses |
 | --- | --- | --- | --- |
@@ -126,7 +126,7 @@ Why this was chosen, and what was ruled out.
 
 ```toml
 [records]
-limit = 1500  # tokens for each record, unless a key in [limits] matches it
+limit = 1500  # tokens for each record, unless a key in [limits] matches it. This is the default
 
 [records.adr]  # a type of your own
 prefix = "ADR"
@@ -138,7 +138,7 @@ retired = ["superseded"]
 
 A table such as `[records.bug]` changes a built-in type, and keeps whatever it does not mention. Open and active records still apply, and retired ones are history.
 
-These are errors: frontmatter that is not valid YAML, a required field that is missing, a field given twice, a status that the type lacks, a date that does not exist, a file name that does not start with the ID, a record in the folder of another type, two records with one ID, and a record over its limit. So is a `supersedes` that names a missing record, forms a loop, or names a record whose status is not `superseded`, and a `superseded` record that nothing supersedes. A title that YAML cuts short at a `#` is a warning.
+These are errors: frontmatter that is not valid YAML, a required field that is missing, a field given twice, a status that the type lacks, a date that does not exist, a file name that does not start with the ID, a record in the folder of another type, two records with one ID, and a record over its limit. So is a `supersedes` that names a missing record, forms a loop, or names a record whose status is not `superseded`, and a `superseded` record that nothing supersedes. A title that YAML cuts short at a `#` is a warning. A folder that the table names but that has no files is a note, in case it is mistyped.
 
 With the table, `check` also finds what leads nowhere:
 
@@ -171,7 +171,7 @@ Loadline reads no file over 10 MiB. A larger text file is an error if it has a l
 | --- | --- |
 | `version` | The version of this format, now 1. It changes only if a field or kind is removed or changes meaning. New ones may appear without it, so ignore any that you do not know. |
 | `status` | `passed`, `failed`, or `error` if the check could not run. |
-| `findings` | Each has a `severity`, a `kind`, a `message` and a `next_step`. Most have the `path` of the file to change. Those about a record, a link or a citation have the `line`, unless it is about something that is not there. Those about an import have the `import`, without the `@` or the punctuation after it, and those about a limit in `loadline.toml` have the `line`. One about a file over its limit may have `also_loaded_by`, the paths of the other files that it names. |
+| `findings` | Each has a `severity`, a `kind`, a `message` and a `next_step`. Most have the `path` of the file to change. Those about a record or its folder, a link or a citation have the `line`, unless it is about something that is not there. Those about an import have the `import`, without the `@` or the punctuation after it, and those about a limit in `loadline.toml` have the `line`. One about a file over its limit may have `also_loaded_by`, the paths of the other files that it names. |
 | `files` | The `path`, `tokens`, `limit` and `import_count` of each file measured. `tokens` includes the imports. A file is left out if its size is unknown, because it cannot be read or something it imports is too large to read. `import_count` counts each file once, with those that imports lead to. |
 | `binary_files_skipped` | How many binary files only a key with a wildcard matched. |
 | `error` | Only with the status `error`, in place of the last three. It has a `message`, and for a mistake in `loadline.toml` also the `path` and usually the `line`. |
@@ -182,7 +182,7 @@ Fields that do not apply are left out. A `path` is the real one, except that byt
 | --- | --- |
 | `error` | `file-over-limit`, `file-too-large-to-read`, `file-unreadable`, `import-too-large-to-read`, `record-no-frontmatter`, `record-invalid-frontmatter`, `record-missing-field`, `record-invalid-field`, `record-wrong-name`, `record-wrong-folder`, `record-duplicate-id`, `record-supersedes-missing`, `record-supersedes-loop`, `record-not-superseded`, `record-superseded-by-none`, `pattern-matches-nothing`, `link-broken`, `citation-missing-in-document` |
 | `warning` | `import-missing`, `import-broken-link`, `import-backslash`, `import-too-deep`, `import-not-a-file`, `import-unreadable`, `limit-matches-nothing`, `limit-on-folder`, `config-ignored`, `record-title-cut`, `citation-missing-elsewhere`, `citation-superseded` |
-| `note` | `import-binary`, `import-from-home`, `import-from-outside`, `import-ignored`, `large-file`, `git-warning`, `record-not-checked`, `citations-not-checked` |
+| `note` | `import-binary`, `import-from-home`, `import-from-outside`, `import-ignored`, `large-file`, `git-warning`, `record-not-checked`, `record-folder-empty`, `citations-not-checked` |
 
 ## Not done yet
 

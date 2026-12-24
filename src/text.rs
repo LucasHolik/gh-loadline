@@ -40,10 +40,15 @@ pub fn count(number: usize, unit: &str) -> String {
 
 /// Names the first few items, and counts the rest.
 pub fn list<T>(items: &[T], describe: impl Fn(&T) -> String) -> String {
-    let named: Vec<_> = items.iter().take(MOST_NAMED).map(describe).collect();
+    list_at_most(MOST_NAMED, items, describe)
+}
+
+/// Names up to this many items, and counts the rest.
+pub fn list_at_most<T>(most: usize, items: &[T], describe: impl Fn(&T) -> String) -> String {
+    let named: Vec<_> = items.iter().take(most).map(describe).collect();
     let mut list = named.join(", ");
-    if items.len() > MOST_NAMED {
-        let more = items.len() - MOST_NAMED;
+    if items.len() > most {
+        let more = items.len() - most;
         list.push_str(&format!(" and {} more", thousands(more)));
     }
     list
