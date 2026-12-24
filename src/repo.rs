@@ -9,8 +9,8 @@ use std::process::{Command, Output};
 
 use crate::text::printable;
 
-/// How many symlinks to follow before deciding that they form a loop. Linux
-/// uses the same number.
+/// How many links that Git checked out as text files to follow in one read.
+/// Linux has the same limit for real symlinks.
 const MAX_LINKS: usize = 40;
 
 /// The working tree of a Git repository, with its files as they were listed
@@ -130,10 +130,42 @@ impl Repo {
     /// are followed only while they stay inside the repository. This includes
     /// links that Git checked out as text files holding the target (E-008).
     pub fn read(&self, path: impl AsRef<Path>) -> Result<Vec<u8>, ReadError> {
-        self.follow(path.as_ref(), MAX_LINKS)
+        let (mut file, mut contents) = self.read_resolved(path.as_ref())?;
+        let mut followed = Vec::new();
+        // Real symlinks are resolved by now, so if Git tracks this file as one,
+        // it is a stand-in, or somebody has replaced the link with a file.
+        while let Some(objects) = self.links.get(&file) {
+            let Some(target) = path_from_bytes(&contents) else {
+                break;
+            };
+            let target = file.parent().unwrap_or(Path::new("")).join(target);
+            followed.push(file);
+            let next = self.read_resolved(&target).and_then(|next| {
+                if followed.len() > MAX_LINKS || followed.contains(&next.0) {
+                    let reason = "too many levels of symbolic links";
+                    return Err(ReadError::Io(io::Error::other(reason)));
+                }
+                Ok(next)
+            });
+            match next {
+                Ok(next) => (file, contents) = next,
+                // If this leads nowhere, only a file that still matches what Git
+                // recorded is a link. Anything else is the file's own text.
+                Err(error) if objects.iter().any(|object| holds(object, &contents)) => {
+                    return Err(match error {
+                        ReadError::Missing => ReadError::BrokenLink,
+                        error => error,
+                    });
+                }
+                Err(_) => break,
+            }
+        }
+        Ok(contents)
     }
 
-    fn follow(&self, path: &Path, links_left: usize) -> Result<Vec<u8>, ReadError> {
+    /// Reads a file through any real symlinks. Also gives the path from the top
+    /// of the file that they lead to.
+    fn read_resolved(&self, path: &Path) -> Result<(PathBuf, Vec<u8>), ReadError> {
         if is_on_network(path) {
             return Err(ReadError::Outside);
         }
@@ -142,9 +174,9 @@ impl Repo {
             Err(error) if is_absent(&error) => return Err(self.explain_absence(path)),
             Err(error) => return Err(ReadError::Io(error)),
         };
-        if !target.starts_with(&self.root) {
+        let Ok(from_the_top) = target.strip_prefix(&self.root) else {
             return Err(ReadError::Outside);
-        }
+        };
         // Checked before opening, because opening a named pipe can wait forever.
         let kind = fs::metadata(&target).map_err(ReadError::Io)?;
         if kind.is_dir() {
@@ -154,48 +186,7 @@ impl Repo {
             return Err(ReadError::NotAFile);
         }
         let contents = fs::read(&target).map_err(ReadError::Io)?;
-
-        // Real symlinks are resolved by now, so if Git tracks this file as one,
-        // it is a stand-in, or somebody has replaced the link with a file.
-        let link = target.strip_prefix(&self.root).unwrap_or(&target);
-        match self.links.get(link) {
-            Some(objects) => self.follow_stand_in(link, objects, contents, links_left),
-            None => Ok(contents),
-        }
-    }
-
-    /// Follows a file that Git tracks as a symlink, taking its contents as the
-    /// target. If that leads nowhere, only a file that still matches what Git
-    /// recorded is a link. Anything else is the file's own text.
-    fn follow_stand_in(
-        &self,
-        link: &Path,
-        objects: &[String],
-        contents: Vec<u8>,
-        links_left: usize,
-    ) -> Result<Vec<u8>, ReadError> {
-        let Some(target) = path_from_bytes(&contents) else {
-            return Ok(contents);
-        };
-        let followed = match links_left.checked_sub(1) {
-            Some(links_left) => {
-                let folder = link.parent().unwrap_or(Path::new(""));
-                self.follow(&folder.join(target), links_left)
-            }
-            None => Err(ReadError::Io(io::Error::other(
-                "too many levels of symbolic links",
-            ))),
-        };
-        match followed {
-            Err(error) if objects.iter().any(|object| holds(object, &contents)) => {
-                Err(match error {
-                    ReadError::Missing => ReadError::BrokenLink,
-                    error => error,
-                })
-            }
-            Err(_) => Ok(contents),
-            followed => followed,
-        }
+        Ok((from_the_top.to_owned(), contents))
     }
 
     /// Finds the first part of an absent path that does not resolve.
@@ -323,19 +314,30 @@ fn failure(output: &Output) -> DiscoverError {
     })
 }
 
-/// The installed `git`, set up to work on the repository of the current folder
-/// without running any program that the repository's own config names (E-018).
-/// Every Git command must start here.
+/// The installed `git`, set up to work on the repository of the current folder.
+/// It closes every way we know of for the listing and reading commands in this
+/// file to run a program chosen by the repository's config or hooks (E-018).
+/// Other commands may have more. Every Git command must start here.
 fn git() -> Command {
     let mut command = Command::new("git");
     // Git asks this program which files have changed.
     command.args(["-c", "core.fsmonitor=false"]);
-    // In a partial clone, Git fetches objects it lacks by running programs such
-    // as `remote.<name>.uploadpack`. The first setting stops that, but only in
-    // recent versions of Git. The second does so in all of them, by allowing no
-    // protocol except one that does not exist.
+    // In a partial clone, Git fetches objects it lacks, and the config can name
+    // programs for that, such as `remote.<name>.uploadpack`. This stops it, but
+    // Git 2.44.0 and other old versions ignore it. The rest is for them.
     command.env("GIT_NO_LAZY_FETCH", "1");
-    command.env("GIT_ALLOW_PROTOCOL", "none");
+    // Allows no protocol but this one. A real word would not do: Git looks for a
+    // command named after the protocol, and the config could define it as an
+    // alias. In those versions, an alias cannot contain this character.
+    command.env("GIT_ALLOW_PROTOCOL", "!");
+    // The protocols do not cover a bundle, which Git would download or copy and
+    // then unpack, running a hook. An empty value means no bundle.
+    command.args(["-c", "fetch.bundleURI="]);
+    // No hook is needed. On Windows this path could be a real folder, so there
+    // hooks rely on the settings above.
+    if cfg!(unix) {
+        command.args(["-c", "core.hooksPath=/dev/null"]);
+    }
     // This would turn the `:/` in `ls_files` into the name of a file.
     command.env_remove("GIT_LITERAL_PATHSPECS");
     // Messages are recognised by their English text.

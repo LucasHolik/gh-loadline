@@ -6,7 +6,7 @@ Every part keeps the output rules in the specification: a passing check prints o
 
 ## Part 1: find every agent entry file
 
-**Status**: in progress
+**Status**: in progress. Attempt 2: the first review found a hook that Git 2.44 could be made to run, a test tied to one Git version, and slow link loops.
 
 **Goal**: `check` measures every agent entry file in the repository, not only the two at the top.
 
