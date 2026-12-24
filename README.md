@@ -93,6 +93,53 @@ Agents such as Claude Code and Gemini CLI replace `@docs/rules.md` in an entry f
 
 Each import that is not counted is named, with the reason. One that is probably a mistake, such as a missing Markdown file, is a warning. One in the home folder, or elsewhere outside the repository, is a note. So is a missing file that Git ignores, such as `CLAUDE.local.md`, because it may exist on other machines. Other text after an `@` that matches no file, such as `@name`, is ignored.
 
+### Records
+
+This part is not released yet. It arrives in 0.2.0, and 0.1.0 refuses a `[records]` table.
+
+A record is one decision, bug or edge case in a Markdown file of its own, such as `docs/decisions/D-012-keep-sessions-in-cookies.md`:
+
+```markdown
+---
+id: D-012
+title: Keep sessions in cookies
+status: accepted
+date: 2026-12-24
+paths:
+  - src/auth/**
+supersedes:
+  - D-004
+---
+
+Why this was chosen, and what was ruled out.
+```
+
+`id`, `title` and `status` are required, and other fields are allowed. The name of the file starts with the ID. These types are built in:
+
+| Type | IDs | Folder | Statuses |
+| --- | --- | --- | --- |
+| `decision` | `D-001` | `docs/decisions` | open, accepted, superseded, withdrawn |
+| `bug` | `B-001` | `docs/bugs` | open, fixed, wontfix |
+| `edge-case` | `E-001` | `docs/edge-cases` | open, handled, withdrawn |
+
+`loadline check` looks at records only if `loadline.toml` has a `[records]` table, which may be empty. Without it, a note says that there are records that are not checked, and nothing about them can fail.
+
+```toml
+[records]
+limit = 1500  # tokens for each record, unless a key in [limits] matches it
+
+[records.adr]  # a type of your own
+prefix = "ADR"
+folder = "docs/adr"
+open = ["proposed"]
+active = ["accepted"]
+retired = ["superseded"]
+```
+
+A table such as `[records.bug]` changes a built-in type, and keeps whatever it does not mention. Open and active records still apply, and retired ones are history.
+
+These are errors: frontmatter that is not valid YAML, a required field that is missing, a field given twice, a status that the type lacks, a date that does not exist, a file name that does not start with the ID, a record in the folder of another type, two records with one ID, and a record over its limit. So is a `supersedes` that names a missing record, forms a loop, or names a record whose status is not `superseded`, and a `superseded` record that nothing supersedes. A title that YAML cuts short at a `#` is a warning.
+
 ### Errors, warnings and notes
 
 - `error:` fails the check. A file is over its limit, or cannot be measured. If a file is over its limit only because it is a link to, or imports, another file that has an error, that error names it instead.
@@ -117,7 +164,7 @@ Loadline reads no file over 10 MiB. A larger text file is an error if it has a l
 | --- | --- |
 | `version` | The version of this format, now 1. It changes only if a field or kind is removed or changes meaning. New ones may appear without it, so ignore any that you do not know. |
 | `status` | `passed`, `failed`, or `error` if the check could not run. |
-| `findings` | Each has a `severity`, a `kind`, a `message` and a `next_step`. Most have the `path` of the file to change. Those about an import have the `import`, without the `@` or the punctuation after it, and those about a limit in `loadline.toml` have the `line`. One about a file over its limit may have `also_loaded_by`, the paths of the other files that it names. |
+| `findings` | Each has a `severity`, a `kind`, a `message` and a `next_step`. Most have the `path` of the file to change. Those about a record have the `line`, unless it is about something that is not there. Those about an import have the `import`, without the `@` or the punctuation after it, and those about a limit in `loadline.toml` have the `line`. One about a file over its limit may have `also_loaded_by`, the paths of the other files that it names. |
 | `files` | The `path`, `tokens`, `limit` and `import_count` of each file measured. `tokens` includes the imports. A file is left out if its size is unknown, because it cannot be read or something it imports is too large to read. `import_count` counts each file once, with those that imports lead to. |
 | `binary_files_skipped` | How many binary files only a key with a wildcard matched. |
 | `error` | Only with the status `error`, in place of the last three. It has a `message`, and for a mistake in `loadline.toml` also the `path` and usually the `line`. |
@@ -126,14 +173,14 @@ Fields that do not apply are left out. A `path` is the real one, except that byt
 
 | Severity | Kinds |
 | --- | --- |
-| `error` | `file-over-limit`, `file-too-large-to-read`, `file-unreadable`, `import-too-large-to-read` |
-| `warning` | `import-missing`, `import-broken-link`, `import-backslash`, `import-too-deep`, `import-not-a-file`, `import-unreadable`, `limit-matches-nothing`, `limit-on-folder`, `config-ignored` |
-| `note` | `import-binary`, `import-from-home`, `import-from-outside`, `import-ignored`, `large-file`, `git-warning` |
+| `error` | `file-over-limit`, `file-too-large-to-read`, `file-unreadable`, `import-too-large-to-read`, `record-no-frontmatter`, `record-invalid-frontmatter`, `record-missing-field`, `record-invalid-field`, `record-wrong-name`, `record-wrong-folder`, `record-duplicate-id`, `record-supersedes-missing`, `record-supersedes-loop`, `record-not-superseded`, `record-superseded-by-none` |
+| `warning` | `import-missing`, `import-broken-link`, `import-backslash`, `import-too-deep`, `import-not-a-file`, `import-unreadable`, `limit-matches-nothing`, `limit-on-folder`, `config-ignored`, `record-title-cut` |
+| `note` | `import-binary`, `import-from-home`, `import-from-outside`, `import-ignored`, `large-file`, `git-warning`, `record-not-checked` |
 
 ## Not done yet
 
-- One file for each decision, bug and edge case, with checks of their structure and links.
-- `loadline context <path>`, which finds the ones that apply to a piece of code.
+- Checks of the links between records, documents and code.
+- `loadline context <path>`, which finds the records that apply to a piece of code, and commands to show, create and renumber them.
 
 The [rough plan](https://github.com/LucasHolik/gh-loadline/blob/main/docs/rough_plan.md) says what is coming, and the [specification](https://github.com/LucasHolik/gh-loadline/blob/main/docs/spec.md) says how it should behave.
 
