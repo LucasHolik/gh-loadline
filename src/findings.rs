@@ -56,6 +56,7 @@ pub enum Kind {
     RecordSupersededByNone,
     RecordTitleCut,
     RecordNotChecked,
+    RecordFolderEmpty,
 }
 
 /// One thing that was found, and what to do about it.
@@ -138,6 +139,7 @@ impl Kind {
             Self::RecordSupersededByNone => (Error, "record-superseded-by-none"),
             Self::RecordTitleCut => (Warning, "record-title-cut"),
             Self::RecordNotChecked => (Note, "record-not-checked"),
+            Self::RecordFolderEmpty => (Note, "record-folder-empty"),
         }
     }
 }
@@ -349,6 +351,7 @@ mod tests {
             Error RecordSupersededByNone "record-superseded-by-none",
             Warning RecordTitleCut "record-title-cut",
             Note RecordNotChecked "record-not-checked",
+            Note RecordFolderEmpty "record-folder-empty",
         }
         let names = Severity::ALL.map(Severity::name);
         assert_eq!(names, ["error", "warning", "note"]);
