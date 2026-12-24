@@ -245,3 +245,47 @@ impl fmt::Display for Findings {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// These names and severities are a public contract (D-020): programs read
+    /// the names, and the severities decide what fails. Changing or removing one
+    /// breaks them. A new kind does not, but this does not compile without it.
+    #[test]
+    fn every_kind_keeps_its_severity_and_name() {
+        macro_rules! assert_kinds {
+            ($($severity:ident $kind:ident $name:literal,)*) => {
+                let expected = |kind| match kind {
+                    $(Kind::$kind => (Severity::$severity, $name),)*
+                };
+                for kind in [$(Kind::$kind),*] {
+                    assert_eq!(kind.describe(), expected(kind));
+                }
+            };
+        }
+        assert_kinds! {
+            Error FileOverLimit "file-over-limit",
+            Error FileTooLargeToRead "file-too-large-to-read",
+            Error FileUnreadable "file-unreadable",
+            Error ImportTooLargeToRead "import-too-large-to-read",
+            Warning ImportMissing "import-missing",
+            Warning ImportBrokenLink "import-broken-link",
+            Warning ImportBackslash "import-backslash",
+            Warning ImportTooDeep "import-too-deep",
+            Warning ImportNotAFile "import-not-a-file",
+            Warning ImportUnreadable "import-unreadable",
+            Warning LimitMatchesNothing "limit-matches-nothing",
+            Warning LimitOnFolder "limit-on-folder",
+            Warning ConfigIgnored "config-ignored",
+            Note ImportBinary "import-binary",
+            Note ImportFromHome "import-from-home",
+            Note ImportFromOutside "import-from-outside",
+            Note LargeFile "large-file",
+            Note GitWarning "git-warning",
+        }
+        let names = Severity::ALL.map(Severity::name);
+        assert_eq!(names, ["error", "warning", "note"]);
+    }
+}

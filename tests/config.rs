@@ -347,7 +347,7 @@ fn a_byte_order_mark_and_windows_line_endings_are_fine() {
 }
 
 #[test]
-fn a_key_that_matches_no_file_is_a_note() {
+fn a_key_that_matches_no_file_is_a_warning() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo("repo");
     write(&repo, "AGENTS.md", "x");
@@ -411,7 +411,7 @@ fn a_folder_without_files_to_check_is_not_given_a_glob() {
 }
 
 #[test]
-fn a_config_that_git_ignores_applies_with_a_note() {
+fn a_config_that_git_ignores_applies_with_a_warning() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo("repo");
     write(&repo, "AGENTS.md", "x");

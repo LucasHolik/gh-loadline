@@ -13,6 +13,8 @@ Phase numbers say when each one is expected to be handled.
 - **E-007. File names with spaces, quotes, newlines or non-English characters.** Shown correctly. Git output is read with `-z`, so Git's own quoting never appears. Handled: `file_names_may_have_spaces_quotes_and_non_english_characters`, `file_names_may_be_any_bytes`, `file_names_cannot_break_the_report`.
 - **E-008. Symlinks on Windows without symlink support.** Git checks them out as small text files holding the target path, so the estimate is far too low. The index still records them as links (mode 120000). The link is followed under the usual rules, and Git's own copy settles whether a file that leads nowhere is a broken link or replaced text. Handled: the tests in `links_checked_out_as_files`.
 - **E-009. UTF-16 files.** Overestimated, at about double for English text. Agents are unlikely to read them properly either. Not handled, no plan to.
+- **E-065. Invisible characters that are not about direction, such as a zero-width space.** Printed as they are. They cannot alter a terminal, but can disguise a name. Not handled, low priority.
+- **E-066. A very large Markdown file without a limit that cannot be read.** Left out of the note about large files without a word. Not handled, low priority.
 
 ## Repositories
 
@@ -57,8 +59,8 @@ Phase numbers say when each one is expected to be handled.
 - **E-040. A broad glob that also matches an entry file.** It never loosens the default, because a key that names the file is more specific. Handled: `defaults_follow_the_same_rule`.
 - **E-041. Brackets in a path, such as `app/[id]/notes.md`.** Ordinary characters. Handled: `brackets_are_ordinary_characters`.
 - **E-042. A binary file matched by a glob.** Skipped, and counted on the last line. Handled: `binary_files_are_skipped_unless_a_key_names_them`.
-- **E-043. A config that Git ignores.** Applies, with a note that other machines will not have it. Handled: `a_config_that_git_ignores_applies_with_a_note`.
+- **E-043. A config that Git ignores.** Applies, with a warning that other machines will not have it. Handled: `a_config_that_git_ignores_applies_with_a_warning`.
 - **E-044. `Loadline.toml` or another spelling, or a `loadline.toml` in a subfolder.** Ignored without a word. Not handled, low priority.
-- **E-045. A key that matches no file.** Named in a note, so that a limit never applies to nothing silently. Handled: `a_key_that_matches_no_file_is_a_note`.
-- **E-046. Accented names in decomposed form, as some macOS tools write them.** They do not match a key typed in composed form. The key gets the note of E-045, which does not say why. Not handled, low priority.
+- **E-045. A key that matches no file.** Named in a warning, so that a limit never applies to nothing silently. Handled: `a_key_that_matches_no_file_is_a_warning`.
+- **E-046. Accented names in decomposed form, as some macOS tools write them.** They do not match a key typed in composed form. The key gets the warning of E-045, which does not say why. Not handled, low priority.
 - **E-047. UTF-16 text matched only by a glob.** Skipped as binary, and counted on the last line. Not handled, no plan to (see E-009).

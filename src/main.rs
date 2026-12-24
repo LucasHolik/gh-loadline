@@ -92,12 +92,13 @@ fn check(strict: bool) -> Result<check::Report, Failure> {
 }
 
 impl Failure {
-    /// The findings are left out rather than empty, because nobody looked.
+    /// The error has the fields of a finding that apply to it. The findings are
+    /// left out rather than empty, because nobody looked.
     fn to_json(&self) -> Value {
-        let mut fields = vec![("error", self.message.as_str().into())];
+        let mut fields = vec![("message", self.message.as_str().into())];
         fields.extend(self.path.map(|path| ("path", path.into())));
         fields.extend(self.line.map(|line| ("line", Value::Number(line))));
-        json::document("error", fields)
+        json::document("error", vec![("error", Value::Object(fields))])
     }
 }
 

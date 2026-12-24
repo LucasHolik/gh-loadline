@@ -1179,8 +1179,8 @@ mod imports {
 
     /// Asserts that the check passed with these findings, and then this line.
     #[track_caller]
-    fn assert_notes(run: &Run, notes: &[&str], line: &str) {
-        let expected = [notes, &[line]].concat();
+    fn assert_findings(run: &Run, findings: &[&str], line: &str) {
+        let expected = [findings, &[line]].concat();
         assert_eq!(run.stdout.lines().collect::<Vec<_>>(), expected);
         assert_eq!(run.stderr, "");
         assert_eq!(run.code, Some(0));
@@ -1287,12 +1287,12 @@ mod imports {
         write(&repo, "docs/5.md", "x".repeat(400));
         // Two entry files with the same long chain give one note.
         write(&repo, "GEMINI.md", "@docs/1.md");
-        assert_notes(
+        assert_findings(
             &check(&sandbox, &repo),
             &[
                 "warning: docs/4.md imports @5.md, which is not counted: it is 5 imports away from \
                CLAUDE.md, and agents follow only 4. Import it from a file nearer to that one if \
-               agents need it.",
+               agents need it. Otherwise, put backticks around its path.",
             ],
             "ok: CLAUDE.md 12 tokens with 4 imports, GEMINI.md 12 tokens with 4 imports \
              (limit 4,000, estimated)",
@@ -1398,14 +1398,14 @@ mod imports {
     }
 
     #[test]
-    fn a_missing_markdown_file_is_a_note() {
+    fn a_missing_markdown_file_is_a_warning() {
         let sandbox = Sandbox::new();
         let repo = sandbox.repo("repo");
         write(&repo, "docs/a.md", "see @gone.md, @gone.md and @sub\\b.md");
         // A shared file is only reported on once.
         write(&repo, "AGENTS.md", "@docs/a.md");
         write(&repo, "CLAUDE.md", "@docs/a.md");
-        assert_notes(
+        assert_findings(
             &check(&sandbox, &repo),
             &[
                 "warning: docs/a.md imports @gone.md, which is not counted: the file does not exist. \
@@ -1525,7 +1525,7 @@ mod imports {
         let repo = sandbox.repo("repo");
         write(&repo, "docs/logo.png", b"\x89PNG\0\0\0@gone.md");
         write(&repo, "CLAUDE.md", "@docs/logo.png");
-        assert_notes(
+        assert_findings(
             &check(&sandbox, &repo),
             &[
                 "note: CLAUDE.md imports @docs/logo.png, which is not counted: it is a binary file. \

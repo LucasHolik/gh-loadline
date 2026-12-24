@@ -148,6 +148,78 @@ fn findings_are_in_order_of_severity_with_every_field_that_applies() {
     }
 }
 
+/// The severity, kind, path and import of each finding.
+fn summaries(value: &Value) -> Vec<String> {
+    let findings = value["findings"].as_array().unwrap().iter();
+    let summaries = findings.map(|finding| {
+        let fields = ["severity", "kind", "path", "import"];
+        let fields = fields.iter().filter_map(|name| finding[name].as_str());
+        fields.collect::<Vec<_>>().join(" ")
+    });
+    summaries.collect()
+}
+
+/// These two have the kinds that no other test reads from JSON.
+#[test]
+fn less_common_findings_have_their_kinds() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    write(&repo, "AGENTS.md", r"@a\b.md @logo.png @../out.md @1.md");
+    write(&repo, "logo.png", b"\0");
+    for step in 1..=5 {
+        write(&repo, format!("{step}.md"), format!("@{}.md", step + 1));
+    }
+    // Text, by its start, and over 10 MiB, by its size.
+    write(&repo, "big/AGENTS.md", "x".repeat(8_000));
+    let big = fs::File::options()
+        .write(true)
+        .open(repo.join("big/AGENTS.md"));
+    big.unwrap().set_len((10 << 20) + 1).unwrap();
+    write(&repo, "loadline.toml", "version = 1");
+    write(&repo, ".gitignore", "loadline.toml");
+    let (_, value) = check_json(&sandbox, &repo, &[]);
+    assert_eq!(
+        summaries(&value),
+        [
+            "error file-too-large-to-read big/AGENTS.md",
+            "warning config-ignored loadline.toml",
+            r"warning import-backslash AGENTS.md a\b.md",
+            "warning import-too-deep 4.md 5.md",
+            "note import-from-outside AGENTS.md ../out.md",
+            "note import-binary AGENTS.md logo.png",
+        ]
+    );
+}
+
+/// Unix only, because Windows may not allow symlinks. A link to itself stands in
+/// for a file without permission, which would not stop root from reading it.
+#[cfg(unix)]
+#[test]
+fn findings_about_links_and_special_files_have_their_kinds() {
+    use std::os::unix::fs::symlink;
+
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    write(&repo, "AGENTS.md", "@broken @loop @socket");
+    symlink("gone", repo.join("broken")).unwrap();
+    symlink("loop", repo.join("loop")).unwrap();
+    let _socket = std::os::unix::net::UnixListener::bind(repo.join("socket")).unwrap();
+    symlink("CLAUDE.md", repo.join("CLAUDE.md")).unwrap();
+    write(&repo, "docs/a.txt", "x");
+    symlink(".gitignore", repo.join("docs/.gitignore")).unwrap();
+    let (_, value) = check_json(&sandbox, &repo, &[]);
+    assert_eq!(
+        summaries(&value),
+        [
+            "error file-unreadable CLAUDE.md",
+            "warning import-broken-link AGENTS.md broken",
+            "warning import-unreadable AGENTS.md loop",
+            "warning import-not-a-file AGENTS.md socket",
+            "note git-warning",
+        ]
+    );
+}
+
 #[test]
 fn strict_changes_the_status_but_not_the_findings() {
     let sandbox = Sandbox::new();
@@ -166,17 +238,18 @@ fn strict_changes_the_status_but_not_the_findings() {
 #[track_caller]
 fn assert_error(run: Run, message: &str, path: Option<&str>, line: Option<usize>) {
     let (run, value) = parse(run);
-    let error = value["error"].as_str().unwrap();
-    assert!(error.contains(message), "{error:?}");
-    assert_eq!(run.stderr, format!("error: {error}\n"));
+    let full = value["error"]["message"].as_str().unwrap();
+    assert!(full.contains(message), "{full:?}");
+    assert_eq!(run.stderr, format!("error: {full}\n"));
     assert_eq!(run.code, Some(2));
-    let mut expected = json!({"version": 1, "status": "error", "error": error});
+    let mut error = json!({"message": full});
     if let Some(path) = path {
-        expected["path"] = path.into();
+        error["path"] = path.into();
     }
     if let Some(line) = line {
-        expected["line"] = line.into();
+        error["line"] = line.into();
     }
+    let expected = json!({"version": 1, "status": "error", "error": error});
     assert_eq!(value, expected);
 }
 

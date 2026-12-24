@@ -149,6 +149,48 @@ fn the_text_shows_ten_findings_of_each_kind() {
     assert!(last.starts_with("failed: 1,211 warnings (--strict), "));
 }
 
+/// E-039. They come after the rest of their severity, in the order found.
+#[test]
+fn the_kinds_that_were_cut_are_in_a_fixed_order() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    let eleven = |line: &dyn Fn(usize) -> String| (0..11).map(line).collect::<String>();
+    for number in 0..11 {
+        write(&repo, format!("folder{number}/a.txt"), "x");
+        write(&repo, format!("{number}.png"), b"\0");
+    }
+    limits(
+        &repo,
+        &(eleven(&|number| format!("\"gone{number}\" = 5\n"))
+            + &eleven(&|number| format!("\"folder{number}\" = 5\n"))),
+    );
+    let imports = eleven(&|number| format!("@{number}.png\n@../{number}.md\n"))
+        + &eleven(&|number| format!("@~/{number}.md\n@a\\{number}.md\n"))
+        + &eleven(&|number| format!("@gone{number}.md\n"));
+    write(&repo, "AGENTS.md", imports);
+    let run = check(&sandbox, &repo);
+    let lines: Vec<_> = run.stdout.lines().collect();
+    assert_eq!(lines.len(), 78, "{run:?}");
+    let cut = |severity: &str, kinds: &[&str]| -> Vec<String> {
+        let lines = kinds.iter().map(|kind| {
+            format!(
+                "{severity}: 1 more of the kind {kind}. `loadline check --json` shows all of them."
+            )
+        });
+        lines.collect()
+    };
+    let warnings = [
+        "limit-matches-nothing",
+        "limit-on-folder",
+        "import-backslash",
+        "import-missing",
+    ];
+    assert_eq!(lines[40..44], cut("warning", &warnings));
+    // Whether a file is binary is known only once it is read, after the others.
+    let notes = ["import-from-outside", "import-from-home", "import-binary"];
+    assert_eq!(lines[74..77], cut("note", &notes));
+}
+
 /// E-039. The last line counts them all.
 #[test]
 fn problems_that_are_not_shown_still_count() {
@@ -386,6 +428,57 @@ mod files_too_large_to_read {
         assert_eq!(json["findings"][0]["kind"], "import-too-large-to-read");
         assert_eq!(json["findings"][0]["path"], "docs/shared.md");
         assert_eq!(json["files"].as_array().unwrap().len(), 1);
+    }
+
+    /// What was counted is enough to know that there is more to shorten.
+    #[test]
+    fn a_file_already_over_its_limit_is_told_so_too() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        write_huge(&repo, "huge.md", true, MAX_SIZE + 1);
+        write(&repo, "rules.md", "x".repeat(400));
+        write(&repo, "AGENTS.md", "@huge.md @rules.md");
+        write(&repo, "CLAUDE.md", "@huge.md");
+        let unknown = |entry: &str| {
+            format!(
+                "error: {entry} imports @huge.md, which is not counted: {REASON}, so the size of \
+                 {entry} is unknown. "
+            )
+        };
+        // Exactly at the limit, which is not over it.
+        limits(&repo, "\"AGENTS.md\" = 105\n\"CLAUDE.md\" = 2");
+        let run = check(&sandbox, &repo);
+        let lines: Vec<_> = run.stdout.lines().collect();
+        assert_eq!(lines.len(), 3, "{run:?}");
+        assert!(lines[0].starts_with(&unknown("AGENTS.md")), "{run:?}");
+        assert!(lines[1].starts_with(&unknown("CLAUDE.md")), "{run:?}");
+        assert_eq!(lines[2], "failed: 2 problems");
+
+        limits(&repo, "\"AGENTS.md\" = 104\n\"CLAUDE.md\" = 1");
+        let run = check(&sandbox, &repo);
+        let lines: Vec<_> = run.stdout.lines().collect();
+        assert_eq!(lines.len(), 5, "{run:?}");
+        assert!(lines[0].starts_with(&unknown("AGENTS.md")), "{run:?}");
+        assert_eq!(
+            lines[1],
+            "error: AGENTS.md is at least 105 tokens, over the limit of 104 (estimated, without \
+             what is too large to read). It loads rules.md 100 tokens, AGENTS.md 5 tokens. Shorten \
+             them, or put backticks around the path of an import that is not needed for every \
+             task, so that agents open it only when they need it."
+        );
+        assert!(lines[2].starts_with(&unknown("CLAUDE.md")), "{run:?}");
+        assert_eq!(
+            lines[3],
+            "error: CLAUDE.md is at least 2 tokens, over the limit of 1 (estimated, without what \
+             is too large to read). Shorten it, or move detail that is not needed for every task \
+             into other files and mention them by path."
+        );
+        assert_eq!(lines[4], "failed: 4 problems");
+        assert_eq!(run.code, Some(1));
+        let json = super::run(&mut sandbox.loadline(&repo, &["check", "--json"]));
+        let json: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
+        assert_eq!(json["findings"][1]["kind"], "file-over-limit");
+        assert_eq!(json["files"], serde_json::json!([]));
     }
 
     #[test]

@@ -617,6 +617,18 @@ mod tests {
         assert_eq!(files, [r"a\tb", "both.md", "docs/a file.md", "new.md"]);
     }
 
+    /// E-031. Git runs twice, and may say the same each time.
+    #[test]
+    fn each_line_of_a_git_warning_is_given_once() {
+        let (_folder, mut repo) = sandbox();
+        repo.add_warnings(&[
+            b"warning: b\nwarning: a\nwarning: b\n".to_vec(),
+            b"warning: a\r\n\nwarning: c\x1b\n".to_vec(),
+        ]);
+        let expected = ["warning: b", "warning: a", r"warning: c\u{1b}"];
+        assert_eq!(repo.git_warnings(), expected);
+    }
+
     #[test]
     fn reads_paths_with_forward_slashes() {
         let (_folder, repo) = sandbox();

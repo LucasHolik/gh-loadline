@@ -74,12 +74,10 @@ pub fn run(repo: &Repo, config: &Config, strict: bool) -> Report {
             report.findings.add(not_counted(left_out));
         }
         imported.extend(load.files.iter().map(|(path, _)| path.clone()));
-        if !load.too_large.is_empty() {
-            // The size is unknown, so there is nothing to compare with the
-            // limit. A finding says so, and fails the check.
-            imported.extend(load.too_large);
-            continue;
-        }
+        imported.extend(load.too_large.iter().cloned());
+        // Otherwise the size is unknown, so it is not given as if it were. A
+        // finding says so, and fails the check.
+        let is_size_known = load.too_large.is_empty();
         let measured = Measured {
             path: path.clone(),
             tokens: load.tokens(),
@@ -87,9 +85,11 @@ pub fn run(repo: &Repo, config: &Config, strict: bool) -> Report {
             limit: limit.tokens,
         };
         if measured.tokens > measured.limit {
-            report.findings.add(over_limit(&measured, load.files));
+            report.findings.add(over_limit(&measured, load));
         }
-        report.files.push(measured);
+        if is_size_known {
+            report.files.push(measured);
+        }
     }
     for warning in repo.git_warnings() {
         report.findings.add(Finding::new(
@@ -129,18 +129,29 @@ fn measure(
     }))
 }
 
-/// Describes a file that is over its limit, and what to cut.
-fn over_limit(file: &Measured, mut parts: Vec<(FilePath, usize)>) -> Finding {
+/// Describes a file that is over its limit, and what to cut. If it loads files
+/// that are too large to read, what was counted is enough to be over.
+fn over_limit(file: &Measured, load: Load) -> Finding {
     let limit = thousands(file.limit);
-    let mut message = format!(
-        "{} is {}, over the limit of {limit} (estimated).",
-        file.path,
-        file.size()
-    );
+    let mut message = if load.too_large.is_empty() {
+        format!(
+            "{} is {}, over the limit of {limit} (estimated).",
+            file.path,
+            file.size()
+        )
+    } else {
+        format!(
+            "{} is at least {}, over the limit of {limit} (estimated, without what is too large \
+             to read).",
+            file.path,
+            count(file.tokens, "token")
+        )
+    };
     let next_step = if file.imports == 0 {
         "Shorten it, or move detail that is not needed for every task into other files and mention \
          them by path."
     } else {
+        let mut parts = load.files;
         parts.sort_by_key(|&(_, tokens)| Reverse(tokens));
         let largest = list(&parts, |(path, tokens)| {
             format!("{path} {}", count(*tokens, "token"))
@@ -186,7 +197,8 @@ fn not_counted(left_out: &NotCounted) -> Finding {
                 "it is {} imports away from {entry}, and agents follow only {most}",
                 most + 1
             ),
-            "Import it from a file nearer to that one if agents need it.",
+            "Import it from a file nearer to that one if agents need it. Otherwise, put backticks \
+             around its path.",
         ),
         Reason::Binary => (
             Kind::ImportBinary,

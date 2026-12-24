@@ -91,7 +91,8 @@ Every part keeps the output rules in the specification: a passing check prints o
 
 **Existing tests affected** (D-019), and no others:
 
-- those that expect `note:` for a finding that is now a warning change only that word. The helper `assert_notes` no longer adds it, so its callers write it.
+- those that expect `note:` for a finding that is now a warning change only that word. The helper `assert_notes` no longer adds it, so its callers write it. It is now `assert_findings`, and three tests have `warning` in their names instead of `note`.
+- `four_imports_in_a_row_are_followed_and_a_fifth_is_not` expects one more sentence of advice.
 - `links_that_lead_nowhere_or_outside_are_named` expects the note after the warnings.
 - `a_config_without_limits_keeps_the_defaults` has a smaller README.md, still over the default limit, that does not get the new note about large files.
 

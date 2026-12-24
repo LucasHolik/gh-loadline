@@ -96,18 +96,24 @@ Loadline reads no file over 10 MiB. A larger text file is an error if it has a l
 
 ### JSON
 
-`loadline check --json` prints one JSON object on one line, even if the check cannot run. The exit codes are the same.
+`loadline check --json` prints one JSON object on one line, even if the check cannot run. Only wrong usage of the command line prints none. The exit codes are the same.
 
 | Field | Meaning |
 | --- | --- |
-| `version` | The version of this format, now 1. It changes only if a field is removed or changes meaning, so ignore any field or kind that you do not know. |
+| `version` | The version of this format, now 1. It changes only if a field or kind is removed or changes meaning. New ones may appear without it, so ignore any that you do not know. |
 | `status` | `passed`, `failed`, or `error` if the check could not run. |
-| `findings` | Each has a `severity` (`error`, `warning` or `note`), a `kind` such as `file-over-limit` or `import-missing`, a `message` and a `next_step`. Where they apply, it also has the `path` of the file to change, the `line`, and the `import` as it was written. |
-| `files` | The `path`, `tokens`, `limit` and `import_count` of each file measured. `tokens` includes the imports. |
+| `findings` | Each has a `severity`, a `kind`, a `message` and a `next_step`. Most have the `path` of the file to change. Those about an import have the `import`, without the `@` or the punctuation after it, and those about a limit in `loadline.toml` have the `line`. |
+| `files` | The `path`, `tokens`, `limit` and `import_count` of each file measured. `tokens` includes the imports. A file is left out if its size is unknown, because it or something it imports is too large to read. |
 | `binary_files_skipped` | How many binary files only a key with a wildcard matched. |
-| `error` | Only with the status `error`, in place of the last three: what went wrong. A mistake in `loadline.toml` also has the `path` and the `line`. |
+| `error` | Only with the status `error`, in place of the last three. It has a `message`, and for a mistake in `loadline.toml` also the `path` and usually the `line`. |
 
-Fields that do not apply are left out. A `path` is exact, while a `message` has control characters replaced so that it is safe to print.
+Fields that do not apply are left out. A `path` is the real one, except that bytes that are not Unicode are replaced. A `message` has control characters replaced, so that it is safe to print.
+
+| Severity | Kinds |
+| --- | --- |
+| `error` | `file-over-limit`, `file-too-large-to-read`, `file-unreadable`, `import-too-large-to-read` |
+| `warning` | `import-missing`, `import-broken-link`, `import-backslash`, `import-too-deep`, `import-not-a-file`, `import-unreadable`, `limit-matches-nothing`, `limit-on-folder`, `config-ignored` |
+| `note` | `import-binary`, `import-from-home`, `import-from-outside`, `large-file`, `git-warning` |
 
 ## Not done yet
 
