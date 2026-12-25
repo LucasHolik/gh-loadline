@@ -1,9 +1,11 @@
 //! Reads `loadline.toml` from the top of the repository, decides which limit
-//! applies to a file, and holds the types of records.
+//! applies to a file, and holds the types of records and the baseline.
+
+mod baseline;
+mod source;
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
-use std::fmt;
 use std::ops::Range;
 use std::path::Path;
 
@@ -15,22 +17,32 @@ use crate::findings::{Finding, Kind};
 use crate::patterns::{self, Patterns};
 use crate::repo::{FilePath, ReadError, Repo};
 use crate::text::{excerpt, nearest, printable};
+use source::{Format, Source, explain_unquoted, in_order, positive};
+
+pub use baseline::{Baseline, Entry as BaselineEntry, FILE as BASELINE_FILE};
+pub use source::ConfigError;
 
 /// The path of the config from the top of the repository.
 pub const FILE: &str = "loadline.toml";
-/// The version of the file's format, not of Loadline.
-const VERSION: usize = 1;
-const KEYS: [&str; 3] = ["version", "limits", "records"];
+const FORMAT: Format = Format {
+    file: FILE,
+    table: "limits",
+    line_name: "A limit",
+    keys: &["version", "limits", "records"],
+    about_keys: "The only keys are `version`, `limits` and `records`, and the limit of each file \
+                 goes under `[limits]`.",
+};
 /// The limit in tokens for each entry file, unless the config sets another.
 const DEFAULT_LIMIT: usize = 4_000;
 /// The limit in tokens for each record, unless the config sets another.
-const DEFAULT_RECORD_LIMIT: usize = 1_500;
+pub const DEFAULT_RECORD_LIMIT: usize = 1_500;
 
 /// The settings of a repository: its own from `loadline.toml`, and the defaults.
 pub struct Config {
     /// For each listed file that has one.
     limits: HashMap<FilePath, Limit>,
     records: RecordRules,
+    baseline: Option<Baseline>,
     findings: Vec<Finding>,
     has_file: bool,
 }
@@ -73,14 +85,6 @@ pub struct Limit {
     pub is_exact: bool,
 }
 
-/// Why the config cannot be used. Displays as the place, the problem and the
-/// next step.
-#[derive(Debug)]
-pub struct ConfigError {
-    line: Option<usize>,
-    message: String,
-}
-
 /// What the file sets.
 #[derive(Default)]
 struct Settings {
@@ -106,31 +110,27 @@ struct Entry {
 impl Config {
     /// Reads the config, or gives the defaults if there is none.
     pub fn load(repo: &Repo) -> Result<Self, ConfigError> {
-        let settings = match repo.read(FILE) {
-            Ok(contents) => Some(parse(&contents)?),
-            Err(ReadError::Missing) => None,
-            Err(error) => {
-                let (reason, next_step) = error.explain();
-                return Err(ConfigError {
-                    line: None,
-                    message: format!("cannot be read: {reason}. {next_step}"),
-                });
-            }
+        let settings = match source::read(repo, &FORMAT)? {
+            Some(contents) => Some(parse(&contents)?),
+            None => None,
         };
+        let baseline = Baseline::load(repo)?;
         let has_file = settings.is_some();
         let settings = settings.unwrap_or_default();
         let (limits, matched) = apply(repo, &settings.limits)?;
-        let findings = if has_file {
+        let mut findings = if has_file {
             review(repo, &settings, &matched)
         } else {
             Vec::new()
         };
+        findings.extend(baseline.as_ref().and_then(|own| own.explain_ignored(repo)));
         Ok(Self {
             limits,
             records: settings.records.unwrap_or_else(|| RecordRules {
                 types: default_types(),
                 limit: None,
             }),
+            baseline,
             findings,
             has_file,
         })
@@ -140,6 +140,12 @@ impl Config {
     /// wins.
     pub fn limit_for(&self, path: &FilePath) -> Option<Limit> {
         self.limits.get(path).copied()
+    }
+
+    /// The files that were over their limits before anyone checked them, if the
+    /// repository has a list of them.
+    pub fn baseline(&self) -> Option<&Baseline> {
+        self.baseline.as_ref()
     }
 
     /// The types that records can have. No two have the same prefix or folder.
@@ -257,16 +263,19 @@ fn apply(
         .chain(defaults)
         .map(|(key, tokens, is_from_user)| (key, (is_from_user, Reverse(tokens))))
         .unzip();
-    let keys = Patterns::new(keys).map_err(|problem| ConfigError {
-        line: None,
-        message: format!("has globs that cannot be used: {problem}. Use shorter ones."),
+    let keys = Patterns::new(keys).map_err(|problem| {
+        let message = format!("has globs that cannot be used: {problem}. Use shorter ones.");
+        ConfigError::new(FILE, None, message)
     })?;
 
     let mut limits = HashMap::new();
     let mut matched = HashSet::new();
     for path in repo.files() {
         let matches = keys.matching(path);
+        // The baseline grows with the repository, and no agent has to read it.
+        let is_baseline = path.as_ref() == Path::new(BASELINE_FILE);
         let rules = matches.iter().map(|&(index, own)| (own, rules[index]));
+        let rules = rules.filter(|(own, _)| !is_baseline || own.is_exact());
         if let Some((specificity, (_, Reverse(tokens)))) = rules.max() {
             let limit = Limit {
                 tokens,
@@ -359,85 +368,29 @@ fn review(repo: &Repo, settings: &Settings, matched: &HashSet<usize>) -> Vec<Fin
 
 /// Reads the file's text into what it sets.
 fn parse(contents: &[u8]) -> Result<Settings, ConfigError> {
-    let text = std::str::from_utf8(contents).map_err(|error| ConfigError {
-        line: Some(line_at(contents, error.valid_up_to())),
-        message: "this line is not valid UTF-8. Save the file as UTF-8.".to_owned(),
-    })?;
-    // Counting the lines before every key would be slow in a long file.
-    let line_ends: Vec<usize> = text.match_indices('\n').map(|(end, _)| end).collect();
-    let line_of = |span: Range<usize>| line_ends.partition_point(|&end| end < span.start) + 1;
-    let error_at = |span: Range<usize>, message: String| ConfigError {
-        line: Some(line_of(span)),
-        message,
-    };
-    let document = DeTable::parse(text).map_err(|error| {
-        let start = error.span().map(|span| span.start);
-        let next_step = if start.is_some_and(|start| is_separator(contents, start)) {
-            "Write a number with digits only, such as `5000` or `5_000`, not `5,000`."
-        } else {
-            "Correct it. A limit is a line such as `\"docs/plan.md\" = 5000`, with quotes and \
-             forward slashes."
-        };
-        ConfigError {
-            line: start.map(|start| line_at(contents, start)),
-            message: format!("this is not valid TOML: {}. {next_step}", error.message()),
-        }
-    })?;
-    let document = document.get_ref();
-
-    // This comes first, because a newer version may have other keys.
-    let Some((key, version)) = document.get_key_value("version") else {
-        let mut keys = document.keys();
-        if let Some(key) = keys.find(|key| nearest_key(key.get_ref()) == Some("version")) {
-            return Err(error_at(key.span(), unknown_key(key.get_ref())));
-        }
-        return Err(ConfigError {
-            line: None,
-            message: format!(
-                "has no version. Add `version = {VERSION}` as its first line, above `[limits]`."
-            ),
-        });
-    };
-    match positive(version.get_ref()) {
-        Ok(VERSION) => {}
-        Ok(newer) => {
-            return Err(error_at(
-                key.span(),
-                format!(
-                    "version {newer} needs a newer Loadline, because this one reads only \
-                     version {VERSION}. Update Loadline."
-                ),
-            ));
-        }
-        Err(actual) => {
-            return Err(error_at(
-                key.span(),
-                format!("the version is {actual}. Write `version = {VERSION}`."),
-            ));
-        }
-    }
+    let source = Source::new(&FORMAT, contents)?;
+    let document = source.parse()?;
 
     let mut entries = Vec::new();
     let mut rules = None;
     let mut folders = Vec::new();
-    for (key, value) in in_order(document) {
+    for (key, value) in in_order(&document) {
         match key.get_ref().as_ref() {
             "version" => {}
             "limits" => {
                 let DeValue::Table(limits) = value.get_ref() else {
-                    return Err(error_at(
-                        key.span(),
+                    return Err(source.error_at(
+                        &key.span(),
                         "`limits` must be a table. Write `[limits]` on a line of its own, and \
-                         below it a line such as `\"docs/plan.md\" = 5000` for each limit."
-                            .to_owned(),
+                         below it a line such as `\"docs/plan.md\" = 5000` for each limit.",
                     ));
                 };
                 for (key, value) in in_order(limits) {
-                    let is_quoted = text[key.span()].starts_with(['"', '\'']);
+                    let is_quoted = source.is_quoted(&key.span());
                     let tokens = limit(key.get_ref(), is_quoted, value.get_ref())
-                        .map_err(|message| error_at(key.span(), message))?;
+                        .map_err(|message| source.error_at(&key.span(), message))?;
                     entries.push(Entry {
-                        line: line_of(key.span()),
+                        line: source.line_of(&key.span()),
                         key: key.get_ref().to_string(),
                         tokens,
                     });
@@ -445,23 +398,23 @@ fn parse(contents: &[u8]) -> Result<Settings, ConfigError> {
             }
             "records" => {
                 let DeValue::Table(table) = value.get_ref() else {
-                    return Err(error_at(
-                        key.span(),
+                    return Err(source.error_at(
+                        &key.span(),
                         "`records` must be a table. Write `[records]` on a line of its own, and \
-                         below it any settings, such as `limit = 1500`."
-                            .to_owned(),
+                         below it any settings, such as `limit = 1500`.",
                     ));
                 };
-                let found = record_rules(table).map_err(|(span, message)| error_at(span, message));
-                let (found, places) = found?;
+                let found = record_rules(table);
+                let (found, places) =
+                    found.map_err(|(span, message)| source.error_at(&span, message))?;
                 folders.extend(places.into_iter().map(|(index, place)| Folder {
-                    line: line_of(place),
+                    line: source.line_of(&place),
                     path: found.types[index].folder.clone(),
                     record_type: found.types[index].name.clone(),
                 }));
                 rules = Some(found);
             }
-            unknown => return Err(error_at(key.span(), unknown_key(unknown))),
+            _ => return Err(source.unknown_key(key)),
         }
     }
     Ok(Settings {
@@ -471,49 +424,10 @@ fn parse(contents: &[u8]) -> Result<Settings, ConfigError> {
     })
 }
 
-/// Whether this byte is a comma between digits, as in `5,000`.
-fn is_separator(contents: &[u8], position: usize) -> bool {
-    let is_digit = |byte: Option<&u8>| byte.is_some_and(u8::is_ascii_digit);
-    contents.get(position) == Some(&b',')
-        && is_digit(contents[..position].last())
-        && is_digit(contents.get(position + 1))
-}
-
-/// The number of the line that holds this byte, counting from 1.
-fn line_at(contents: &[u8], position: usize) -> usize {
-    let before = contents.iter().take(position);
-    before.filter(|&&byte| byte == b'\n').count() + 1
-}
-
-type Item<'t, 'i> = (
-    &'t Spanned<toml::de::DeString<'i>>,
-    &'t Spanned<DeValue<'i>>,
-);
-
-/// The keys of a table as they come in the file, so that the first mistake in it
-/// is reported first.
-fn in_order<'t, 'i>(table: &'t DeTable<'i>) -> Vec<Item<'t, 'i>> {
-    let mut items: Vec<_> = table.iter().collect();
-    items.sort_by_key(|(key, _)| key.span().start);
-    items
-}
-
 /// Reads a limit, or explains what is wrong with it or its key.
 fn limit(key: &str, is_quoted: bool, value: &DeValue) -> Result<usize, String> {
-    if !is_quoted && let DeValue::Table(_) = value {
-        let mut path = key.to_owned();
-        let mut value = value;
-        while let DeValue::Table(table) = value
-            && let Some((key, inner)) = table.iter().next()
-        {
-            path.push('.');
-            path.push_str(key.get_ref());
-            value = inner.get_ref();
-        }
-        return Err(format!(
-            "{path} is not in quotes, so TOML reads each part between dots as a table. Put the \
-             whole path in quotes, directly under `[limits]`, as in `\"docs/plan.md\" = 5000`."
-        ));
+    if !is_quoted && let Some(message) = explain_unquoted(key, value, FORMAT.table) {
+        return Err(message);
     }
     check_key(key)?;
     positive(value).map_err(|actual| {
@@ -528,43 +442,6 @@ fn limit(key: &str, is_quoted: bool, value: &DeValue) -> Result<usize, String> {
              written without quotes, such as 5000.{hint}"
         )
     })
-}
-
-/// Reads a whole number above zero, or says what the value is instead.
-fn positive(value: &DeValue) -> Result<usize, String> {
-    let actual = match value {
-        DeValue::Integer(number) => {
-            return match usize::from_str_radix(number.as_str(), number.radix()) {
-                Ok(positive) if positive > 0 => Ok(positive),
-                Err(error) if *error.kind() == std::num::IntErrorKind::PosOverflow => {
-                    Err("too large".to_owned())
-                }
-                _ => Err(number.to_string()),
-            };
-        }
-        DeValue::Float(_) => "a decimal number",
-        DeValue::String(_) => "text in quotes",
-        DeValue::Boolean(_) => "true or false",
-        DeValue::Datetime(_) => "a date or time",
-        DeValue::Array(_) => "a list",
-        DeValue::Table(_) => "a table",
-    };
-    Err(actual.to_owned())
-}
-
-fn unknown_key(unknown: &str) -> String {
-    let next_step = match nearest_key(unknown) {
-        Some(key) => format!("Did you mean `{key}`?"),
-        None => "The only keys are `version`, `limits` and `records`, and the limit of each file \
-                 goes under `[limits]`. If this file was written for a newer Loadline, update Loadline."
-            .to_owned(),
-    };
-    format!("unknown key `{unknown}`. {next_step}")
-}
-
-/// The valid key that an unknown one was probably meant to be.
-fn nearest_key(unknown: &str) -> Option<&'static str> {
-    nearest(unknown, KEYS)
 }
 
 /// A mistake in the `[records]` table, with its place in the file.
@@ -825,21 +702,4 @@ fn check_folder(folder: &str) -> Result<(), String> {
 fn check_key(key: &str) -> Result<(), String> {
     patterns::check(key)
         .map_err(|mistake| format!("\"{key}\" {} {}", mistake.problem, mistake.next_step))
-}
-
-impl ConfigError {
-    /// The line of `FILE` that has the mistake, if it is on one.
-    pub fn line(&self) -> Option<usize> {
-        self.line
-    }
-}
-
-impl fmt::Display for ConfigError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let message = printable(&self.message);
-        match self.line {
-            Some(line) => write!(f, "{FILE}:{line}: {message}"),
-            None => write!(f, "{FILE} {message}"),
-        }
-    }
 }

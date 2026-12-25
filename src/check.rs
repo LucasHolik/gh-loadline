@@ -7,7 +7,8 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::path::Path;
 
-use crate::config::{self, Config, Limit};
+use crate::baseline::{self, Review};
+use crate::config::{self, BASELINE_FILE, Config, Limit};
 use crate::findings::{Finding, Findings, Kind, Severity};
 use crate::imports::{Imports, Load, NotCounted, Reason};
 use crate::json::{self, Value};
@@ -30,6 +31,8 @@ pub struct Report {
     /// Every file that was measured, in the order of their paths.
     files: Vec<Measured>,
     binary_files_skipped: usize,
+    /// How many entries of the baseline can be lowered.
+    lowerable: usize,
     /// Why no file has a limit, if none has.
     why_nothing: String,
     /// Whether warnings fail the check too.
@@ -60,6 +63,7 @@ pub fn run(repo: &Repo, config: &Config, records: &Records, strict: bool) -> Rep
         findings: Findings::default(),
         files: Vec::new(),
         binary_files_skipped: 0,
+        lowerable: 0,
         why_nothing: measure::why_nothing(config),
         strict,
     };
@@ -87,10 +91,9 @@ pub fn run(repo: &Repo, config: &Config, records: &Records, strict: bool) -> Rep
         // Otherwise the size is unknown, so it is not given as if it were. A
         // finding says so, and fails the check.
         let is_size_known = load.too_large.is_empty();
-        let measured = Measured::new(path, limit, &load);
-        let over = measured
-            .is_over()
-            .then(|| over_limit(measured.clone(), &mut load));
+        let measured = Measured::new(config, path, limit, &load);
+        let is_over = measured.tokens > measured.allowed();
+        let over = is_over.then(|| over_limit(measured.clone(), &mut load));
         found.extend(load.not_counted.into_iter().map(Found::NotCounted));
         found.extend(over.map(Found::OverLimit));
         if is_size_known {
@@ -98,6 +101,12 @@ pub fn run(repo: &Repo, config: &Config, records: &Records, strict: bool) -> Rep
         }
     }
     add_found(&mut report.findings, repo, &imports, found);
+    let review = baseline::review(repo, config, records, &mut imports, &report.files);
+    let entries = review.as_ref().map(Review::findings);
+    for finding in entries.into_iter().flatten() {
+        report.findings.add(finding);
+    }
+    report.lowerable = review.map_or(0, |review| review.count_lowerable());
     for finding in records.findings() {
         report.findings.add(finding.clone());
     }
@@ -130,6 +139,7 @@ fn add_found(findings: &mut Findings, repo: &Repo, imports: &Imports, found: Vec
                 own: item.own,
                 tokens: item.file.tokens,
                 limit: item.file.limit,
+                allowed: item.file.allowed(),
             }),
             Found::NotCounted(NotCounted {
                 reason: Reason::Missing(path),
@@ -170,16 +180,18 @@ fn add_found(findings: &mut Findings, repo: &Repo, imports: &Imports, found: Vec
 fn over_limit(file: Measured, load: &mut Load) -> OverLimit {
     let own = load.files[0].1;
     let limit = thousands(file.limit);
+    let over = match file.baseline {
+        Some(most) => format!(
+            "more than the {} that it may have in {BASELINE_FILE}, and over the limit of {limit}",
+            thousands(most)
+        ),
+        None => format!("over the limit of {limit}"),
+    };
     let mut message = if load.too_large.is_empty() {
-        format!(
-            "{} is {}, over the limit of {limit} (estimated).",
-            file.path,
-            file.size()
-        )
+        format!("{} is {}, {over} (estimated).", file.path, file.size())
     } else {
         format!(
-            "{} is at least {}, over the limit of {limit} (estimated, without what is too large \
-             to read).",
+            "{} is at least {}, {over} (estimated, without what is too large to read).",
             file.path,
             count(file.tokens, "token")
         )
@@ -214,7 +226,14 @@ impl OverLimit {
             let verb = if others.len() == 1 { "loads" } else { "load" };
             message.push_str(&format!(" {names} {verb} it too."));
         }
-        Finding::new(Kind::FileOverLimit, message, self.next_step)
+        let (kind, next_step) = match self.file.baseline {
+            Some(_) => (
+                Kind::FileOverBaseline,
+                format!("{} Do not raise the number instead.", self.next_step),
+            ),
+            None => (Kind::FileOverLimit, self.next_step.to_owned()),
+        };
+        Finding::new(kind, message, next_step)
             .in_file(self.file.path.exact())
             .also_loaded_by(others.iter().map(|path| path.exact().into()).collect())
     }
@@ -425,6 +444,11 @@ impl Report {
         self.findings.all()
     }
 
+    /// Every file whose size is known, in the order of their paths.
+    pub fn files(&self) -> &[Measured] {
+        &self.files
+    }
+
     /// How many warnings fail the check.
     fn failing_warnings(&self) -> usize {
         if self.strict {
@@ -448,6 +472,24 @@ impl Report {
                 ),
             ],
         )
+    }
+
+    /// How many files are over their limits, but no larger than the baseline allows.
+    /// Every run says so, so that nobody forgets them.
+    fn explain_baseline(&self) -> Option<String> {
+        let files = self.files.iter();
+        let files = files.filter(|own| own.is_over() && own.tokens <= own.allowed());
+        let files = files.count();
+        (files > 0).then(|| {
+            let lowerable = match self.lowerable {
+                0 => String::new(),
+                own => format!(
+                    ", {} of which `loadline baseline` can lower",
+                    thousands(own)
+                ),
+            };
+            format!("{} in the baseline{lowerable}", count(files, "file"))
+        })
     }
 
     /// Files that are not over their limits, nearest to them first.
@@ -476,6 +518,7 @@ impl fmt::Display for Report {
             };
             format!("{} {size}", file.path)
         });
+        let in_baseline = self.explain_baseline();
         let skipped = (self.binary_files_skipped > 0).then(|| {
             let files = count(self.binary_files_skipped, "binary file");
             format!("{files} skipped")
@@ -499,10 +542,18 @@ impl fmt::Display for Report {
                 };
                 write!(f, ", within {limit}: {within_limit}")?;
             }
-            return skipped.map_or(Ok(()), |skipped| write!(f, " ({skipped})"));
+            let details: Vec<_> = [in_baseline, skipped].into_iter().flatten().collect();
+            if details.is_empty() {
+                return Ok(());
+            }
+            return write!(f, " ({})", details.join(", "));
         }
         let mut details = Vec::new();
         match files.first() {
+            None if in_baseline.is_some() => {
+                write!(f, "ok: no file within its limit")?;
+                details.push("estimated".to_owned());
+            }
             None => {
                 write!(f, "ok: nothing to check, because {}", self.why_nothing)?;
                 details.push("files that Git ignores are not checked".to_owned());
@@ -515,7 +566,7 @@ impl fmt::Display for Report {
                 details.push("estimated".to_owned());
             }
         }
-        details.extend(skipped);
+        details.extend([in_baseline, skipped].into_iter().flatten());
         write!(f, " ({})", details.join(", "))
     }
 }

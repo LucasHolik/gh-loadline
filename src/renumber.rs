@@ -99,6 +99,7 @@ pub fn renumber(
     Ok(Written {
         output: mentions.describe(id, &next.id, old_path, &new_path),
         notes,
+        is_changed: true,
     })
 }
 

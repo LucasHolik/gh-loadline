@@ -94,6 +94,17 @@ struct Contents {
     is_binary: bool,
     /// The imports that lead to a file, one for each file.
     imports: Vec<Import>,
+    /// Those that lead to none here, but may do on another machine or tomorrow.
+    absent: Vec<Absent>,
+}
+
+/// Something that an import would bring in, but that is not there now.
+#[derive(Clone)]
+pub enum Absent {
+    /// Nothing is at this path from the top of the repository.
+    Missing(PathBuf),
+    /// Something is there, but cannot be followed or read.
+    Unreadable,
 }
 
 struct Import {
@@ -225,6 +236,27 @@ impl<'r> Imports<'r> {
         })
     }
 
+    /// What may be missing from the size of an entry file, which `follow` must have
+    /// read, given by the path that `Repo::locate` gives.
+    pub fn absent<'a>(&'a self, entry: &'a FilePath) -> impl Iterator<Item = Absent> + 'a {
+        self.loaded(entry, None).flat_map(|(path, tokens)| {
+            let position = self.positions[path];
+            let contents = self.files[position].contents.as_ref();
+            let own = contents.map_or(&[][..], |contents| &contents.absent);
+            // A binary file counts for nothing, however large it is.
+            let is_unreadable = tokens.is_none()
+                && !matches!(
+                    self.repo.read(path),
+                    Err(ReadError::TooLarge {
+                        is_binary: true,
+                        ..
+                    })
+                );
+            let unreadable = is_unreadable.then_some(Absent::Unreadable);
+            own.iter().cloned().chain(unreadable)
+        })
+    }
+
     /// Adds an imported file to what an entry file loads, or gives the reason
     /// why it does not count.
     fn count(&mut self, target: usize, entry: &FilePath, load: &mut Load) -> Option<Reason> {
@@ -286,9 +318,15 @@ impl<'r> Imports<'r> {
         } else {
             self.look_up_imports(&file, &String::from_utf8_lossy(&bytes))
         };
+        let absent = not_counted.iter().filter_map(|own| match &own.reason {
+            Reason::Missing(path) => Some(Absent::Missing(path.clone())),
+            Reason::BrokenLink | Reason::Unreadable(_) => Some(Absent::Unreadable),
+            _ => None,
+        });
         self.files[position].contents = Some(Contents {
             tokens: tokens::estimate(&bytes),
             is_binary,
+            absent: absent.collect(),
             imports,
         });
         Ok(not_counted)

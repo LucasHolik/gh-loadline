@@ -418,6 +418,12 @@ impl Records {
         })
     }
 
+    /// Whether a file is held to the limit for records, or would be if records were
+    /// checked.
+    pub fn is_measured(&self, path: &FilePath) -> bool {
+        self.sizes.contains_key(path)
+    }
+
     /// The tokens in the file of a record, which need not be read again. Nothing
     /// for any other file, and for a binary one.
     pub fn tokens(&self, path: &FilePath) -> Option<usize> {

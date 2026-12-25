@@ -22,12 +22,14 @@ pub struct Over<'a> {
     /// The tokens in everything that agents load for it, including itself.
     pub tokens: usize,
     pub limit: usize,
+    /// The most tokens that give it no error, which the baseline may allow.
+    pub allowed: usize,
 }
 
 /// Finds for each file the position of another whose error covers it, if there
 /// is one. That error is about a file that this one is, or loads. Without that
-/// file, this one would be within its limit, which is no stricter. A file that
-/// covers another is never covered itself.
+/// file, this one would be within its limit, and it may have no fewer tokens. A
+/// file that covers another is never covered itself.
 pub fn find(repo: &Repo, imports: &Imports, files: &[Over]) -> Vec<Option<usize>> {
     let real: Vec<_> = files
         .iter()
@@ -35,7 +37,7 @@ pub fn find(repo: &Repo, imports: &Imports, files: &[Over]) -> Vec<Option<usize>
         .collect();
     let sizes: HashMap<_, _> = files.iter().map(|file| (file.path, file.tokens)).collect();
     let mut order: Vec<_> = (0..files.len()).collect();
-    // A file comes after those that could cover it. They have no greater limit,
+    // A file comes after those that could cover it. They may have no more tokens,
     // and what they load is part of what it loads. Where both load the same,
     // because they import each other or one is a link, the best one to shorten
     // comes first: the file with the most text, then the real file. A link to a
@@ -45,7 +47,7 @@ pub fn find(repo: &Repo, imports: &Imports, files: &[Over]) -> Vec<Option<usize>
         let (file, real) = (&files[index], real[index].as_ref());
         let size = real.and_then(|real| sizes.get(real)).copied();
         (
-            file.limit,
+            file.allowed,
             size.unwrap_or(file.tokens),
             Reverse(file.own),
             real != Some(file.path),

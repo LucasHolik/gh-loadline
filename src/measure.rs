@@ -19,6 +19,9 @@ pub struct Measured {
     pub tokens: usize,
     pub imports: usize,
     pub limit: usize,
+    /// The most tokens that the baseline allows it, if it is over its limit and that
+    /// is more.
+    pub baseline: Option<usize>,
 }
 
 /// The limit of a file. Any in the config, or its defaults, comes before that of all
@@ -45,7 +48,8 @@ pub fn all(
     })
 }
 
-fn load(
+/// What agents load along with a file that has this limit, as `all` gives it.
+pub fn load(
     repo: &Repo,
     records: &Records,
     imports: &mut Imports,
@@ -86,17 +90,25 @@ pub fn why_nothing(config: &Config) -> String {
 }
 
 impl Measured {
-    pub fn new(path: FilePath, limit: usize, load: &Load) -> Self {
+    pub fn new(config: &Config, path: FilePath, limit: usize, load: &Load) -> Self {
+        let tokens = load.tokens();
+        let entry = config.baseline().and_then(|own| own.tokens_for(&path));
         Self {
             path,
-            tokens: load.tokens(),
+            tokens,
             imports: load.files.len() - 1,
             limit,
+            baseline: entry.filter(|&entry| tokens > limit && entry > limit),
         }
     }
 
     pub fn is_over(&self) -> bool {
         self.tokens > self.limit
+    }
+
+    /// The most tokens that it may have.
+    pub fn allowed(&self) -> usize {
+        self.baseline.unwrap_or(self.limit)
     }
 
     /// Puts the one that uses more of its limit first. Where the limits are the same,
@@ -126,11 +138,14 @@ impl Measured {
     }
 
     pub fn to_json(&self) -> Value {
-        Value::Object(vec![
+        let mut fields = vec![
             ("path", layout::path(&self.path)),
             ("tokens", Value::Number(self.tokens)),
             ("limit", Value::Number(self.limit)),
             ("import_count", Value::Number(self.imports)),
-        ])
+        ];
+        let baseline = self.baseline.map(Value::Number);
+        fields.extend(baseline.map(|tokens| ("baseline", tokens)));
+        Value::Object(fields)
     }
 }

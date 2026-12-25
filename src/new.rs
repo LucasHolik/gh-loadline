@@ -140,6 +140,7 @@ pub fn create(
     Ok(Written {
         output: path.to_string(),
         notes,
+        is_changed: true,
     })
 }
 

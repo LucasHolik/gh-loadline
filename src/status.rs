@@ -62,7 +62,7 @@ pub fn find<'r>(repo: &Repo, config: &'r Config, records: &'r Records) -> Status
     for (path, limit, load) in measure::all(repo, config, records, &mut Imports::new(repo)) {
         match load {
             Ok(Some(load)) if load.too_large.is_empty() => {
-                files.push(Measured::new(path, limit, &load));
+                files.push(Measured::new(config, path, limit, &load));
             }
             // As for `check`, there is nothing to measure.
             Ok(None) | Err(ReadError::Missing | ReadError::Folder) => {}
@@ -255,13 +255,25 @@ impl Status<'_> {
         let mut lines = Vec::new();
         if !self.files.is_empty() {
             let over = self.files.iter().filter(|own| own.is_over()).count();
-            let over = match over {
+            let mut over = match over {
                 0 => "none over it".to_owned(),
                 _ => format!("{} over it", thousands(over)),
             };
+            let in_baseline = self.files.iter().filter(|own| own.baseline.is_some());
+            match in_baseline.count() {
+                0 => {}
+                own => over.push_str(&format!(" and {} of those in the baseline", thousands(own))),
+            }
             let all = count(self.files.len(), "file");
             let files = self.files.iter().map(|file| {
-                let mark = if file.is_over() { ", over" } else { "" };
+                let mark = match file.baseline {
+                    Some(most) if file.tokens > most => {
+                        format!(", over, and over its {} in the baseline", thousands(most))
+                    }
+                    Some(most) => format!(", over, with {} in the baseline", thousands(most)),
+                    None if file.is_over() => ", over".to_owned(),
+                    None => String::new(),
+                };
                 format!("- {} {}{mark}", file.path, file.size_and_limit())
             });
             let heading = format!("{all} with a limit, {over} (estimated):");
