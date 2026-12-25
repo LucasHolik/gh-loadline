@@ -25,6 +25,9 @@ const AGENTS_FILE: &str = "AGENTS.md";
 const CLAUDE_FILE: &str = "CLAUDE.md";
 /// The other place where Claude Code looks for the instructions of a project.
 const CLAUDE_FILE_IN_FOLDER: &str = ".claude/CLAUDE.md";
+/// What one person adds to them, usually ignored by Git. It stops Claude Code from reading
+/// AGENTS.md too, but only for whoever has it.
+const PERSONAL_CLAUDE_FILE: &str = "CLAUDE.local.md";
 const IMPORT: &str = "@AGENTS.md";
 /// The most files that a list names.
 const MOST_LISTED: usize = 20;
@@ -82,13 +85,17 @@ pub fn plan(repo: &Repo, config: &Config, records: &Records) -> Result<Setup, St
         None => at_the_top(AGENTS_FILE),
     };
     files.extend(agents);
-    let created = create_claude_file(repo, &mut notes);
-    let has_created = created.is_some();
-    files.extend(created);
+    files.extend(create_claude_file(repo, &mut notes));
 
     let old_baseline = config.baseline();
     if let Some(old) = old_baseline {
-        let grown = growths(&sizes_before, &sizes(&with(repo, &files))?, has_created);
+        let now = with(repo, &files);
+        let is_created = |path: &FilePath| {
+            let real = now.locate(path).ok();
+            let mut created = files.iter().filter(|own| own.old.is_none());
+            created.any(|own| Some(&own.path) == real.as_ref())
+        };
+        let grown = growths(&sizes_before, &sizes(&now)?, is_created);
         files.extend(make_room(repo, old, &grown, &mut notes)?);
     }
 
@@ -256,25 +263,27 @@ fn sizes(repo: &Repo) -> Result<Vec<Measured>, String> {
 fn check_name(repo: &Repo, name: &str) -> Result<(), String> {
     let path = at_the_top(name);
     if repo.left_out().contains(&path) {
+        // Git Bash on Windows would turn the argument `/AGENTS.md` into a path of Windows, and
+        // Git accepts one only in some folders and modes. This works in all of them.
         return Err(format!(
-            "{name} is not here, because a sparse checkout left it out. Get it with `git \
-             sparse-checkout add /{name}`, then run this again. Nothing was changed."
+            "{name} is not here, because a sparse checkout left it out. Get it with `echo /{name} \
+             | git sparse-checkout add --stdin`, then run this again. Nothing was changed."
         ));
     }
     if let Some(other) = repo.in_other_case(name) {
         return Err(format!(
             "this repository has {other}, but the name has to be {name}, with the same upper and \
-             lower case letters, or it is not found on every system. Rename it with `git mv {other} \
-             {name}`, or without `git` if Git does not track it. Then run this again. Nothing was \
-             changed."
+             lower case letters, or it is not found on every system. At the top of the \
+             repository, rename it with `git mv {other} {name}`, or without `git` if Git does not \
+             track it. Then run this again. Nothing was changed."
         ));
     }
     let is_missing = matches!(repo.locate(name), Err(ReadError::Missing));
     if is_missing && repo.absent().any(|own| own == path.as_ref()) {
         return Err(format!(
-            "{name} was deleted, but Git still tracks it. Bring it back with `git restore \
-             :/{name}`. Or, if it should go, run `git rm --cached :/{name}`. Then run this again. \
-             Nothing was changed."
+            "{name} was deleted, but Git still tracks it. At the top of the repository, bring it \
+             back with `git restore {name}`. Or, if it should go, run `git rm --cached {name}` \
+             there. Then run this again. Nothing was changed."
         ));
     }
     Ok(())
@@ -347,7 +356,7 @@ fn create_claude_file(repo: &Repo, notes: &mut Notes) -> Option<NewFile> {
             notes.done.push(format!(
                 "{CLAUDE_FILE}: not created, although there is none, because with one Claude Code \
                  would no longer read {other}. Without one, it reads every {AGENTS_FILE}, from \
-                 version 2.1.277 on"
+                 version 2.1.277 on, for everybody who has no {PERSONAL_CLAUDE_FILE}"
             ));
         }
         return None;
@@ -364,22 +373,29 @@ fn is_listed(repo: &Repo, path: &FilePath) -> bool {
 }
 
 /// An AGENTS.md in a folder without a CLAUDE.md, which Claude Code reads only while there is
-/// no CLAUDE.md above it.
+/// no CLAUDE.md above it. A CLAUDE.local.md in that folder stops it too, but counts only if
+/// everybody has it.
 fn find_other_agents_file(repo: &Repo) -> Option<&FilePath> {
     repo.files().iter().find(|own| {
         let path = own.as_ref();
         let is_below = path.parent().is_some_and(|own| own != Path::new(""));
         let has_own = || {
-            let names = [CLAUDE_FILE, CLAUDE_FILE_IN_FOLDER];
-            let mut own = names.iter().map(|name| path.with_file_name(name));
-            own.any(|own| is_listed(repo, &FilePath::from_the_top(&own)))
+            let beside = |name| FilePath::from_the_top(&path.with_file_name(name));
+            is_listed(repo, &beside(CLAUDE_FILE))
+                || is_listed(repo, &beside(CLAUDE_FILE_IN_FOLDER))
+                || repo.is_tracked(&beside(PERSONAL_CLAUDE_FILE))
         };
         path.file_name() == Some(AGENTS_FILE.as_ref()) && is_below && !has_own()
     })
 }
 
-/// How much each file grew through what this run writes.
-fn growths(before: &[Measured], after: &[Measured], has_created: bool) -> Vec<Growth> {
+/// How much each file grew through what this run writes. `is_created` says whether a path
+/// leads to a file that it creates, all of which is Loadline's own text.
+fn growths(
+    before: &[Measured],
+    after: &[Measured],
+    is_created: impl Fn(&FilePath) -> bool,
+) -> Vec<Growth> {
     let counted = |own: &Measured| own.counted().unwrap_or(own.tokens);
     let old: HashMap<_, _> = before.iter().map(|own| (&own.path, own)).collect();
     let mut grown = Vec::new();
@@ -397,7 +413,7 @@ fn growths(before: &[Measured], after: &[Measured], has_created: bool) -> Vec<Gr
         let size = counted(own);
         let (before, after) = match old.get(&own.path) {
             Some(old) => (counted(old), size),
-            None if has_created && own.path == at_the_top(CLAUDE_FILE) => (0, size - excess),
+            None if is_created(&own.path) => (0, size.saturating_sub(excess)),
             None => continue,
         };
         if after > before {
@@ -536,10 +552,17 @@ fn explain_claude_file(after: &View, notes: &mut Notes) -> Result<(), String> {
         return Ok(());
     };
     let mut imports = Imports::new(repo);
+    // The first that does not load the block, and whether only one person has it.
     let mut first = None;
-    for name in [CLAUDE_FILE, CLAUDE_FILE_IN_FOLDER] {
+    // Those that everybody has come first, and then the others do not matter.
+    for name in [CLAUDE_FILE, CLAUDE_FILE_IN_FOLDER, PERSONAL_CLAUDE_FILE] {
         let path = at_the_top(name);
-        if name == CLAUDE_FILE_IN_FOLDER && !is_listed(repo, &path) {
+        let is_personal = match name {
+            CLAUDE_FILE => false,
+            CLAUDE_FILE_IN_FOLDER => !is_listed(repo, &path),
+            _ => true,
+        };
+        if is_personal && matches!(first, Some((_, _, false))) {
             continue;
         }
         let real = match repo.locate(name) {
@@ -561,16 +584,33 @@ fn explain_claude_file(after: &View, notes: &mut Notes) -> Result<(), String> {
         if is_loaded {
             return Ok(());
         }
-        first.get_or_insert((name, real));
+        first.get_or_insert((name, real, is_personal));
     }
-    let Some((name, real)) = first else {
+    let Some((name, real, is_personal)) = first else {
         return Ok(());
     };
-    let line = if name == CLAUDE_FILE {
-        IMPORT.to_owned()
-    } else {
+    let line = if name == CLAUDE_FILE_IN_FOLDER {
         format!("@../{AGENTS_FILE}")
+    } else {
+        IMPORT.to_owned()
     };
+    if is_personal {
+        let mut step = format!(
+            "For whoever has {name}, Claude Code reads that, and then no {AGENTS_FILE} by itself, \
+             so it does not see the block. To have it read the one at the top, add this line to \
+             {name}, outside of code:\n\n     {line}\n"
+        );
+        if let Some(other) = find_other_agents_file(repo) {
+            let _ = write!(
+                step,
+                "\n   It then still does not read any other, such as {other}. It reads all of them if \
+                 that person sets Project instructions to `claude-md-and-agents-md` in its \
+                 `/config`.\n"
+            );
+        }
+        notes.steps.push(step);
+        return Ok(());
+    }
     let mut step = format!(
         "Claude Code reads {name}, and then no {AGENTS_FILE} that this does not import, so it does \
          not see the block. Add this line to {name}, outside of code:\n\n     {line}\n"

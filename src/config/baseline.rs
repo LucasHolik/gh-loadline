@@ -49,7 +49,9 @@ pub struct Entry {
 pub struct Growth {
     pub path: FilePath,
     pub limit: usize,
+    /// Zero if there was no such file.
     pub before: usize,
+    /// The size now, without what it loads that has an error of its own from before.
     pub after: usize,
 }
 
@@ -152,9 +154,9 @@ impl Baseline {
     /// (D-043), and only `init` may use it.
     ///
     /// It holds these limits, whatever the caller asks. Room is only for a file that was
-    /// allowed its size before, and is not now. It is exactly the size that the file has,
-    /// which is never more than it may have had plus what it grew. So no error that was
-    /// there before goes away.
+    /// allowed its size before, or did not exist, and is not allowed the new one. It is
+    /// exactly `after`: the size that the file has now, or less for a new CLAUDE.md that
+    /// loads an AGENTS.md with an error from before. So no error of that time goes away.
     pub fn with_room_for_own_text(
         &self,
         grown: &[Growth],
@@ -420,7 +422,6 @@ fn size(key: &str, value: &DeValue) -> Result<usize, String> {
 mod tests {
     use super::*;
 
-    /// Linux allows almost anything in the name of a folder.
     /// Whatever it is asked, it makes room only for what a file grew.
     #[test]
     fn an_entry_is_raised_only_for_own_text() {
@@ -459,6 +460,7 @@ mod tests {
         assert_eq!(raised, [(None, 101)]);
     }
 
+    /// Linux allows almost anything in the name of a folder.
     #[test]
     fn a_line_for_a_file_reads_back_as_the_same_path() {
         for name in [

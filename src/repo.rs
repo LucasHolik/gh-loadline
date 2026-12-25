@@ -142,6 +142,11 @@ impl Repo {
         &self.files
     }
 
+    /// Whether a path is that of a file on disk that Git tracks, so that everybody has it.
+    pub fn is_tracked(&self, path: &FilePath) -> bool {
+        self.files.binary_search(path).is_ok() && !self.untracked.contains(path)
+    }
+
     /// Whether the current folder is one below the top, so that a path from the top would
     /// mean something else there.
     pub fn is_seen_from_below(&self) -> bool {

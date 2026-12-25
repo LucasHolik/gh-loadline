@@ -4,7 +4,9 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 use common::{Run, Sandbox, assert_failure, assert_ok, check, run, write};
 
@@ -125,6 +127,13 @@ fn lines_after(text: &str, end: &str) -> String {
     lines
         .map(|own| own.trim_start().to_owned() + "\n")
         .collect()
+}
+
+/// The command between backticks that starts with this.
+#[track_caller]
+fn command_in<'t>(text: &'t str, start: &str) -> &'t str {
+    let mut parts = text.split('`').skip(1).step_by(2);
+    parts.find(|own| own.starts_with(start)).expect(start)
 }
 
 /// The entries of the baseline, without its comments.
@@ -635,6 +644,91 @@ mod baseline {
         assert_passes(&sandbox, &repo);
     }
 
+    /// Limits lower than Loadline's own text are met only by what it wrote itself, so they
+    /// must give no new error, whether or not there is a baseline.
+    #[test]
+    fn files_that_it_creates_have_room_whatever_their_limits_are() {
+        let sandbox = Sandbox::new();
+        let limits = [
+            "\"AGENTS.md\" = 200\n",
+            "\"CLAUDE.md\" = 200\n",
+            "\"AGENTS.md\" = 200\n\"CLAUDE.md\" = 100\n",
+        ];
+        for limits in limits {
+            for baseline in [
+                None,
+                Some("version = 1\n[files]\n"),
+                Some("version = 1\n[files]\n\"AGENTS.md\" = 210\n"),
+            ] {
+                let config = format!("{TABLE}[limits]\n{limits}");
+                let repo = repo_with(&sandbox, &[(CONFIG, &config)]);
+                if let Some(baseline) = baseline {
+                    write(&repo, BASELINE, baseline);
+                }
+                assert_passes(&sandbox, &repo);
+                let text = set_up_twice(&sandbox, &repo);
+                assert_passes(&sandbox, &repo);
+                assert_lacks(&text, &["Correct this"]);
+                let limited = |name: &&str| limits.contains(*name);
+                let expected = [AGENTS, CLAUDE].into_iter().filter(limited);
+                let expected =
+                    expected.map(|name| (name.to_owned(), tokens(&sandbox, &repo, name)));
+                let mut expected: Vec<_> = expected.collect();
+                if baseline.is_some_and(|own| own.contains(AGENTS)) && !limited(&AGENTS) {
+                    expected.insert(0, (AGENTS.to_owned(), 210));
+                }
+                assert_eq!(entries(&repo), expected, "{limits}, {baseline:?}");
+                fs::remove_dir_all(repo).unwrap();
+            }
+        }
+    }
+
+    /// What CLAUDE.md loads has one import more on its way, so it may be far less than what
+    /// AGENTS.md is over its limit.
+    #[test]
+    fn a_new_claude_file_may_load_less_than_the_agents_file() {
+        let sandbox = Sandbox::new();
+        let long = text_of(50_000);
+        let files = [
+            (AGENTS, "@1.md\n"),
+            ("1.md", "@2.md\n"),
+            ("2.md", "@3.md\n"),
+            ("3.md", "@4.md\n"),
+            ("4.md", &long),
+            (CONFIG, TABLE),
+            (BASELINE, "version = 1\n"),
+        ];
+        let repo = repo_with(&sandbox, &files);
+        assert_eq!(check(&sandbox, &repo).code, Some(1));
+        set_up_twice(&sandbox, &repo);
+        assert!(tokens(&sandbox, &repo, AGENTS) > 50_000);
+        assert!(tokens(&sandbox, &repo, CLAUDE) < 1_000);
+        assert_eq!(entries(&repo), []);
+    }
+
+    /// The baseline is written first (D-043). If it came last, the next run would find an
+    /// AGENTS.md that is over its limit, and nothing would show that it is Loadline's text.
+    #[cfg(unix)]
+    #[test]
+    fn a_run_that_is_killed_can_be_completed() {
+        let sandbox = Sandbox::new();
+        let config = format!("{TABLE}[limits]\n\"AGENTS.md\" = 200\n");
+        // Longer than a file may be here, which AGENTS.md is not.
+        let baseline = format!("version = 1\n# {}\n[files]\n", "x".repeat(20_000));
+        let repo = repo_with(&sandbox, &[(CONFIG, &config), (BASELINE, &baseline)]);
+        let mut command = sandbox.command("sh", &repo);
+        // A file may have 4 KiB, or 8 in some shells. One that is longer ends the process.
+        command.args(["-c", "ulimit -c 0; ulimit -f 8; exec \"$@\"", "sh"]);
+        let killed = run(command.args([env!("CARGO_BIN_EXE_loadline"), "init"]));
+        assert_eq!(killed.code, None, "{killed:?}");
+        assert_eq!(read(&repo, BASELINE), baseline);
+        assert!(!repo.join(AGENTS).exists());
+        set_up_twice(&sandbox, &repo);
+        assert_passes(&sandbox, &repo);
+        let size = tokens(&sandbox, &repo, AGENTS);
+        assert_eq!(entries(&repo), [(AGENTS.to_owned(), size)]);
+    }
+
     #[test]
     fn one_that_cannot_be_changed_stops_everything() {
         let sandbox = Sandbox::new();
@@ -918,6 +1012,26 @@ mod claude {
         }
     }
 
+    /// The baseline may have room for the line already.
+    #[test]
+    fn an_import_that_the_baseline_allows_is_no_problem() {
+        let sandbox = Sandbox::new();
+        let baseline = "version = 1\n[files]\n\"CLAUDE.md\" = 5000\n";
+        let files = [
+            (CLAUDE, &*text_of(3_900)),
+            (CONFIG, TABLE),
+            (BASELINE, baseline),
+        ];
+        let repo = repo_with(&sandbox, &files);
+        let text = set_up_twice(&sandbox, &repo);
+        assert_lacks(&text, &["more than allowed"]);
+        let line = lines_after(&text, "outside of code:");
+        write(&repo, CLAUDE, read(&repo, CLAUDE) + "\n" + &line);
+        assert!(tokens(&sandbox, &repo, CLAUDE) > 4_000);
+        assert_passes(&sandbox, &repo);
+        assert_eq!(set_up(&sandbox, &repo), format!("{NOTHING}\n"));
+    }
+
     #[test]
     fn one_that_loads_it_through_another_file_is_enough() {
         let sandbox = Sandbox::new();
@@ -946,10 +1060,93 @@ mod claude {
             ],
         );
         assert_passes(&sandbox, &repo);
-        // One that has a CLAUDE.md of its own is read either way.
-        write(&repo, "app/CLAUDE.md", "@AGENTS.md\n");
-        set_up_twice(&sandbox, &repo);
+        // Where a folder has a file of its own, that is read, and AGENTS.md is not, either way.
+        for own in ["app/CLAUDE.md", "app/.claude/CLAUDE.md"] {
+            write(&repo, own, "Ours.\n");
+            set_up_twice(&sandbox, &repo);
+            assert_eq!(read(&repo, CLAUDE), "@AGENTS.md\n");
+            fs::remove_file(repo.join(own)).unwrap();
+            fs::remove_file(repo.join(CLAUDE)).unwrap();
+        }
+    }
+
+    const PERSONAL: &str = "CLAUDE.local.md";
+
+    /// Claude Code reads no AGENTS.md by itself for whoever has it, so what the output says
+    /// has to be true for them too.
+    #[test]
+    fn a_personal_file_that_keeps_the_block_away_is_named() {
+        let sandbox = Sandbox::new();
+        for (path, ignored, line) in [
+            (PERSONAL, true, "@AGENTS.md\n"),
+            (PERSONAL, false, "@AGENTS.md\n"),
+            (".claude/CLAUDE.md", true, "@../AGENTS.md\n"),
+        ] {
+            let files = [
+                (path, "Mine.\n"),
+                (".gitignore", if ignored { path } else { "" }),
+                (AGENTS, "Ours.\n"),
+                ("a/AGENTS.md", "Ours.\n"),
+            ];
+            let repo = repo_with(&sandbox, &files);
+            sandbox.commit(&repo);
+            let text = set_up_twice(&sandbox, &repo);
+            // What others get does not depend on it.
+            assert!(!repo.join(CLAUDE).exists());
+            let step = format!(
+                "1. For whoever has {path}, Claude Code reads that, and then no AGENTS.md by \
+                 itself, so it does not see the block."
+            );
+            let expected = [
+                "it reads every AGENTS.md, from version 2.1.277 on, for everybody who has no \
+                 CLAUDE.local.md\n",
+                &step,
+                "It then still does not read any other, such as a/AGENTS.md.",
+            ];
+            assert_has(&text, &expected);
+            assert_eq!(lines_after(&text, "outside of code:"), line);
+            assert_eq!(read(&repo, path), "Mine.\n");
+            write(&repo, path, format!("Mine.\n\n{line}"));
+            assert_passes(&sandbox, &repo);
+            assert_eq!(set_up(&sandbox, &repo), format!("{NOTHING}\n"));
+            fs::remove_dir_all(repo).unwrap();
+        }
+    }
+
+    /// A CLAUDE.md that loads the block does so for everybody, and one that does not has to
+    /// be corrected for everybody.
+    #[test]
+    fn a_personal_file_does_not_matter_next_to_a_claude_file() {
+        let sandbox = Sandbox::new();
+        let repo = repo_with(&sandbox, &[(PERSONAL, "Mine.\n")]);
+        let text = set_up_twice(&sandbox, &repo);
+        assert_lacks(&text, &[PERSONAL]);
         assert_eq!(read(&repo, CLAUDE), "@AGENTS.md\n");
+        write(&repo, CLAUDE, "Ours.\n");
+        write(&repo, PERSONAL, "@AGENTS.md\n");
+        let text = set_up(&sandbox, &repo);
+        assert_has(&text, &["1. Claude Code reads CLAUDE.md, and then no"]);
+    }
+
+    /// Next to another AGENTS.md, it counts only if everybody has it.
+    #[test]
+    fn a_personal_file_decides_for_others_only_if_it_is_tracked() {
+        let sandbox = Sandbox::new();
+        let path = "a/CLAUDE.local.md";
+        for ignored in ["*.local.md\n", ""] {
+            let files = [
+                (path, "Mine.\n"),
+                ("a/AGENTS.md", "Ours.\n"),
+                (".gitignore", ignored),
+            ];
+            let repo = repo_with(&sandbox, &files);
+            set_up_twice(&sandbox, &repo);
+            assert!(!repo.join(CLAUDE).exists(), "{ignored:?}");
+            sandbox.git(&repo, &["add", "--force", path]);
+            set_up_twice(&sandbox, &repo);
+            assert_eq!(read(&repo, CLAUDE), "@AGENTS.md\n");
+            fs::remove_dir_all(repo).unwrap();
+        }
     }
 }
 
@@ -1012,13 +1209,17 @@ mod places {
             fs::remove_file(repo.join(name)).unwrap();
             let expected = format!("{name} was deleted, but Git still tracks it.");
             assert_refused(&sandbox, &repo, &[&expected]);
-            // Either way out works, from any folder.
-            fs::create_dir(repo.join("sub")).unwrap();
-            let path = format!(":/{name}");
-            sandbox.git(&repo.join("sub"), &["restore", &path]);
+            // Either way out works, as it is printed.
+            let error = init(&sandbox, &repo, &[]).stderr;
+            assert_has(&error, &["At the top of the repository, bring it back"]);
+            let follow = |start: &str| {
+                let command = command_in(&error, start);
+                sandbox.git(&repo, &command.split(' ').skip(1).collect::<Vec<_>>());
+            };
+            follow("git restore");
             assert_eq!(set_up(&sandbox, &repo), format!("{NOTHING}\n"));
             fs::remove_file(repo.join(name)).unwrap();
-            sandbox.git(&repo.join("sub"), &["rm", "--quiet", "--cached", &path]);
+            follow("git rm");
             set_up_twice(&sandbox, &repo);
             assert!(repo.join(name).exists());
         }
@@ -1027,16 +1228,46 @@ mod places {
     #[test]
     fn a_file_that_a_sparse_checkout_left_out_is_not_created() {
         let sandbox = Sandbox::new();
-        let repo = repo_with(&sandbox, &[(AGENTS, "Ours.\n"), ("src/a.rs", "")]);
-        sandbox.commit(&repo);
-        sandbox.git(&repo, &["sparse-checkout", "set", "--no-cone", "/src/"]);
-        assert!(!repo.join(AGENTS).exists());
-        let expected = "AGENTS.md is not here, because a sparse checkout left it out. Get it with \
-                        `git sparse-checkout add /AGENTS.md`";
-        assert_refused(&sandbox, &repo, &[expected]);
-        sandbox.git(&repo, &["sparse-checkout", "add", "/AGENTS.md"]);
-        set_up_twice(&sandbox, &repo);
-        assert!(read(&repo, AGENTS).starts_with("Ours.\n\n"));
+        let files = [(AGENTS, "Ours.\n"), ("src/a.rs", ""), ("b/AGENTS.md", "")];
+        // What it prints works in both modes, and from a folder below the top.
+        for mode in ["--cone", "--no-cone"] {
+            for folder in ["", "src"] {
+                let repo = repo_with(&sandbox, &files);
+                sandbox.commit(&repo);
+                sandbox.git(&repo, &["sparse-checkout", "set", mode, "src"]);
+                if mode == "--cone" {
+                    // It has every file at the top, unless something went wrong.
+                    sandbox.git(&repo, &["update-index", "--skip-worktree", AGENTS]);
+                    fs::remove_file(repo.join(AGENTS)).unwrap();
+                }
+                assert!(!repo.join(AGENTS).exists());
+                let expected = "AGENTS.md is not here, because a sparse checkout left it out.";
+                assert_refused(&sandbox, &repo, &[expected]);
+                let error = init(&sandbox, &repo, &[]).stderr;
+                let command = command_in(&error, "echo");
+                let (line, git) = command.split_once(" | git ").unwrap();
+                let args: Vec<_> = git.split(' ').collect();
+                // Git Bash turns an argument with a slash first into a path of Windows.
+                assert!(args.iter().all(|own| !own.starts_with('/')), "{command}");
+                let mut child = sandbox
+                    .command("git", &repo.join(folder))
+                    .args(args)
+                    .stdin(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                let line = line.strip_prefix("echo ").unwrap().to_owned() + "\n";
+                let mut input = child.stdin.take().unwrap();
+                input.write_all(line.as_bytes()).unwrap();
+                drop(input);
+                assert!(child.wait().unwrap().success(), "{mode}, {folder:?}");
+                set_up_twice(&sandbox, &repo);
+                assert!(read(&repo, AGENTS).starts_with("Ours.\n\n"));
+                assert!(!repo.join("b").exists());
+                // Git takes the new text too.
+                sandbox.git(&repo, &["add", AGENTS]);
+                fs::remove_dir_all(repo).unwrap();
+            }
+        }
     }
 
     /// On macOS and Windows both names are one file. On Linux, agents find only the other.
@@ -1139,6 +1370,33 @@ mod links {
         }
     }
 
+    /// All of what it leads to is Loadline's own text.
+    #[test]
+    fn a_link_to_a_file_that_is_created_has_room_too() {
+        let sandbox = Sandbox::new();
+        for &is_real in kinds() {
+            let config = format!("{TABLE}[limits]\n\"CLAUDE.md\" = 100\n");
+            let files = [(CONFIG, &*config), (BASELINE, "version = 1\n")];
+            let repo = repo_with_link(&sandbox, CLAUDE, AGENTS, &files, is_real);
+            set_up_twice(&sandbox, &repo);
+            assert_passes(&sandbox, &repo);
+            let size = tokens(&sandbox, &repo, AGENTS);
+            assert_eq!(entries(&repo), [(CLAUDE.to_owned(), size)]);
+        }
+    }
+
+    /// Whoever has to correct an ID needs the file, not one of the names that lead to it.
+    #[test]
+    fn an_unknown_id_is_named_in_the_real_file() {
+        let sandbox = Sandbox::new();
+        for &is_real in kinds() {
+            let files = [("docs/agents.md", "See D-002.\n")];
+            let repo = repo_with_link(&sandbox, AGENTS, "docs/agents.md", &files, is_real);
+            let text = set_up_twice(&sandbox, &repo);
+            assert_has(&text, &["mean no record: D-002 (docs/agents.md:1).\n"]);
+        }
+    }
+
     /// It leads somewhere as soon as the file is created.
     #[test]
     fn a_link_to_a_file_that_is_created_is_no_problem() {
@@ -1201,11 +1459,13 @@ fn runs_at_the_same_moment_do_no_harm() {
         let runs: Vec<_> = (0..4)
             .map(|_| scope.spawn(|| init(&sandbox, &repo, &[])))
             .collect();
-        let codes: Vec<_> = runs
-            .into_iter()
-            .map(|own| own.join().unwrap().code)
-            .collect();
-        assert!(codes.contains(&Some(0)), "{codes:?}");
+        let runs: Vec<_> = runs.into_iter().map(|own| own.join().unwrap()).collect();
+        assert!(runs.iter().any(|own| own.code == Some(0)), "{runs:?}");
+        for own in runs.iter().filter(|own| own.code != Some(0)) {
+            // Its files have fixed names, and no titles.
+            assert_failure(own, &["ry again"]);
+            assert_lacks(&own.stderr, &["title"]);
+        }
     });
     let agents = read(&repo, AGENTS);
     assert_eq!(agents.matches(END).count(), 1);
