@@ -66,6 +66,15 @@ Entries that are not handled say in which phase that is expected, if any.
 - **E-046. Accented names in decomposed form, as some macOS tools write them.** They do not match a key typed in composed form. The key gets the warning of E-045, which does not say why. Not handled, low priority.
 - **E-047. UTF-16 text matched only by a glob.** Skipped as binary, and counted on the last line. Not handled, no plan to (see E-009).
 
+## Baseline
+
+- **E-127. A file in the baseline that was renamed.** The new path is an error, because it has no entry, and the old entry is a warning that names the new path. Changing the path by hand keeps the number. Handled: `a_renamed_file_is_named_next_to_its_old_entry`.
+- **E-128. An entry whose file cannot be measured now**, because it or an import cannot be read, is too large, is ignored and not here, or was left out by a sparse checkout. The entry stays, and `loadline baseline` says so. Handled: the tests in `unknown_sizes`.
+- **E-129. Files in the baseline that load each other.** Each has an entry. One text still gets one error (D-025). Handled: the tests in `imports` of `tests/baseline.rs`.
+- **E-130. Records over their limit without a `[records]` table.** `check` says nothing about their entries, and `loadline baseline` keeps them. Handled: `without_a_table_they_keep_the_entries_that_they_will_need`.
+- **E-131. `paths` or a status that change in a record at its entry.** Does not count as growth (D-038). Handled: `the_fields_of_a_record_do_not_count_as_growth`, `superseding_a_record_does_not_break_its_entry`. A symlink to a record with an entry of its own counts whole. Not handled for those, low priority.
+- **E-132. A file name that is not Unicode.** It cannot have an entry, because TOML cannot hold it, so such a file over its limit always fails. Not handled, low priority.
+
 ## From real repositories
 
 - **E-060. Files that share one text.** Reported once (D-025). Handled: the tests in `tests/repeats.rs`. Files that import one long file with no limit of its own still get an error each, until that file is given a limit.
