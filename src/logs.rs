@@ -1,7 +1,9 @@
 //! Reads a Markdown log, such as a list of decisions, and works out which records it
 //! would become. Its child `logs/preview.rs` describes them to a person.
 
+mod create;
 mod label;
+mod moved;
 mod preview;
 mod split;
 
@@ -9,17 +11,19 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use crate::config::{Config, DEFAULT_RECORD_LIMIT, RecordType};
+use crate::config::{Config, RecordType};
 use crate::frontmatter::{self, Content};
 use crate::layout;
+use crate::measure;
 use crate::new::{not_a_status, path_for};
 use crate::records::{Records, SUPERSEDED};
 use crate::repo::{FilePath, ReadError, Repo};
 use crate::text::{excerpt, list_at_most};
 use crate::tokens;
 
+use moved::{Moved, Mover};
 use preview::how_to_give_a_status;
-use split::{Entry, Split, Stray, Unknown};
+use split::{Entry, Split, Stray, Underlined, Unknown};
 
 /// The most prefixes that a message lists.
 const MOST_PREFIXES: usize = 10;
@@ -31,10 +35,14 @@ pub struct Log {
     text: String,
     types: Vec<RecordType>,
     drafts: Vec<Draft>,
+    /// The IDs of the entries that became records before, with the same text.
+    imported: Vec<String>,
     /// What the text has besides. The entries of this are in `drafts`.
     split: Split,
-    /// The limit in tokens for a record.
-    limit: usize,
+    /// Whether the repository has a list of files that may be over their limits.
+    has_baseline: bool,
+    /// The files in `drafts` that nobody else would get, because Git ignores them.
+    ignored: Vec<FilePath>,
     /// Whether a status was given that no entry needs.
     has_unused_status: bool,
     /// Records that may be missing from what this was compared with. Each is a sentence
@@ -46,8 +54,16 @@ pub struct Log {
 struct Draft {
     entry: Entry,
     path: FilePath,
-    /// The size of the file.
+    /// All of the file. Its status is right only if the entry has one.
+    contents: String,
+    /// The size of the file, and the most that it may have.
     tokens: usize,
+    limit: usize,
+    /// What the baseline allows its path already, and whether that is too little.
+    allowed: Option<usize>,
+    is_outgrown: bool,
+    /// What became of its links.
+    moved: Moved,
     /// Why it cannot become a record yet, if a status is not all that it lacks.
     clash: Option<Clash>,
     /// Whether it is superseded, but no record says by what.
@@ -62,6 +78,9 @@ enum Clash {
     Taken(FilePath),
     /// Its file cannot be created, because of this about its path.
     Blocked(String),
+    /// Nothing can be created in its folder. This continues a sentence that starts with
+    /// the path, and ends with what to do.
+    BlockedFolder(String),
 }
 
 /// Reads the log at a path, as somebody typed it. The status is for entries that the
@@ -80,83 +99,186 @@ pub fn read(
         return Err(explain_no_entries(&path, types, &split));
     }
 
-    let mut has_unused_status = false;
-    if let Some(status) = status {
-        let (lacking, level) = without_status(types, split.entries.iter());
-        has_unused_status = lacking.is_empty();
-        for entry in split.entries.iter_mut().filter(|own| own.status.is_none()) {
-            let own_type = &types[entry.record_type];
-            if own_type.group_of(status).is_none() {
-                return Err(format!(
-                    "{path}:{}: the headings give {} no status, and {}",
-                    entry.lines.0,
-                    excerpt(&entry.id),
-                    // What is right for this type alone may be wrong for the next.
-                    if lacking.len() == 1 {
-                        not_a_status(own_type, status)
-                    } else {
-                        format!(
-                            "`{}` is not a status of the type `{}`. {}",
-                            excerpt(status),
-                            own_type.name,
-                            how_to_give_a_status(&lacking, level)
-                        )
-                    }
-                ));
-            }
-            entry.status = Some(status.to_owned());
-        }
-    }
-
     let taken = files_by_id(records);
+    let mut entries = Vec::with_capacity(split.entries.len());
+    for entry in std::mem::take(&mut split.entries) {
+        // An ID that stands in for a title would only be there twice.
+        let title = Some(&*entry.title.text).filter(|&own| own != entry.id);
+        let own_type = &types[entry.record_type];
+        let path = path_for(own_type, &entry.id, title.unwrap_or_default());
+        entries.push((entry, path));
+    }
+    // The place and the line of the first entry with each ID. One that may be text counts
+    // only if there is no other.
+    let doubtful = split.underlined.iter().filter(|own| own.is_entry);
+    let doubtful: HashSet<usize> = doubtful.map(|own| own.range.start).collect();
+    let is_doubtful = |entry: &Entry| doubtful.contains(&entry.range.start);
+    let (last, first): (Vec<_>, Vec<_>) = entries
+        .iter()
+        .map(|(own, _)| own)
+        .partition(|own| is_doubtful(own));
+    let mut firsts = HashMap::new();
+    for entry in first.into_iter().chain(last) {
+        let own = (entry.range.start, entry.lines.0);
+        firsts.entry(entry.id.clone()).or_insert(own);
+    }
+    let is_first = |entry: &Entry| firsts[&entry.id].0 == entry.range.start;
+    // Links to entries lead to the record that has the ID, or that the first one becomes.
+    let by_id = entries.iter().filter(|(entry, _)| is_first(entry));
+    let by_id = by_id.map(|(entry, path)| (entry.id.as_str(), path));
+    let by_id = by_id.chain(taken.iter().map(|(&id, files)| (id, files[0])));
+    let mover = Mover::new(&path, &text, by_id);
+
+    // One that became a record before needs nothing.
+    let (imported, mut entries): (Vec<_>, Vec<_>) = entries.into_iter().partition(|(entry, _)| {
+        let files = taken.get(&*entry.id).map(Vec::as_slice);
+        is_first(entry) && matches!(files, Some(&[file]) if is_text_of(repo, file, entry, &mover))
+    });
+    let imported: Vec<_> = imported.into_iter().map(|(entry, _)| entry.id).collect();
+    let is_imported: HashSet<&str> = imported.iter().map(String::as_str).collect();
+    let left: HashSet<usize> = entries.iter().map(|(own, _)| own.range.start).collect();
+    let is_left = |own: &Underlined| !own.is_entry || left.contains(&own.range.start);
+    split.underlined.retain(is_left);
+    let doubtful_from = split.doubtful_from();
+    let has_unused_status = match status {
+        Some(status) => !give_status(&path, types, &mut entries, status, doubtful_from)?,
+        None => false,
+    };
+
     let superseded: HashSet<&str> = records
         .all()
         .iter()
         .flat_map(|own| own.supersedes.iter().map(String::as_str))
         .collect();
-    let mut first_lines = HashMap::new();
-    let mut drafts = Vec::with_capacity(split.entries.len());
-    for entry in std::mem::take(&mut split.entries) {
-        let own_type = &types[entry.record_type];
-        // An ID that stands in for a title would only be there twice.
-        let title = Some(&*entry.title.text).filter(|&own| own != entry.id);
-        let path = path_for(own_type, &entry.id, title.unwrap_or_default());
-        let first = *first_lines.entry(entry.id.clone()).or_insert(entry.lines.0);
-        let clash = if let Some(&file) = taken.get(entry.id.as_str()) {
-            Some(Clash::Taken(file.clone()))
-        } else if first != entry.lines.0 {
-            Some(Clash::Repeated(first))
-        } else {
-            match repo.locate(&path) {
-                Err(ReadError::Missing) => None,
-                Err(error) => Some(Clash::Blocked(error.explain().0)),
-                Ok(_) => Some(Clash::Blocked("it exists already".to_owned())),
+    let mut drafts = Vec::with_capacity(entries.len());
+    for (entry, new_path) in entries {
+        let clash = match taken.get(&*entry.id) {
+            // That comes first, and may be all that is wrong.
+            _ if is_doubtful(&entry) => None,
+            Some(files) if !is_imported.contains(&*entry.id) => {
+                Some(Clash::Taken(files[0].clone()))
             }
+            _ if !is_first(&entry) => Some(Clash::Repeated(firsts[&entry.id].1)),
+            _ => explain_blocked(repo, &new_path),
         };
+        let moved = mover.move_to(&entry, &new_path);
+        let line_end = mover.line_end_for(&moved.text);
+        let contents = contents(&entry, &types[entry.record_type], &moved.text, line_end)?;
         let is_superseded = entry.status.as_deref() == Some(SUPERSEDED);
         drafts.push(Draft {
-            tokens: tokens::estimate(contents(&entry, own_type, &text)?.as_bytes()),
-            path,
-            clash,
+            tokens: tokens::estimate(contents.as_bytes()),
+            limit: measure::limit_for_new_record(config, &new_path),
+            allowed: config.baseline().and_then(|own| own.tokens_for(&new_path)),
+            is_outgrown: measure::outgrows_baseline(config, &new_path, &contents),
             lacks_successor: is_superseded && !superseded.contains(entry.id.as_str()),
+            path: new_path,
+            contents,
+            moved,
+            clash,
             entry,
         });
     }
+    let paths: Vec<_> = drafts.iter().map(|own| own.path.as_ref()).collect();
+    let ignored = repo.are_ignored(&paths).into_iter().zip(&drafts);
+    let ignored = ignored.filter(|(is_ignored, _)| *is_ignored);
+    let ignored = ignored.map(|(_, own)| own.path.clone()).collect();
     split.strays.retain(|own| !taken.contains_key(&*own.id));
     let left_out = records.explain_left_out();
+    let gaps = left_out
+        .into_iter()
+        .chain(layout::explain_git_warnings(repo))
+        .collect();
+    drop(mover);
     Ok(Log {
         path,
         text,
         types: types.to_vec(),
         drafts,
+        imported,
         split,
-        limit: config.record_limit().unwrap_or(DEFAULT_RECORD_LIMIT),
+        has_baseline: config.baseline().is_some(),
+        ignored,
         has_unused_status,
-        gaps: left_out
-            .into_iter()
-            .chain(layout::explain_git_warnings(repo))
-            .collect(),
+        gaps,
     })
+}
+
+/// Gives this status to every entry that has none, and says whether there is one. From a
+/// place on, something else may be wrong with those for which it is not right. The error is
+/// safe to print.
+fn give_status(
+    log: &FilePath,
+    types: &[RecordType],
+    entries: &mut [(Entry, FilePath)],
+    status: &str,
+    doubtful_from: usize,
+) -> Result<bool, String> {
+    let (lacking, level) = without_status(types, entries.iter().map(|(own, _)| own));
+    let entries = entries.iter_mut().map(|(own, _)| own);
+    for entry in entries.filter(|own| own.status.is_none()) {
+        let own_type = &types[entry.record_type];
+        if own_type.group_of(status).is_none() {
+            if entry.range.start >= doubtful_from {
+                continue;
+            }
+            return Err(format!(
+                "{log}:{}: the headings give {} no status, and {}",
+                entry.lines.0,
+                excerpt(&entry.id),
+                // What is right for this type alone may be wrong for the next.
+                if lacking.len() == 1 {
+                    not_a_status(own_type, status)
+                } else {
+                    format!(
+                        "`{}` is not a status of the type `{}`. {}",
+                        excerpt(status),
+                        own_type.name,
+                        how_to_give_a_status(&lacking, level)
+                    )
+                }
+            ));
+        }
+        entry.status = Some(status.to_owned());
+    }
+    Ok(!lacking.is_empty())
+}
+
+/// Whether a file with the ID of an entry has the text that the entry would get there,
+/// whatever its fields say: somebody may have added `paths`, or changed the status. Git
+/// may have changed the ends of the lines. Where there is no text, only the title can
+/// tell.
+fn is_text_of(repo: &Repo, file: &FilePath, entry: &Entry, mover: &Mover) -> bool {
+    let contents = repo.read(file).ok();
+    let Some(contents) = contents.and_then(|own| String::from_utf8(own).ok()) else {
+        return false;
+    };
+    let Some(document) = frontmatter::split(&contents) else {
+        return false;
+    };
+    let plain = |text: &str| {
+        let text = text.replace("\r\n", "\n");
+        // A carriage return alone at the end got a new line after it.
+        text.trim_matches(['\n', '\r']).to_owned()
+    };
+    let text = plain(&mover.move_to(entry, file).text);
+    let has_title = || {
+        let fields = document.fields().unwrap_or_default();
+        let mut titles = fields.iter().filter(|own| own.name == "title");
+        titles.any(|own| own.node.texts().eq([entry.title.text.as_str()]))
+    };
+    plain(document.body()) == text && (!text.is_empty() || has_title())
+}
+
+/// Finds out why there can be no new file at a path.
+fn explain_blocked(repo: &Repo, path: &FilePath) -> Option<Clash> {
+    if let Some(reason) = repo.explain_folder(path) {
+        return Some(Clash::BlockedFolder(reason));
+    }
+    match repo.locate(path) {
+        Err(ReadError::Missing) => None,
+        Err(error) => Some(Clash::Blocked(error.explain().0)),
+        Ok(_) => Some(Clash::Blocked("it exists already".to_owned())),
+    }
 }
 
 /// Finds the log that a path leads to, and reads its text.
@@ -241,21 +363,27 @@ fn without_status<'t, 'e>(
     (types.collect(), level)
 }
 
-/// The first file with each ID, whether or not it can be read as a record.
-fn files_by_id(records: &Records) -> HashMap<&str, &FilePath> {
+/// The files with each ID, whether or not they can be read as records.
+fn files_by_id(records: &Records) -> HashMap<&str, Vec<&FilePath>> {
     let others = records.unreadable().iter().chain(records.doubtful());
     let others = others.filter_map(|own| Some((own.id.as_deref()?, &own.file)));
     let usable = records.all().iter().map(|own| (own.id.as_str(), &own.file));
-    let mut files = HashMap::new();
+    let mut files: HashMap<_, Vec<_>> = HashMap::new();
     for (id, file) in usable.chain(others) {
-        files.entry(id).or_insert(file);
+        files.entry(id).or_default().push(file);
     }
     files
 }
 
-/// The file that an entry would become. Until it has a status, it gets the longest one
-/// of its type, so that the size is never too low.
-fn contents(entry: &Entry, own_type: &RecordType, log: &str) -> Result<String, String> {
+/// The file that an entry would become, with this text, and with this at the end of the
+/// other lines. Until it has a status, it gets the longest one of its type, so that the
+/// size is never too low.
+fn contents(
+    entry: &Entry,
+    own_type: &RecordType,
+    text: &str,
+    line_end: &str,
+) -> Result<String, String> {
     let all = own_type.statuses.iter().map(|(_, own)| own.as_str());
     let longest = all.max_by_key(|own| own.len()).unwrap_or_default();
     let mut fields = vec![
@@ -268,12 +396,7 @@ fn contents(entry: &Entry, own_type: &RecordType, log: &str) -> Result<String, S
     ];
     let date = entry.date.as_deref();
     fields.extend(date.map(|date| ("date", Content::Date(date))));
-    let mut body = String::new();
-    for part in &entry.body {
-        body.push_str(&part.before);
-        body.push_str(&log[part.range.clone()]);
-    }
-    frontmatter::write(&fields, &body).map_err(|name| {
+    frontmatter::write_exactly(&fields, text, line_end).map_err(|name| {
         format!(
             "the {name} of {} has something that YAML cannot hold, such as an unusual character. \
              Write it without that.",
@@ -371,11 +494,14 @@ mod tests {
             let config = Config::load(&repo).unwrap();
             let mut split = Split::new(&log, config.record_types());
             assert!(split.entries.len() >= 5);
+            let log_path = FilePath::from_the_top(Path::new("log.md"));
+            let mover = Mover::new(&log_path, &log, std::iter::empty());
             for entry in &mut split.entries {
                 let own_type = &config.record_types()[entry.record_type];
                 entry.status.get_or_insert("open".to_owned());
-                let text = contents(entry, own_type, &log).unwrap();
                 let path = path_for(own_type, &entry.id, &entry.title.text);
+                let body = mover.move_to(entry, &path).text;
+                let text = contents(entry, own_type, &body, "\n").unwrap();
                 let full = folder.path().join(path.as_ref());
                 std::fs::create_dir_all(full.parent().unwrap()).unwrap();
                 std::fs::write(&full, &text).unwrap();

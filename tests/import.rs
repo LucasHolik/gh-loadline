@@ -69,6 +69,8 @@ In no record, so only in the log:
 
 The headings of the log and its sections, and what separates entries, are in no record either \
                     (lines 1, 5, 9, 17).
+
+To write the records, add --write to the same command.
 ";
     assert_eq!(preview(log, &[], &[]), expected);
     // The sizes ignore the line endings too.
@@ -87,6 +89,8 @@ edge-case, handled: 2 in docs/edge-cases
 
 In no record, so only in the log:
   line 5: After.
+
+To write the records, add --write to the same command.
 ";
     assert_eq!(preview(log, &[], &["--status", "handled"]), expected);
 }
@@ -319,9 +323,10 @@ fn an_id_that_a_file_has_already_is_named_with_the_file() {
     let found = preview(log, &more, &[]);
     for number in 1..4 {
         let expected = format!(
-            "D-00{number} on line {} is the ID of docs/decisions/D-00{number}-x.md already. If they \
-             are the same, remove one of them. If not, give the entry another ID in the log, and \
-             correct what cites it.\n",
+            "D-00{number} on line {} is the ID of docs/decisions/D-00{number}-x.md already. If it was \
+             imported before, that file has all of its text, and only the file has changed since, \
+             remove the entry from the log. If the log is right, remove that file. If they are \
+             different things, give the entry another ID in the log, and correct what cites it.\n",
             number + 1
         );
         assert_has(&found, &[&expected]);
@@ -437,6 +442,148 @@ fn ids_in_one_kind_of_place_share_a_line() {
         named.join(", ")
     );
     assert_has(&preview(&log, &[], &[]), &[&expected]);
+}
+
+/// Somebody deletes the log in the end, so all words in it that no record has are shown,
+/// and not only counted among the headings.
+#[test]
+fn text_that_markdown_reads_as_a_heading_is_named() {
+    let log = "\
+# Log
+
+## Closed
+
+### D-001. Use Git
+
+We chose Git because it is there,
+and everybody knows it.
+---
+
+### D-002. Use make
+
+Run this:
+# make install
+
+## Storage
+
+### D-003. C
+";
+    let more = "
+In no record, so only in the log:
+  lines 7-9, read as a heading: We chose Git because it is there,
+  line 14: # make install
+  line 16: ## Storage
+  Markdown reads text as a heading if a line such as `---` is right below it. A blank line above \
+                that line makes it text again.
+
+The headings of the log and its sections, and what separates entries, are in no record either \
+                (lines 1, 3).
+";
+    // The heading above no longer counts, so this may be why there is no status.
+    let hint = "2 entries have no status, because the headings above do not name one. The text on \
+                lines 7-8 counts as a heading above D-002, because of line 9. If it is none, a blank \
+                line above line 9 makes it text again. Give all of them one";
+    for eol in ["\n", "\r\n"] {
+        let found = preview(&log.replace('\n', eol), &[], &[]);
+        assert_has(&found, &[more, hint]);
+        // The way out works.
+        let found = preview(
+            &log.replace("\n---", "\n\n---").replace('\n', eol),
+            &[],
+            &[],
+        );
+        assert_lacks(
+            &found,
+            &["read as", "reads text as", "We chose Git", "counts as"],
+        );
+        assert_has(&found, &["(lines 1, 3, 10)", "decision, accepted: 2"]);
+    }
+}
+
+/// An underlined title or status is what it looks like.
+#[test]
+fn an_underlined_heading_of_the_log_is_no_text() {
+    let log =
+        "Decisions\n===\n\nClosed\n------\n\n### D-001. A\n\nStorage\n-------\n\n### D-002. B\n";
+    let found = preview(log, &[], &[]);
+    let expected = [
+        "In no record, so only in the log:\n  lines 9-10, read as a heading: Storage\n  Markdown",
+        "(lines 1, 4).",
+        "The text on line 9 counts as a heading above D-002, because of line 10.",
+    ];
+    assert_has(&found, &expected);
+    // More than one line is no title.
+    let found = preview(&format!("We chose\nthis.\n===\n\n{log}"), &[], &[]);
+    let expected = "log:\n  lines 1-3, read as a heading: We chose\n  lines 5-6, read as a heading: \
+                    Decisions\n";
+    assert_has(&found, &[expected]);
+    // One with several IDs may be to blame too.
+    let log = "## Closed\n\n### D-001. A\n\nD-002 and D-003 are alike.\n---\n\n### D-002. B\n";
+    let found = preview(log, &[], &[]);
+    let expected = "The text on line 5 counts as a heading above D-002, because of line 6.";
+    assert_has(&found, &[expected, "D-002 and D-003 are alike."]);
+    // It is not to blame for an entry that is not below it.
+    let log = "We chose\nthis.\n===\n\n## Open\n\n### D-001. A\n\n# More\n\n### D-002. B\n";
+    let found = preview(log, &[], &[]);
+    assert_has(&found, &["1 entry has no status", "do not name one. Give"]);
+    assert_lacks(&found, &["counts as a heading"]);
+}
+
+/// Only two levels of headings can be underlined, so such a log has others too. Nothing is
+/// odd about it as long as those of one kind look the same.
+#[test]
+fn a_log_with_underlined_entries_or_sections_is_no_problem() {
+    for (log, expected) in [
+        (
+            "Bugs\n====\n\nOpen\n----\n\n### B-001. A\n\nFixed\n-----\n\n### B-002. B\n",
+            ["bug, open: 1", "bug, fixed: 1"],
+        ),
+        // A section in one with a status, and what is no section at all.
+        (
+            "Open\n===\n\n#### B-001. A\n\n##### Fixed\n\n## Fixed\n\n#### B-002. B\n",
+            ["bug, open: 1", "bug, fixed: 1"],
+        ),
+        // Entries, with a list of them, a mention and a heading in one.
+        (
+            "# Open\n\n- B-001: A\n- B-002: B\n\nB-001. A\n---\n\n### B-002 is alike\n\n### B-001 \
+             again\n\nB-002. B\n---\n\nText.\n",
+            ["bug, open: 2", "B-002-b.md: B"],
+        ),
+    ] {
+        let found = preview(log, &[], &[]);
+        assert_has(&found, &expected);
+        assert_lacks(&found, &["To settle"]);
+    }
+}
+
+/// Only the first heading of all, on the first level, says nothing but what the log is.
+#[test]
+fn only_a_heading_at_the_top_is_the_title_of_the_log() {
+    let entry = "\n\n## Open\n\n### B-001. A\n";
+    for (log, expected) in [
+        (format!("## Notes{entry}"), "line 1: ## Notes"),
+        (
+            format!("Text.\n\n# Notes{entry}"),
+            "line 1: Text.\n  line 3: # Notes",
+        ),
+        (format!("# Log\n\n# Notes{entry}"), "line 3: # Notes"),
+        // Nothing but an entry is above it.
+        ("### B-001. A\n# make".to_owned(), "line 2: # make"),
+    ] {
+        let expected = format!("In no record, so only in the log:\n  {expected}\n");
+        assert_has(&preview(&log, &[], &[]), &[&expected]);
+    }
+    for log in ["# Notes", "---\na: b\n---\n\n# Notes"] {
+        assert_lacks(&preview(&format!("{log}{entry}"), &[], &[]), &["# Notes"]);
+    }
+}
+
+/// What a log starts with may only look like frontmatter.
+#[test]
+fn text_between_two_lines_at_the_start_is_named() {
+    let log = "---\n\nOur team decided all of this.\n\n---\n\n## Open\n\n### D-001. A\n";
+    let expected = "log:\n  lines 1-5, the frontmatter: Our team decided all of this.\n\n";
+    assert_has(&preview(log, &[], &[]), &[expected]);
 }
 
 /// Records that cannot be seen may have the ID of an entry.
@@ -690,15 +837,15 @@ fn hostile_logs_are_read_quickly() {
 }
 
 #[test]
-fn the_help_shows_what_an_entry_is_and_does_not_promise_to_write() {
+fn the_help_shows_what_an_entry_is_and_how_to_write() {
     let sandbox = Sandbox::new();
     let run = import(&sandbox, &sandbox.path(""), &["--help"]);
     let expected = [
         "### D-012. Title",
         "- **E-073. Title.** Text",
         "--status",
+        "--write",
         "Exit codes: 0",
     ];
     assert_has(&run.stdout, &expected);
-    assert_lacks(&run.stdout, &["--write"]);
 }

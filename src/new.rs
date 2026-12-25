@@ -116,7 +116,7 @@ pub fn create(
         finding.kind() == Kind::CitationMissingElsewhere
     };
     let before = check::run(repo, config, records, false);
-    let found = writing::write(repo, &before, &target, &changes, is_known)?;
+    let found = writing::write(repo, &before, &[target], &changes, is_known)?;
 
     let mut notes = template.notes;
     // A new error says enough, and that there is something to do.

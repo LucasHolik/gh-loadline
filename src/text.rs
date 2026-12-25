@@ -112,6 +112,14 @@ pub fn excerpt(text: &str) -> String {
     printable(&start)
 }
 
+/// A command that finds a text in every file, in backticks. Nothing if it has characters
+/// that matter to a shell, because people paste it into one.
+pub fn how_to_find(text: &str) -> Option<String> {
+    let is_plain = |letter: char| letter.is_alphanumeric() || "-_.".contains(letter);
+    let is_plain = !text.starts_with('-') && text.chars().all(is_plain);
+    is_plain.then(|| format!("`git grep --untracked -nF {text}`"))
+}
+
 /// The choice that an unknown word was probably meant to be: the same in other
 /// letter case, or with one or two mistakes.
 pub fn nearest<'a>(unknown: &str, choices: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {

@@ -17,7 +17,7 @@ use crate::markdown::{Link, Markdown, holds};
 use crate::next_id::{self, digits_at_start};
 use crate::records::{Record, Records};
 use crate::repo::{Change, FilePath, ReadError, Repo};
-use crate::text::{Lines, count, excerpt, list_at_most, list_in_words};
+use crate::text::{Lines, count, excerpt, how_to_find, list_at_most, list_in_words};
 use crate::tokens;
 use crate::writing::{self, Target, Written};
 
@@ -86,7 +86,7 @@ pub fn renumber(
         new: &new,
     };
     let before = check::run(repo, config, records, false);
-    let found = writing::write(repo, &before, &target, &[change], is_known)?;
+    let found = writing::write(repo, &before, &[target], &[change], is_known)?;
 
     let mut notes: Vec<_> = next
         .follows
@@ -304,19 +304,13 @@ impl Mentions {
 
     fn describe(&self, id: &str, new_id: &str, from: &FilePath, to: &FilePath) -> String {
         let mut text = format!("{from} is now {to}");
-        let command = |pattern: &str| {
-            // People paste this into a shell, to which other characters may matter.
-            let is_plain = |letter: char| letter.is_alphanumeric() || "-_.".contains(letter);
-            let is_plain = !pattern.starts_with('-') && pattern.chars().all(is_plain);
-            is_plain.then(|| format!("`git grep --untracked -nF {pattern}`"))
-        };
         if !self.dead.is_empty() {
             let _ = write!(
                 text,
                 "\n\nThese lead to the old name, where there is nothing now. Change them:"
             );
             let name = from.as_ref().file_name().unwrap_or_default();
-            add_list(&mut text, &self.dead, command(&name.to_string_lossy()));
+            add_list(&mut text, &self.dead, how_to_find(&name.to_string_lossy()));
         }
         if self.unclear.is_empty() {
             let else_ = if self.dead.is_empty() { "" } else { " else" };
@@ -327,7 +321,7 @@ impl Mentions {
                 "\n\nThese cite {id}, which another record still has. Change those that mean this \
                  one to {new_id}:"
             );
-            add_list(&mut text, &self.unclear, command(id));
+            add_list(&mut text, &self.unclear, how_to_find(id));
         }
         text
     }

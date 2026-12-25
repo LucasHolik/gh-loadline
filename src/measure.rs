@@ -2,8 +2,9 @@
 
 use std::cmp::Ordering;
 
-use crate::config::{Config, Limit};
+use crate::config::{Config, DEFAULT_RECORD_LIMIT, Limit};
 use crate::entry;
+use crate::frontmatter;
 use crate::imports::{Imports, Load};
 use crate::json::Value;
 use crate::layout;
@@ -35,6 +36,25 @@ pub struct Measured {
 /// records.
 pub fn limit_for(config: &Config, records: &Records, path: &FilePath) -> Option<Limit> {
     config.limit_for(path).or_else(|| records.limit_for(path))
+}
+
+/// The limit in tokens that a record will have at a path where there is no file yet,
+/// once records are checked.
+pub fn limit_for_new_record(config: &Config, path: &FilePath) -> usize {
+    let own = config.limit_for_new(path).map(|own| own.tokens);
+    own.or(config.record_limit())
+        .unwrap_or(DEFAULT_RECORD_LIMIT)
+}
+
+/// Whether the baseline has an entry for the path of a new record that does not allow it
+/// these contents. An entry no greater than the limit allows nothing.
+pub fn outgrows_baseline(config: &Config, path: &FilePath, contents: &str) -> bool {
+    let entry = config.baseline().and_then(|own| own.tokens_for(path));
+    let body = frontmatter::split(contents).map_or(contents, |own| own.body());
+    let tokens = tokens::estimate(contents.as_bytes());
+    let counted = without_frontmatter(tokens, tokens - tokens::estimate(body.as_bytes()));
+    let limit = limit_for_new_record(config, path);
+    entry.is_some_and(|entry| tokens > limit && (entry <= limit || counted > entry))
 }
 
 /// Goes through every file that has a limit, in the order of their paths, with that
@@ -104,7 +124,11 @@ pub fn counted(records: &Records, path: &FilePath, tokens: usize) -> usize {
     if entry::is_entry(path) {
         return tokens;
     }
-    tokens - records.frontmatter_tokens(path).min(MOST_NOT_COUNTED)
+    without_frontmatter(tokens, records.frontmatter_tokens(path))
+}
+
+fn without_frontmatter(tokens: usize, frontmatter: usize) -> usize {
+    tokens - frontmatter.min(MOST_NOT_COUNTED)
 }
 
 impl Measured {
