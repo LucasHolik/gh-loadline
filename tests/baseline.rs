@@ -599,6 +599,59 @@ mod checking {
         assert_eq!(offered(&sandbox, &repo).as_deref(), Some(new));
     }
 
+    /// D-041. The size does not tell them apart, and the other one has the old ID.
+    #[test]
+    fn a_renumbered_record_is_named_and_not_one_of_the_same_size_with_its_old_id() {
+        let sandbox = Sandbox::new();
+        let old = "docs/decisions/D-007-foo.md";
+        for entry in [2_011, 2_040] {
+            let files = [
+                RECORDS,
+                (old, &*decision("D-007", 2_011)),
+                ("docs/decisions/D-007-bar.md", &decision("D-007", 2_068)),
+            ];
+            let repo = repo(&sandbox, &files, &format!("\"{old}\" = {entry}\n"));
+            let renumber = run(&mut sandbox.loadline(&repo, &["renumber", old]));
+            assert_eq!(renumber.code, Some(0), "{renumber:?}");
+            let expected = Some("docs/decisions/D-008-foo.md");
+            assert_eq!(offered(&sandbox, &repo).as_deref(), expected, "{entry}");
+            fs::remove_dir_all(&repo).unwrap();
+        }
+    }
+
+    /// What follows the ID is only the ending then, which all of them have.
+    #[test]
+    fn records_without_a_title_in_their_names_are_not_offered_for_each_other() {
+        let sandbox = Sandbox::new();
+        let new = "docs/decisions/D-009.md";
+        let files = [RECORDS, (new, &*decision("D-009", 2_000))];
+        let repo = repo(&sandbox, &files, "\"docs/decisions/D-007.md\" = 2000\n");
+        assert_eq!(offered(&sandbox, &repo), None);
+        // It is one that would be offered.
+        write(&repo, FILE, baseline("\"docs/adr/D-009.md\" = 2000\n"));
+        assert_eq!(offered(&sandbox, &repo).as_deref(), Some(new));
+    }
+
+    /// The first has exactly its size. The second is only about as large, and must not get
+    /// it as well.
+    #[test]
+    fn a_file_of_exactly_the_same_size_is_offered_only_once() {
+        let sandbox = Sandbox::new();
+        let files = [("web/AGENTS.md", &*text(5_000))];
+        let entries = "\"a/AGENTS.md\" = 5000\n\"b/AGENTS.md\" = 5100\n";
+        let repo = repo(&sandbox, &files, entries);
+        let gone = "is gone, but still has an entry.";
+        assert_says(
+            &check(&sandbox, &repo).stdout,
+            &[
+                &format!("a/AGENTS.md {gone} If web/AGENTS.md is the same file"),
+                &format!("b/AGENTS.md {gone} Run `loadline baseline`"),
+            ],
+        );
+        write(&repo, FILE, baseline("\"b/AGENTS.md\" = 5100\n"));
+        assert_eq!(offered(&sandbox, &repo).as_deref(), Some("web/AGENTS.md"));
+    }
+
     /// The second entry has only the size in common with it, but would be offered it if
     /// the first had not been.
     #[test]
@@ -1187,6 +1240,22 @@ mod records {
                 "(estimated, 1 file in the baseline)\n",
             ],
         );
+    }
+
+    /// It cannot be the one that is gone, because both were there at the same time.
+    #[test]
+    fn without_a_table_one_with_an_entry_is_not_offered() {
+        let sandbox = Sandbox::new();
+        let new = "docs/decisions/D-002-new.md";
+        let old = "\"docs/decisions/D-002-old.md\" = 2000\n";
+        let files = [(new, &*decision("D-002", 2_000))];
+        let repo = repo(&sandbox, &files, &format!("{old}\"{new}\" = 2000\n"));
+        let offer = format!("If {new} is the same file");
+        let report = check(&sandbox, &repo).stdout;
+        assert_says(&report, &["D-002-old.md is gone, but still has an entry."]);
+        assert!(!report.contains(&offer), "{report}");
+        write(&repo, FILE, baseline(old));
+        assert_says(&check(&sandbox, &repo).stdout, &[&offer]);
     }
 
     /// The names of records in the baseline say nothing about what cites them.
