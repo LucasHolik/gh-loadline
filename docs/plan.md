@@ -16,7 +16,7 @@ Tests with a time bound must leave room for the Intel macOS runner (B-002).
 
 - A file `loadline-baseline.toml` next to `loadline.toml`, with the tokens of each file over its limit. Only `config.rs`, or a child of it, knows its format. A separate file keeps generated numbers away from what people write. It covers records over their limit too.
 - `check`: a file in the baseline fails only if it is larger than its entry, and is counted in the last line, so that nobody forgets it. An entry that is no longer needed, or whose file is gone, is a warning that names `loadline baseline`. Entry files count with their imports, as everywhere.
-- **Files that load each other (D-025)**: each file over its limit has an entry of its own, so CLAUDE.md with `@AGENTS.md` has one next to that of AGENTS.md. If both grow, only AGENTS.md gets an error, as now. A file without an entry whose import is excused gets its own error, because nothing else reports it. `repeats.rs` decides this, and `measure.rs` has the sizes.
+- **Files that load each other (D-025)**: each file over its limit has an entry of its own, so CLAUDE.md with `@AGENTS.md` has one next to that of AGENTS.md. If both grow, only AGENTS.md gets an error, as now, unless the text of CLAUDE.md is over the limit by itself. A file without an entry whose import is excused gets its own error, because nothing else reports it. `repeats.rs` decides this, and `measure.rs` has the sizes.
 - `loadline baseline` lowers entries and removes those that are no longer needed. It never raises or adds one. Raising one means editing the file by hand, which shows up in review. It has no `--json`, like the other commands that write.
 - `status` shows files in the baseline with both numbers.
 - New kinds of finding, and a field in the JSON of `files`, because the ones that exist keep their meaning (D-020).
@@ -61,7 +61,7 @@ Tests with a time bound must leave room for the Intel macOS runner (B-002).
 - `--write` creates the records with `Repo::write`, all or none. It writes nothing while an entry has no status, and names those entries and `--status`. Text that belongs to no entry does not stop it, and is listed. `writing::write` handles one record today (`Target`), and has to be generalised. The original is never deleted or changed: the output says what to do with it, because until then its IDs are in two places (E-082).
 - Refuses if a record would have an ID that another one has, unless it is the same entry imported before, so that running it twice is safe.
 - Links in an entry are relative to the log. In the record they would break, so they are corrected, and each correction is listed. `links.rs` finds them.
-- Says afterwards what `check` finds, and that a `[records]` table turns the checks on. Records over 1,500 tokens are named with their size: shorten them, or run `init` afterwards, which puts them in the baseline.
+- Says afterwards what `check` finds, and that a `[records]` table turns the checks on. Records over 1,500 tokens are named with their size. If there is a baseline, `--write` adds an entry for each one that it created, because the text was there before. If there is none, `init` writes one later.
 
 **Tests**: running it twice, a failure half way, relative links and images, thousands of records, and that text is the same byte for byte apart from links.
 
@@ -78,15 +78,16 @@ Tests with a time bound must leave room for the Intel macOS runner (B-002).
 **Changes**
 
 - `loadline init` writes `loadline.toml` if there is none, one marked block of about ten lines in AGENTS.md, CLAUDE.md with `@AGENTS.md` if there is none, and the baseline. It is safe to run twice, never changes a person's text, and has `--dry-run`, which prints the same report.
-- **A baseline that exists** is not written anew, so `init` is no way round a limit. The one exception: if updating the block makes a file larger, its entry rises, or appears, by no more than the block grew, and the output says so.
-- **The `[records]` table** is written if the repository has no records yet, because nothing can fail then, or if `check` passes with it apart from length. Otherwise the output says how many errors it would bring, and how to add it. So `import` first and `init` second needs no edit by hand, and the other order works too.
+- **The baseline is always written, even with no entries**, so that its presence says that `init` ran. One that exists is not written anew, so `init` is no way round a limit. The only entries that a second run may add or raise are for what it wrote itself: the block, by no more than it grew, and a CLAUDE.md that it created. The output says so.
+- **The `[records]` table** is written only in a new `loadline.toml`, and only if `check` with it finds no error apart from length. Even a repository without records can fail, for example with a broken link in AGENTS.md. It is not written either if a document cites IDs that no record has, because `check` would pass only until the first record exists (E-082): that is a log to `import` first. In each case, and with a `loadline.toml` that exists, the output says why, and prints the table to add.
 - The block tells agents to run `context` before changing code, `check` before committing, `new` to record something, and never to raise a limit without a person's agreement. It is updated between its marks only, and refused with an explanation if a mark is missing or doubled.
 - The first draft of the block is measured against the limit of AGENTS.md. If adding it takes the file over, the new baseline has the size with the block, and the output says so.
 - Suggests the alias of the specification without setting it, and paths work through it from a subfolder (E-103).
+- `docs/spec.md` is brought up to date: which entries `init` and `import` may add, `--status`, and the table.
 
 **Tests**: an empty repository, one with everything already there, AGENTS.md that is a symlink to CLAUDE.md and the other way round, CRLF, a block that somebody edited, running it twice, a block that has grown between two runs, a file that went over its limit between them, before and after `import`, and `--dry-run` that changes nothing.
 
-**Acceptance criteria**: `check` passes straight after, in any repository that has no mistakes other than length.
+**Acceptance criteria**: in a repository without a baseline, `check` passes straight after if it had no errors other than length before. With one, `init` causes no new error, and hides none. `import` and `init` can be run in either order.
 
 **Existing tests affected**: none.
 
