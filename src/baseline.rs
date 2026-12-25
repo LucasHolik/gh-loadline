@@ -1,7 +1,9 @@
 //! Compares the baseline with the files as they are now, for `check`, and holds the
 //! `baseline` command, which lowers it.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+mod renamed;
+
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -15,12 +17,11 @@ use crate::records::Records;
 use crate::repo::{FilePath, ReadError, Repo};
 use crate::text::{count, list_in_words, thousands};
 use crate::writing::{self, Written};
+use renamed::{Gone, New};
 
 /// The most entries that a list of the command names.
 const MOST_LISTED: usize = 30;
 const MOST_NOTES: usize = 10;
-/// How many names at the end of a path are compared to find a file that was moved.
-const MOST_NAMES: usize = 3;
 
 /// Every entry of the baseline, with what became of its file.
 pub struct Review<'c> {
@@ -39,9 +40,27 @@ enum State {
     /// starts with its path.
     NotNeeded { reason: String, is_checked: bool },
     /// Another file may be the same one with a new name. No two entries have the same.
-    Gone(Option<FilePath>),
+    Gone(Option<NewName>),
     /// Nobody can tell now. The reason starts with "it".
     Unknown(String),
+}
+
+/// The file that one that is gone probably is now.
+struct NewName {
+    path: FilePath,
+    /// How many tokens it has more than the entry allows.
+    grown_by: usize,
+}
+
+impl NewName {
+    /// What is left to do once the entry has the new path, to go on with a sentence.
+    fn explain_growth(&self) -> String {
+        if self.grown_by == 0 {
+            return String::new();
+        }
+        let tokens = count(self.grown_by, "token");
+        format!(" Because it has grown since, it also has to lose {tokens}.")
+    }
 }
 
 /// Compares every entry with its file. `measured` has the files with a limit whose
@@ -111,62 +130,63 @@ pub fn review<'c>(
         }
     }
 
-    let over = measured.iter().filter(|own| own.is_over());
-    let over = over.filter(|own| baseline.tokens_for(&own.path).is_none());
-    let counted = |path: &FilePath, tokens| measure::counted(records, path, tokens);
-    let over = over.map(|own| (counted(&own.path, own.tokens), own.path.clone()));
-    let mut without_entry: Vec<_> = over.collect();
-    if config.record_limit().is_none() {
-        let records = records.all().iter().filter_map(|own| {
-            let tokens = records.tokens(&own.file)?;
-            let has_none = baseline.tokens_for(&own.file).is_none()
-                && measure::limit_for(config, records, &own.file).is_none();
-            (tokens > DEFAULT_RECORD_LIMIT && has_none)
-                .then(|| (counted(&own.file, tokens), own.file.clone()))
-        });
-        without_entry.extend(records);
-    }
-    without_entry.sort();
-    find_new_names(&mut entries, &without_entry);
+    find_new_names(config, records, measured, &mut entries);
     Some(Review { entries })
 }
 
-/// Finds the file that each one that is gone may be now, among those over their limits
-/// without an entry. These have the tokens that an entry is compared with, the
-/// smallest first. A folder that got another name has many files that are gone, so one
-/// whose path ends in the same way comes first. Among several, the largest that the
-/// entry allows is the best guess.
-fn find_new_names(entries: &mut [(&BaselineEntry, State)], without_entry: &[(usize, FilePath)]) {
-    fn last_names(path: &FilePath, number: usize) -> &Path {
-        let path = path.as_ref();
-        let above = path.ancestors().nth(number);
-        above.map_or(path, |above| path.strip_prefix(above).unwrap_or(path))
+/// Finds the file that each one that is gone may be now, among those that are over their
+/// limits without an entry.
+fn find_new_names(
+    config: &Config,
+    records: &Records,
+    measured: &[Measured],
+    entries: &mut [(&BaselineEntry, State)],
+) {
+    let mut gone = Vec::new();
+    let mut states = Vec::new();
+    for (BaselineEntry { path, tokens, .. }, state) in entries {
+        if let State::Gone(new) = state {
+            let tokens = *tokens;
+            gone.push(Gone { path, tokens });
+            states.push(new);
+        }
     }
-    let mut is_taken = vec![false; without_entry.len()];
-    // With no names to compare, only the sizes count.
-    for number in (0..=MOST_NAMES).rev() {
-        // The positions of the files that no entry has yet.
-        let mut free: HashMap<&Path, BTreeSet<usize>> = HashMap::new();
-        for (index, (_, path)) in without_entry.iter().enumerate() {
-            if !is_taken[index] {
-                let same = free.entry(last_names(path, number)).or_default();
-                same.insert(index);
+    if gone.is_empty() {
+        return;
+    }
+    let has_entry = |path: &FilePath| {
+        config
+            .baseline()
+            .is_some_and(|own| own.tokens_for(path).is_some())
+    };
+    let new = |path: &FilePath, tokens, limit| New {
+        path: path.clone(),
+        tokens,
+        limit,
+    };
+    let over = measured.iter().filter(|own| own.is_over());
+    let over = over.map(|own| new(&own.path, own.tokens, own.limit));
+    let mut without_entry: Vec<_> = over.filter(|own| !has_entry(&own.path)).collect();
+    if config.record_limit().is_none() {
+        let records = records.all().iter().filter_map(|own| {
+            let tokens = records.tokens(&own.file)?;
+            let has_none =
+                !has_entry(&own.file) && measure::limit_for(config, records, &own.file).is_none();
+            (tokens > DEFAULT_RECORD_LIMIT && has_none)
+                .then(|| new(&own.file, tokens, DEFAULT_RECORD_LIMIT))
+        });
+        without_entry.extend(records);
+    }
+    let found = renamed::find(config, records, &gone, &without_entry);
+    for ((state, old), now) in states.into_iter().zip(&gone).zip(found) {
+        *state = now.map(|now| {
+            let now = &without_entry[now];
+            NewName {
+                path: now.path.clone(),
+                grown_by: measure::counted(records, &now.path, now.tokens)
+                    .saturating_sub(old.tokens),
             }
-        }
-        for (entry, state) in &mut *entries {
-            let State::Gone(new @ None) = state else {
-                continue;
-            };
-            let Some(same) = free.get_mut(last_names(&entry.path, number)) else {
-                continue;
-            };
-            let end = without_entry.partition_point(|&(tokens, _)| tokens <= entry.tokens);
-            if let Some(index) = same.range(..end).next_back().copied() {
-                same.remove(&index);
-                is_taken[index] = true;
-                *new = Some(without_entry[index].1.clone());
-            }
-        }
+        });
     }
 }
 
@@ -282,9 +302,11 @@ impl Review<'_> {
                     let message = format!("{place}: {path} is gone, but still has an entry.");
                     let next_step = match new {
                         Some(new) => format!(
-                            "If {new} is the same file with another name, change the path in this \
-                             line to that, and keep the number. Otherwise, run `loadline \
-                             baseline`, which removes the entry."
+                            "If {} is the same file with another name, change the path in this \
+                             line to that, and keep the number.{} Otherwise, run `loadline \
+                             baseline`, which removes the entry.",
+                            new.path,
+                            new.explain_growth()
                         ),
                         None => remove.to_owned(),
                     };
@@ -295,6 +317,23 @@ impl Review<'_> {
             Some(finding.in_file(BASELINE_FILE).on_line(*line))
         });
         findings.collect()
+    }
+
+    /// For the error about a file that probably had another name when its entry was
+    /// written: what to do before it is shortened, by its path.
+    pub fn renamed(&self) -> HashMap<&FilePath, String> {
+        let renamed = self.entries.iter().filter_map(|(entry, state)| {
+            let State::Gone(Some(new)) = state else {
+                return None;
+            };
+            let advice = format!(
+                "If {} is {} with another name, first change the path on line {} of \
+                 {BASELINE_FILE}, as the warning about that line says.",
+                new.path, entry.path, entry.line
+            );
+            Some((&new.path, advice))
+        });
+        renamed.collect()
     }
 
     /// How many files that `check` measures are smaller than their entries, but still
@@ -362,10 +401,12 @@ pub fn lower(repo: &Repo, config: &Config, records: &Records) -> Result<Written,
             State::Gone(new) => {
                 renamed.extend(new.as_ref().map(|new| {
                     format!(
-                        "note: {path} is gone, and {new} is over its limit without an entry. If \
+                        "note: {path} is gone, and {} is over its limit without an entry. If \
                          it is the same file with another name, add a line for it to \
-                         {BASELINE_FILE} with the old number, {}.",
-                        entry.tokens
+                         {BASELINE_FILE} with the old number, {}.{}",
+                        new.path,
+                        entry.tokens,
+                        new.explain_growth()
                     )
                 }));
                 remove("is gone")

@@ -341,7 +341,7 @@ mod checking {
             ("y/CLAUDE.md", &text(5_600)),
         ];
         let entries = "\"a/AGENTS.md\" = 7000\n\"b/AGENTS.md\" = 6500\n\
-                       \"b/GEMINI.md\" = 9000\n\"c/GEMINI.md\" = 9500\n\"GEMINI.md\" = 4500\n\
+                       \"b/GEMINI.md\" = 5600\n\"c/GEMINI.md\" = 9500\n\"GEMINI.md\" = 4500\n\
                        \"y/CLAUDE.md\" = 4000\n";
         let repo = repo(&sandbox, &files, entries);
         let run = check(&sandbox, &repo);
