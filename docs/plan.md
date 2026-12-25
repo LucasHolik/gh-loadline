@@ -8,7 +8,7 @@ Tests with a time bound must leave room for the Intel macOS runner (B-002).
 
 ## Part 1: the baseline
 
-**Status**: todo
+**Status**: in progress, on branch `phase-3-part1-baseline`, attempt 2 of 3, in review again
 
 **Goal**: a file that was too long before Loadline came may stay so, but not grow.
 
@@ -29,7 +29,7 @@ Tests with a time bound must leave room for the Intel macOS runner (B-002).
 
 ## Part 2: `import`, the preview
 
-**Status**: todo
+**Status**: in progress, on branch `phase-3-part2-import`, attempt 1 of 3
 
 **Goal**: say exactly which records a Markdown log would become, without writing anything.
 

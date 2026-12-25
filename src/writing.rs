@@ -1,6 +1,8 @@
 //! Writes a record for the commands that do so, and finds out what that did to the
 //! repository, so that no command leaves a new problem behind in silence.
 
+use std::fmt;
+
 use crate::check::{self, Report};
 use crate::config::Config;
 use crate::findings::{Finding, Findings, Kind};
@@ -14,6 +16,8 @@ pub struct Written {
     pub output: String,
     /// Lines for stderr that are safe to print, each with its severity.
     pub notes: Vec<String>,
+    /// Whether anything on disk is different now.
+    pub is_changed: bool,
 }
 
 /// A record as it will be once it is written.
@@ -58,13 +62,7 @@ pub fn write(
     // The record is written, so from here on nothing may be an error.
     let (repo, config) = match look_again() {
         Ok(found) => found,
-        Err(error) => {
-            let path = target.path;
-            return Ok(vec![format!(
-                "warning: {path} was written, but Loadline could not look at the repository \
-                 again. Run `loadline check`. {error}"
-            )]);
-        }
+        Err(error) => return Ok(vec![cannot_look_again(target.path, &error)]),
     };
     let records = Records::load(&repo, &config);
     let mut notes = Vec::new();
@@ -99,13 +97,38 @@ pub fn write(
         }
     }
     if !is_empty {
-        notes.push(format!(
-            "warning: this was written, but `loadline check` now finds what it did not find \
-             before:\n{}",
-            found.to_string().trim_end()
-        ));
+        notes.push(explain_new(&found));
     }
     Ok(notes)
+}
+
+/// Looks at the repository again after a file that is no record was written, and
+/// returns notes like those of `write`, given what `check` found until then.
+pub fn explain_after(before: &Report, path: &str) -> Option<String> {
+    let (repo, config) = match look_again() {
+        Ok(found) => found,
+        Err(error) => return Some(cannot_look_again(path, &error)),
+    };
+    let records = Records::load(&repo, &config);
+    let after = check::run(&repo, &config, &records, false);
+    let new = after.since(before, None);
+    let mut found = Findings::default();
+    new.iter().for_each(|&finding| found.add(finding.clone()));
+    (!new.is_empty()).then(|| explain_new(&found))
+}
+
+fn explain_new(found: &Findings) -> String {
+    format!(
+        "warning: this was written, but `loadline check` now finds what it did not find before:\n{}",
+        found.to_string().trim_end()
+    )
+}
+
+fn cannot_look_again(written: impl fmt::Display, error: &str) -> String {
+    format!(
+        "warning: {written} was written, but Loadline could not look at the repository again. Run \
+         `loadline check`. {error}"
+    )
 }
 
 fn look_again() -> Result<(Repo, Config), String> {

@@ -8,7 +8,7 @@ Every object starts with these:
 | --- | --- |
 | `version` | The version of this format, now 1. It changes only if a field or kind is removed or changes meaning. New ones may appear without it, so ignore any that you do not know. |
 | `status` | `passed`, `failed` if the exit code is 1, or `error` if the command could not run. |
-| `error` | Only with the status `error`, in place of everything below. It has a `message`, and for a mistake in `loadline.toml` also the `path` and usually the `line`. |
+| `error` | Only with the status `error`, in place of everything below. It has a `message`, and for a mistake in `loadline.toml` or `loadline-baseline.toml` also the `path` and usually the `line`. |
 
 Fields that do not apply are left out. A `path` is the real one, except that bytes that are not Unicode are replaced. A `message` has control characters replaced, so that it is safe to print, though one that quotes Git may have several lines.
 
@@ -16,14 +16,14 @@ Fields that do not apply are left out. A `path` is the real one, except that byt
 
 | Field | Meaning |
 | --- | --- |
-| `findings` | Each has a `severity`, a `kind`, a `message` and a `next_step`. Most have the `path` of the file to change. Those about a record or its folder, a link or a citation have the `line`, unless it is about something that is not there. Those about an import have the `import`, without the `@` or the punctuation after it, and those about a limit in `loadline.toml` have the `line`. One about a file over its limit may have `also_loaded_by`, the paths of the other files that it names. |
-| `files` | The `path`, `tokens`, `limit` and `import_count` of each file measured. `tokens` includes the imports. A file is left out if its size is unknown, because it cannot be read or something it imports is too large to read. `import_count` counts each file once, with those that imports lead to. |
+| `findings` | Each has a `severity`, a `kind`, a `message` and a `next_step`. Most have the `path` of the file to change. Those about a record or its folder, a link or a citation have the `line`, unless it is about something that is not there. Those about an import have the `import`, without the `@` or the punctuation after it, and those about a limit in `loadline.toml` or an entry of `loadline-baseline.toml` have the `line`. One about a file over its limit may have `also_loaded_by`, the paths of the other files that it names. |
+| `files` | The `path`, `tokens`, `limit` and `import_count` of each file measured. `tokens` includes the imports. A file is left out if its size is unknown, because it cannot be read or something it imports is too large to read. `import_count` counts each file once, with those that imports lead to. `baseline` is the size that `loadline-baseline.toml` lets the file keep, only if it is over its limit and the entry is above that limit. `counted_tokens` is the size that is compared with `baseline`, only for a record with a `baseline`, and only if it is not `tokens`: up to 250 tokens of the frontmatter of a record do not count. Such a file is an error if `counted_tokens`, or `tokens` if that is not there, is more than `baseline`. |
 | `binary_files_skipped` | How many binary files only a key with a wildcard matched. |
 
 | Severity | Kinds |
 | --- | --- |
-| `error` | `file-over-limit`, `file-too-large-to-read`, `file-unreadable`, `import-too-large-to-read`, `record-no-frontmatter`, `record-invalid-frontmatter`, `record-missing-field`, `record-invalid-field`, `record-wrong-name`, `record-wrong-folder`, `record-duplicate-id`, `record-supersedes-missing`, `record-supersedes-loop`, `record-not-superseded`, `record-superseded-by-none`, `pattern-matches-nothing`, `link-broken`, `citation-missing-in-document` |
-| `warning` | `import-missing`, `import-broken-link`, `import-backslash`, `import-too-deep`, `import-not-a-file`, `import-unreadable`, `limit-matches-nothing`, `limit-on-folder`, `config-ignored`, `record-title-cut`, `citation-missing-elsewhere`, `citation-superseded` |
+| `error` | `file-over-limit`, `file-over-baseline`, `file-too-large-to-read`, `file-unreadable`, `import-too-large-to-read`, `record-no-frontmatter`, `record-invalid-frontmatter`, `record-missing-field`, `record-invalid-field`, `record-wrong-name`, `record-wrong-folder`, `record-duplicate-id`, `record-supersedes-missing`, `record-supersedes-loop`, `record-not-superseded`, `record-superseded-by-none`, `pattern-matches-nothing`, `link-broken`, `citation-missing-in-document` |
+| `warning` | `import-missing`, `import-broken-link`, `import-backslash`, `import-too-deep`, `import-not-a-file`, `import-unreadable`, `limit-matches-nothing`, `limit-on-folder`, `config-ignored`, `baseline-not-needed`, `baseline-file-gone`, `baseline-ignored`, `record-title-cut`, `citation-missing-elsewhere`, `citation-superseded` |
 | `note` | `import-binary`, `import-from-home`, `import-from-outside`, `import-ignored`, `large-file`, `git-warning`, `record-not-checked`, `record-folder-empty`, `citations-not-checked` |
 
 ## `context`

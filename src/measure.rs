@@ -12,6 +12,11 @@ use crate::repo::{FilePath, ReadError, Repo};
 use crate::text::{count, thousands};
 use crate::tokens;
 
+/// The most tokens in the frontmatter of a record that do not count as growth. This is
+/// room for `paths` and another status, but not for text that would grow unseen: there
+/// is no other limit to what frontmatter may hold.
+pub const MOST_NOT_COUNTED: usize = 250;
+
 /// A file with its size, which includes imports if agents load them with it.
 #[derive(Clone)]
 pub struct Measured {
@@ -19,6 +24,11 @@ pub struct Measured {
     pub tokens: usize,
     pub imports: usize,
     pub limit: usize,
+    /// The most tokens that the baseline allows it, if it is over its limit and that
+    /// is more.
+    pub baseline: Option<usize>,
+    /// The tokens that are compared with that. See the function `counted`.
+    counted: usize,
 }
 
 /// The limit of a file. Any in the config, or its defaults, comes before that of all
@@ -45,7 +55,8 @@ pub fn all(
     })
 }
 
-fn load(
+/// What agents load along with a file that has this limit, as `all` gives it.
+pub fn load(
     repo: &Repo,
     records: &Records,
     imports: &mut Imports,
@@ -85,18 +96,55 @@ pub fn why_nothing(config: &Config) -> String {
     reason
 }
 
+/// The part of a file's size that must not grow, given all of it. The frontmatter of a
+/// record does not count, up to `MOST_NOT_COUNTED`, because adding `paths` to it or
+/// changing its status must not be a mistake. Agents load the whole of an entry file,
+/// whatever it starts with.
+pub fn counted(records: &Records, path: &FilePath, tokens: usize) -> usize {
+    if entry::is_entry(path) {
+        return tokens;
+    }
+    tokens - records.frontmatter_tokens(path).min(MOST_NOT_COUNTED)
+}
+
 impl Measured {
-    pub fn new(path: FilePath, limit: usize, load: &Load) -> Self {
+    pub fn new(
+        config: &Config,
+        records: &Records,
+        path: FilePath,
+        limit: usize,
+        load: &Load,
+    ) -> Self {
+        let tokens = load.tokens();
+        let entry = config.baseline().and_then(|own| own.tokens_for(&path));
         Self {
+            counted: counted(records, &path, tokens),
             path,
-            tokens: load.tokens(),
+            tokens,
             imports: load.files.len() - 1,
             limit,
+            baseline: entry.filter(|&entry| tokens > limit && entry > limit),
         }
     }
 
     pub fn is_over(&self) -> bool {
         self.tokens > self.limit
+    }
+
+    /// Whether it is larger than the baseline allows. This may be false although
+    /// `tokens` is greater, because not all of them count for a record.
+    pub fn has_grown(&self) -> bool {
+        self.baseline.is_some_and(|most| self.counted > most)
+    }
+
+    /// Whether it is over its limit, and the baseline allows that.
+    pub fn is_excused(&self) -> bool {
+        self.baseline.is_some() && !self.has_grown()
+    }
+
+    /// The size that is compared with the baseline, if that is not `tokens`.
+    pub fn counted(&self) -> Option<usize> {
+        (self.baseline.is_some() && self.counted != self.tokens).then_some(self.counted)
     }
 
     /// Puts the one that uses more of its limit first. Where the limits are the same,
@@ -126,11 +174,16 @@ impl Measured {
     }
 
     pub fn to_json(&self) -> Value {
-        Value::Object(vec![
+        let mut fields = vec![
             ("path", layout::path(&self.path)),
             ("tokens", Value::Number(self.tokens)),
             ("limit", Value::Number(self.limit)),
             ("import_count", Value::Number(self.imports)),
-        ])
+        ];
+        let baseline = self.baseline.map(Value::Number);
+        fields.extend(baseline.map(|tokens| ("baseline", tokens)));
+        let counted = self.counted().map(Value::Number);
+        fields.extend(counted.map(|tokens| ("counted_tokens", tokens)));
+        Value::Object(fields)
     }
 }

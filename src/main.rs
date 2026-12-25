@@ -1,6 +1,7 @@
 //! Loadline keeps the documents that AI coding agents rely on small, linked
 //! and current.
 
+mod baseline;
 mod check;
 mod citations;
 mod config;
@@ -46,8 +47,8 @@ const PROBLEMS_FOUND: u8 = 1;
 const INTERNAL_FAILURE: u8 = 2;
 
 const EXIT_CODES: &str = "Exit codes: 0 fine, 1 problems found, or warnings with --strict, 2 wrong \
-                          usage, a mistake in loadline.toml, or a failure such as no Git \
-                          repository.";
+                          usage, a mistake in loadline.toml or loadline-baseline.toml, or a \
+                          failure such as no Git repository.";
 
 /// Keeps the documents that AI coding agents rely on small, linked and current.
 #[derive(Parser)]
@@ -142,10 +143,15 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Lower the sizes in loadline-baseline.toml to those that its files have now, and remove
+    /// the entries that are no longer needed. It never raises or adds one
+    #[command(after_help = WRITING_EXIT_CODES, after_long_help = BASELINE_HELP)]
+    Baseline,
 }
 
 const WRITING_EXIT_CODES: &str = "Exit codes: 0 done, perhaps with warnings on stderr, 2 wrong \
-                                  usage, a mistake in loadline.toml, or a failure.";
+                                  usage, a mistake in loadline.toml or loadline-baseline.toml, or \
+                                  a failure.";
 
 /// What `new --help` says after the options.
 const NEW_HELP: &str = "\
@@ -160,7 +166,7 @@ staged or overwritten. Only the path of the new file goes to stdout. A _template
 the type replaces the text below the frontmatter.
 
 Exit codes: 0 the record was written, perhaps with warnings on stderr, 2 wrong usage, a mistake in
-loadline.toml, or a failure.";
+loadline.toml or loadline-baseline.toml, or a failure.";
 
 /// What `renumber --help` says after the options.
 const RENUMBER_HELP: &str = "\
@@ -172,19 +178,33 @@ changes the `id` of the one named here and the ID in the name of its file. Whate
 may mean either record, so it is listed for review and not changed.
 
 Exit codes: 0 the record was changed, perhaps with warnings on stderr, 2 wrong usage, a mistake in
-loadline.toml, or a failure.";
+loadline.toml or loadline-baseline.toml, or a failure.";
+
+/// What `baseline --help` says after the options.
+const BASELINE_HELP: &str = "\
+loadline-baseline.toml lists files that were over their limits before Loadline came. They may stay
+so, but `loadline check` fails if one of them grows. Up to 250 tokens of the frontmatter of a record
+do not count as growth, so that `paths` can be added. Run this after you have shortened a file, and
+commit the result. Raising a number means editing the baseline by hand, and is for a person to agree
+to.
+
+A file whose size is not known now keeps its entry, for example if it cannot be read or a sparse
+checkout left it out.
+
+Exit codes: 0 done, or there was nothing to do, perhaps with notes on stderr, 2 wrong usage, a
+mistake in loadline.toml or loadline-baseline.toml, or a failure.";
 
 const CONTEXT_EXIT_CODES: &str = "Exit codes: 0 whether or not a record applies, 2 wrong usage, a \
-                                  mistake in loadline.toml, or a failure such as no Git \
-                                  repository.";
+                                  mistake in loadline.toml or loadline-baseline.toml, or a \
+                                  failure such as no Git repository.";
 
 const SHOW_EXIT_CODES: &str = "Exit codes: 0 fine, 1 at least one ID has no record that can be \
-                               printed, 2 wrong usage, a mistake in loadline.toml, or a failure \
-                               such as no Git repository.";
+                               printed, 2 wrong usage, a mistake in loadline.toml or \
+                               loadline-baseline.toml, or a failure such as no Git repository.";
 
 const STATUS_EXIT_CODES: &str = "Exit codes: 0 whatever it finds, because `loadline check` is what \
-                                 fails, 2 wrong usage, a mistake in loadline.toml, or a failure \
-                                 such as no Git repository.";
+                                 fails, 2 wrong usage, a mistake in loadline.toml or \
+                                 loadline-baseline.toml, or a failure such as no Git repository.";
 
 /// What `context --help` says after the options.
 const CONTEXT_HELP: &str = "\
@@ -200,8 +220,8 @@ Open records come first, then those that a file cites, those with the most speci
 newest. Each is printed whole if it fits in the limit. Its own text is indented, and all other lines
 are Loadline's. The rest are listed with their files, and whatever is cut from a list is counted.
 
-Exit codes: 0 whether or not a record applies, 2 wrong usage, a mistake in loadline.toml, or a
-failure such as no Git repository.";
+Exit codes: 0 whether or not a record applies, 2 wrong usage, a mistake in loadline.toml or
+loadline-baseline.toml, or a failure such as no Git repository.";
 
 fn parse_limit(text: &str) -> Result<usize, String> {
     let limit = text.parse().ok();
@@ -269,6 +289,7 @@ fn main() -> ExitCode {
             (false, change(renumber))
         }
         Command::Show { ids, json } => (json, show(&ids, json)),
+        Command::Baseline => (false, change(baseline::lower)),
         Command::Status { json } => (json, show_status(json)),
     };
     let (output, code) = match outcome {
@@ -360,9 +381,16 @@ fn show_status(json: bool) -> Outcome {
 /// again.
 fn change(work: impl FnOnce(&Repo, &Config, &Records) -> Result<Written, String>) -> Outcome {
     let own = Workspace::open()?;
-    let Written { output, notes } = work(&own.repo, &own.config, &own.records)?;
+    let Written {
+        output,
+        notes,
+        is_changed,
+    } = work(&own.repo, &own.config, &own.records)?;
     for note in notes {
         let _ = writeln!(io::stderr(), "{note}");
+    }
+    if !is_changed {
+        return Ok((Some(output), 0));
     }
     write_to_stdout(&output).map_err(|error| {
         format!(
@@ -404,7 +432,7 @@ impl From<ConfigError> for Failure {
     fn from(error: ConfigError) -> Self {
         Self {
             message: error.to_string(),
-            path: Some(config::FILE),
+            path: Some(error.file()),
             line: error.line(),
         }
     }

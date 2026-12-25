@@ -159,6 +159,23 @@ impl Repo {
                 .is_ok()
     }
 
+    /// The submodule or other nested repository that a path leads into, given like
+    /// those for `read`. Nothing needs to be there, so this also finds one that is
+    /// not checked out.
+    pub fn nested_around(&self, path: impl AsRef<Path>) -> Option<&Path> {
+        if self.nested.is_empty() {
+            return None;
+        }
+        let path = path.as_ref();
+        let (part, folder) = path.ancestors().skip(1).find_map(|part| {
+            let folder = self.locate_folder(part).ok()?;
+            Some((part, folder?))
+        })?;
+        let real = folder.as_ref().join(path.strip_prefix(part).ok()?);
+        let mut nested = self.nested.iter().map(PathBuf::as_path);
+        nested.find(|own| real.parent().is_some_and(|parent| parent.starts_with(own)))
+    }
+
     /// Paths that Git tracks, but where there is no file on disk, in no order: files
     /// that were deleted or left out, submodules, and files that became folders.
     pub fn absent(&self) -> impl Iterator<Item = &Path> {
