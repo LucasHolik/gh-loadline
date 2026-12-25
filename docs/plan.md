@@ -15,9 +15,9 @@ Tests with a time bound must leave room for the Intel macOS runner (B-002).
 **Changes**
 
 - A file `loadline-baseline.toml` next to `loadline.toml`, with the tokens of each file over its limit. Only `config.rs`, or a child of it, knows its format. A separate file keeps generated numbers away from what people write. It covers records over their limit too.
-- `check`: a file in the baseline fails only if it is larger than its entry, and is counted in the last line, so that nobody forgets it. An entry that is no longer needed, or whose file is gone, is a warning that names `loadline baseline`. Entry files count with their imports, as everywhere.
+- `check`: a file in the baseline fails only if it is larger than its entry, and is counted in the last line, so that nobody forgets it. An entry that is no longer needed, or whose file is gone, is a warning that names `loadline baseline`. Without a `[records]` table, records have no limit yet: `check` says nothing about their entries, and `loadline baseline` keeps those that the default limit for records would need. Entry files count with their imports, as everywhere.
 - **Files that load each other (D-025)**: each file over its limit has an entry of its own, so CLAUDE.md with `@AGENTS.md` has one next to that of AGENTS.md. If both grow, only AGENTS.md gets an error, as now, unless the text of CLAUDE.md is over the limit by itself. A file without an entry whose import is excused gets its own error, because nothing else reports it. `repeats.rs` decides this, and `measure.rs` has the sizes.
-- `loadline baseline` lowers entries and removes those that are no longer needed. It never raises or adds one. Raising one means editing the file by hand, which shows up in review. It has no `--json`, like the other commands that write.
+- `loadline baseline` lowers entries and removes those that are no longer needed. It never raises or adds one. Raising one means editing the file by hand, which shows up in review. It keeps the file even with no entries, because `init` relies on it (part 4). It has no `--json`, like the other commands that write.
 - `status` shows files in the baseline with both numbers.
 - New kinds of finding, and a field in the JSON of `files`, because the ones that exist keep their meaning (D-020).
 
@@ -78,14 +78,14 @@ Tests with a time bound must leave room for the Intel macOS runner (B-002).
 **Changes**
 
 - `loadline init` writes `loadline.toml` if there is none, one marked block of about ten lines in AGENTS.md, CLAUDE.md with `@AGENTS.md` if there is none, and the baseline. It is safe to run twice, never changes a person's text, and has `--dry-run`, which prints the same report.
-- **The baseline is always written, even with no entries**, so that its presence says that `init` ran. One that exists is not written anew, so `init` is no way round a limit. The only entries that a second run may add or raise are for what it wrote itself: the block, by no more than it grew, and a CLAUDE.md that it created. The output says so.
+- **The baseline is always written, even with no entries**, so that its presence says that `init` ran. One that exists is not written anew, so `init` is no way round a limit. The only entries that a second run may add or raise are for what it wrote itself: the block, by no more than it grew, and a CLAUDE.md that it created. The output says so. Records are measured as if the `[records]` table were there, even if it is not written, so that adding it later brings no error about length.
 - **The `[records]` table** is written only in a new `loadline.toml`, and only if `check` with it finds no error apart from length. Even a repository without records can fail, for example with a broken link in AGENTS.md. It is not written either if a document cites IDs that no record has, because `check` would pass only until the first record exists (E-082): that is a log to `import` first. In each case, and with a `loadline.toml` that exists, the output says why, and prints the table to add.
 - The block tells agents to run `context` before changing code, `check` before committing, `new` to record something, and never to raise a limit without a person's agreement. It is updated between its marks only, and refused with an explanation if a mark is missing or doubled.
 - The first draft of the block is measured against the limit of AGENTS.md. If adding it takes the file over, the new baseline has the size with the block, and the output says so.
 - Suggests the alias of the specification without setting it, and paths work through it from a subfolder (E-103).
 - `docs/spec.md` is brought up to date: which entries `init` and `import` may add, `--status`, and the table.
 
-**Tests**: an empty repository, one with everything already there, AGENTS.md that is a symlink to CLAUDE.md and the other way round, CRLF, a block that somebody edited, running it twice, a block that has grown between two runs, a file that went over its limit between them, before and after `import`, and `--dry-run` that changes nothing.
+**Tests**: an empty repository, one with everything already there, AGENTS.md that is a symlink to CLAUDE.md and the other way round, CRLF, a block that somebody edited, running it twice, a block that has grown between two runs, a file that went over its limit between them, adding the printed table after `init` and `import`, in both orders, with a record over 1,500 tokens, and `--dry-run` that changes nothing.
 
 **Acceptance criteria**: in a repository without a baseline, `check` passes straight after if it had no errors other than length before. With one, `init` causes no new error, and hides none. `import` and `init` can be run in either order.
 
