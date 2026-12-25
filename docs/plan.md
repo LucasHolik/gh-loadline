@@ -20,7 +20,7 @@ Tests with a time bound must leave room for the Intel macOS runner (B-002).
 
 ## Part 4a: messages about renamed files, and paths through the alias
 
-**Status**: in progress, built next to part 4b. Split from part 4, so that each is one reviewable diff.
+**Status**: in progress on `phase-3-part4a-messages`: attempt 2 of 3. The first review found that a file of any size with the same name or ID was offered before a better one of the same size, and rules that no test covered. Both are fixed, and the second review is under way. Split from part 4, so that each is one reviewable diff.
 
 **Goal**: what the reviews of part 1 left over, and what `init` needs before it can suggest the alias.
 
@@ -33,11 +33,11 @@ Tests with a time bound must leave room for the Intel macOS runner (B-002).
 
 **Acceptance criteria**: no file is offered as a new name on weak grounds, and nothing changes for commands that are not run through an alias.
 
-**Existing tests affected**: only those that quote the changed messages.
+**Existing tests affected**: those that quote the changed messages, and `no_file_is_named_for_two_entries` in `tests/baseline.rs`. It expected a file with another name and a very different size to be offered, which the acceptance criteria now rule out, so one number in it changes. Record why in decisions.md.
 
 ## Part 4b: `init`
 
-**Status**: in progress, on the branch `phase-3-part4b-init`
+**Status**: in progress on `phase-3-part4b-init`, which has part 4a merged in: built, in review (attempt 1). It departs from the text below in one point: no CLAUDE.md where Claude Code would then stop reading another AGENTS.md (D-043)
 
 **Goal**: one command from nothing to a passing `check`.
 

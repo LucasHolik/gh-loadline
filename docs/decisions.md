@@ -311,3 +311,35 @@ None.
 - **Syncing** (changes D-033): only a file that takes the place of another, as in `renumber` and `new --supersedes`, waits until the disk has it. Syncing each new file made the tests with thousands of records run for over 20 minutes on macOS, where it empties the cache of the drive. The price is that a new record may be empty after a power cut, and that some network file systems may report a full disk too late. What the record was made from is still there.
 - **Test changed**: the help of `import` was tested not to promise `--write`, and is now tested to explain it.
 - **Decided by**: overseer, 2026-12-25.
+
+### D-041. When a file is offered as the new name of one that is gone
+
+- **Context**: a file in the baseline that was renamed often grows a little too, because its links become longer. It was then not named, and the advice was to remove the entry, which costs its number (E-127). But a wrong name would move the entry of one file to another.
+- **Choice**: a file is offered on the first of these grounds that holds, and none is offered twice. "About the same size" is at most 5% more or less than the entry.
+  1. It is the only one of about the same size that has the same name, the same ID of a record, or the same title for a record that was renumbered, in that order.
+  2. It is the only one left with the same name or ID, and is no larger than the entry. This comes before the third because files get shorter while their entries stay, and one may then have the size that another had.
+  3. It is the only one of about the same size with the same extension.
+  4. It is the only one left with the same name or ID, whatever its size.
+- **Tried** on 16,000 random repositories: 17,224 right offers and 537 wrong ones. With the fourth ground earlier, a file that Loadline itself had renumbered lost to an unrelated one with its old ID. Without the second, there were 553 wrong ones, but fewer where no file had shrunk. The wording always starts with "If", because only a person can know.
+- **Never offered**: an entry file for another kind of file or the reverse, because they are measured differently, and a record on size alone. Nothing is offered for an entry that is no greater than the limit of the new file, because it would allow it nothing.
+- **The error** for the new file names the line of the old entry, because the text shows only ten warnings.
+- **Test changed**: `no_file_is_named_for_two_entries` expected a file with another name and 5,500 tokens to be offered for an entry of 9,000. That is a weak ground now, so the entry in the test is 5,600. Its other entry then gets nothing because of its size, so a new test covers that no file is named for two entries.
+- **Decided by**: overseer, 2026-12-25.
+
+### D-042. Paths through an alias of Git
+
+- **Context**: Git runs an alias such as `!gh loadline` from the top, and puts the folder where the person was in `GIT_PREFIX` (E-103). Hooks, `rebase -x`, `bisect run` and editors get the variable too, where paths lead from the top.
+- **Choice**: it counts only if the current folder is the top, it is the plain path of a folder in the repository, and no variable shows that a hook of a commit or merge, or a rebase that is not interactive, is running. The others cannot be told from an alias: hooks such as `pre-push`, `post-checkout` and `pre-rebase`, `bisect run`, and `rebase -i -x`. So if nothing is at the path in that folder, but something is there from the top, the top counts, and `context` says so. An error about a missing file says from which folder the path was looked up.
+- **Price**: in those, started from a subfolder, a path that exists in both places means the one in the subfolder.
+- **Decided by**: overseer, 2026-12-25.
+
+### D-043. What `init` writes, and the one way in which an entry is raised
+
+- **One view**: `Repo::with` gives the repository as it will be, with files that are not written yet. `check`, the baseline, the choice about `[records]` and `--dry-run` all work on it unchanged, so the report cannot differ from what is done. Then everything is written, or nothing. The baseline comes first, so that the next run can complete one that was killed.
+- **Exception to D-038**: once there is a baseline, `init` adds or raises an entry only for what it wrote itself, which is the block in AGENTS.md and a CLAUDE.md that it created. A file gets room only if it was allowed its size before this run and is not after it, and then exactly its new size. So one that had an error keeps it, and the output says so. Without this, a new version of the block would break the check of everybody whose AGENTS.md is in the baseline. The price is that somebody who deletes the block, fills its place and runs `init` again gains its size, about 220 tokens, which the change to the baseline shows in review.
+- **The `[records]` table** is written only in a new `loadline.toml`, and only if `check` would then find no error apart from length, and no document cites an ID that no record has. Otherwise the output has the reason, what to do first and the table to add.
+- **No CLAUDE.md if another AGENTS.md has none beside it**: Claude Code reads AGENTS.md itself from version 2.1.277, but only where no CLAUDE.md is in the folder or above it (its documentation, 2026-12-25). A new one at the top would stop it reading the others. In a repository with only one AGENTS.md, CLAUDE.md is created, because it works in every version.
+- **Refused, with nothing changed**: a mark of the block that is missing, doubled or in code, a file that ends in open code or an open comment, and one of the four files that was deleted but is still tracked, was left out by a sparse checkout, or has other upper and lower case letters.
+- **`import`** names `loadline init` where it printed the lines for a new `loadline.toml` and a baseline. If there is a `loadline.toml`, it still prints them, because `init` never changes one.
+- **Test changed**: `following_every_step_makes_check_pass` follows the new steps, through `init`, to a passing `check`.
+- **Decided by**: overseer, 2026-12-25.

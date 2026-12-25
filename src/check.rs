@@ -2,9 +2,10 @@
 //! record as it should be?
 
 use std::cmp::Reverse;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fmt;
+use std::iter;
 use std::path::Path;
 
 use crate::baseline::{self, Review};
@@ -100,8 +101,9 @@ pub fn run(repo: &Repo, config: &Config, records: &Records, strict: bool) -> Rep
             report.files.push(measured);
         }
     }
-    add_found(&mut report.findings, repo, &imports, found);
     let review = baseline::review(repo, config, records, &mut imports, &report.files);
+    let renamed = review.as_ref().map(Review::renamed).unwrap_or_default();
+    add_found(&mut report.findings, repo, &imports, found, &renamed);
     let entries = review.as_ref().map(Review::findings);
     for finding in entries.into_iter().flatten() {
         report.findings.add(finding);
@@ -128,8 +130,15 @@ pub fn run(repo: &Repo, config: &Config, records: &Records, strict: bool) -> Rep
 
 /// Adds what was found about files with a limit, in the same order. Two things
 /// need all of it. A file gets no error of its own if that of another covers it.
-/// And Git is asked only once about the files that do not exist.
-fn add_found(findings: &mut Findings, repo: &Repo, imports: &Imports, found: Vec<Found>) {
+/// And Git is asked only once about the files that do not exist. `renamed` has more to
+/// say about some that are over their limits.
+fn add_found(
+    findings: &mut Findings,
+    repo: &Repo,
+    imports: &Imports,
+    found: Vec<Found>,
+    renamed: &HashMap<&FilePath, String>,
+) {
     let mut over = Vec::new();
     let mut missing = Vec::new();
     for item in &found {
@@ -168,7 +177,7 @@ fn add_found(findings: &mut Findings, repo: &Repo, imports: &Imports, found: Vec
             }
             Found::OverLimit(item) => {
                 if let Some((None, others)) = covers.next() {
-                    findings.add(item.into_finding(&others));
+                    findings.add(item.into_finding(&others, renamed));
                 }
             }
         }
@@ -225,20 +234,25 @@ fn over_limit(file: Measured, load: &mut Load) -> OverLimit {
 
 impl OverLimit {
     /// The error, which also covers other files that load this one.
-    fn into_finding(self, others: &[FilePath]) -> Finding {
+    fn into_finding(self, others: &[FilePath], renamed: &HashMap<&FilePath, String>) -> Finding {
         let mut message = self.message;
         if !others.is_empty() {
             let names = list_in_words(others, FilePath::to_string);
             let verb = if others.len() == 1 { "loads" } else { "load" };
             message.push_str(&format!(" {names} {verb} it too."));
         }
-        let (kind, next_step) = match self.file.baseline {
+        let (kind, mut next_step) = match self.file.baseline {
             Some(_) => (
                 Kind::FileOverBaseline,
                 format!("{} Do not raise the number instead.", self.next_step),
             ),
             None => (Kind::FileOverLimit, self.next_step.to_owned()),
         };
+        for path in iter::once(&self.file.path).chain(others) {
+            if let Some(advice) = renamed.get(path) {
+                next_step = format!("{next_step} {advice}");
+            }
+        }
         Finding::new(kind, message, next_step)
             .in_file(self.file.path.exact())
             .also_loaded_by(others.iter().map(|path| path.exact().into()).collect())

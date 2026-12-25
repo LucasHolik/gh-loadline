@@ -149,6 +149,13 @@ pub fn find<'r>(
         if named.contains(&name) {
             continue;
         }
+        // An alias of Git may have been meant, or not, so nobody should have to guess.
+        gaps.extend(asked.passed_over.as_ref().map(|own| {
+            let path = &asked.path;
+            format!(
+                "{own} does not exist, so this is about {path}, from the top of the repository."
+            )
+        }));
         is_broad |= asked.is_folder || !named.is_empty();
         if !asked.exists {
             missing_paths.push(name.clone());

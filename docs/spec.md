@@ -119,13 +119,13 @@ With a config it also reports files over the limits that it sets, as errors. Wit
 
 `loadline init` is safe to run twice, never overwrites a person's text, and has `--dry-run`. It:
 
-- writes `loadline.toml`
+- writes `loadline.toml` if there is none, with the `[records]` table only if `check` passes with it apart from lengths. Otherwise it says why, and prints the table
 - adds or updates one marked block of about ten lines in AGENTS.md, telling agents to run `context` before changing code, `check` before committing, `new` to record something, and never to raise a limit without a person's agreement
-- creates CLAUDE.md containing `@AGENTS.md` only if there is no CLAUDE.md
-- records files already over their limit
+- creates CLAUDE.md containing `@AGENTS.md` only if there is no CLAUDE.md, and no other AGENTS.md that Claude Code would then no longer read (D-043)
+- writes the baseline, even with no entries. If there is one, only the text that `init` itself writes gets more room
 - with `--hook`, installs a pre-commit hook. If a hook or hook manager exists, it prints the line to add instead. If Loadline is missing on a contributor's machine, the hook prints a notice and lets the commit through.
 
-`loadline import <file>` splits a large Markdown log into records. It previews by default and writes only with `--write`. It handles headings such as `### D-012. Title` and list entries such as `- **E-073. Title.**`, takes status from section headings such as Open, Closed and Fixed, keeps IDs and text exactly, lists what it could not place, and never deletes the original. `--status` is for entries that the headings give none. A file without entries fails with exit code 2 (D-039). `--write` creates all records or none, corrects relative links so that they lead where they led before, gives long records that it creates an entry if there is a baseline, and prints what to do next. Running it twice is safe (D-040).
+`loadline import <file>` splits a large Markdown log into records. It previews by default and writes only with `--write`. It handles headings such as `### D-012. Title` and list entries such as `- **E-073. Title.**`, takes status from section headings such as Open, Closed and Fixed, keeps IDs and text exactly, lists what it could not place, and never deletes the original. `--status` is the status of entries that the headings give none. A file without entries fails with exit code 2 (D-039). `--write` creates all records or none, corrects relative links so that they lead where they led before, gives long records that it creates an entry if there is a baseline, and prints what to do next. Running it twice is safe (D-040).
 
 ## Limits
 
@@ -143,7 +143,7 @@ limit = 1500
 
 Keys may be globs, and the most specific wins. Test the defaults against realistic repositories and adjust them.
 
-A check that fails on day one gets switched off. So `init` writes a baseline file, `loadline-baseline.toml`, with the current size of each file already over its limit. Those files may shrink but not grow. `loadline baseline` lowers recorded sizes and removes entries that are no longer needed, and never raises them. Raising one means editing the file by hand, which shows up in review.
+A check that fails on day one gets switched off. So `init` writes a baseline file, `loadline-baseline.toml`, with the current size of each file already over its limit. Those files may shrink but not grow. `loadline baseline` lowers recorded sizes and removes entries that are no longer needed, and never raises them. `import --write` adds entries only for records that it creates (D-040), and `init` adds or raises one only for its own text (D-043). Raising one means editing the file by hand, which shows up in review.
 
 ```toml
 version = 1

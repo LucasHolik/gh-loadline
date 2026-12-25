@@ -149,7 +149,7 @@ impl Baseline {
 
     /// The text of the file with room for what Loadline itself has just written, and what
     /// became of each entry. This is the only way in which a command raises an entry
-    /// (D-041), and only `init` may use it.
+    /// (D-043), and only `init` may use it.
     ///
     /// It holds these limits, whatever the caller asks. Room is only for a file that was
     /// allowed its size before, and is not now. It is exactly the size that the file has,
