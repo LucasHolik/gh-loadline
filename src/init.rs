@@ -383,24 +383,21 @@ fn growths(before: &[Measured], after: &[Measured], has_created: bool) -> Vec<Gr
     let counted = |own: &Measured| own.counted().unwrap_or(own.tokens);
     let old: HashMap<_, _> = before.iter().map(|own| (&own.path, own)).collect();
     let mut grown = Vec::new();
-    // By how much AGENTS.md was more than it may be before this run, and still is. What
-    // loads it must not get room for that.
+    // By how much AGENTS.md is more than it may be, if it was before this run already. What
+    // loads it must not get room for that. With room for the rest, its error covers them.
     let agents = at_the_top(AGENTS_FILE);
     let allowed = |own: &Measured| own.limit.max(own.baseline.unwrap_or(0));
     let excess_of = |own: &Measured| counted(own).saturating_sub(allowed(own));
     let new_agents = after.iter().find(|own| own.path == agents);
     let excess = match (old.get(&agents), new_agents) {
-        (Some(old), Some(new)) => excess_of(old).min(excess_of(new)),
+        (Some(old), Some(new)) if excess_of(old) > 0 => excess_of(new),
         _ => 0,
     };
-    let is_excused = excess == 0 || new_agents.is_some_and(|own| own.baseline.is_some());
     for own in after {
         let size = counted(own);
         let (before, after) = match old.get(&own.path) {
             Some(old) => (counted(old), size),
-            None if has_created && own.path == at_the_top(CLAUDE_FILE) && is_excused => {
-                (0, size - excess)
-            }
+            None if has_created && own.path == at_the_top(CLAUDE_FILE) => (0, size - excess),
             None => continue,
         };
         if after > before {

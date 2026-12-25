@@ -548,14 +548,17 @@ mod baseline {
     #[test]
     fn an_error_from_before_is_not_hidden() {
         let sandbox = Sandbox::new();
-        for baseline in [
-            "version = 1\n",
-            "version = 1\n[files]\n\"AGENTS.md\" = 4500\n",
+        for (baseline, limit, most) in [
+            ("version = 1\n", 4_000, 4_000),
+            ("version = 1\n[files]\n\"AGENTS.md\" = 4500\n", 4_000, 4_500),
+            // The new file has a lower limit, and an entry from before.
+            ("version = 1\n[files]\n\"CLAUDE.md\" = 4100\n", 4_600, 4_600),
         ] {
+            let config = format!("{TABLE}[limits]\n\"AGENTS.md\" = {limit}\n");
             let files = [
                 (AGENTS, text_of(5_000)),
                 ("lib/GEMINI.md", text_of(3_999)),
-                (CONFIG, TABLE.to_owned()),
+                (CONFIG, config),
                 (BASELINE, baseline.to_owned()),
             ];
             let files: Vec<_> = files.iter().map(|(path, own)| (*path, &**own)).collect();
@@ -572,14 +575,14 @@ mod baseline {
                 &["`init` never hides one:\n\n     error: AGENTS.md is 5,"],
             );
             assert_eq!(count(check(&sandbox, &repo)), 1);
-            assert!(read(&repo, BASELINE).starts_with(baseline));
+            // CLAUDE.md gets no room for what AGENTS.md may not have.
+            let import = tokens(&sandbox, &repo, CLAUDE) - tokens(&sandbox, &repo, AGENTS);
+            let room = entries(&repo).into_iter().find(|own| own.0 == CLAUDE);
+            assert_eq!(room.map(|own| own.1), Some(most + import));
+            let own = entries(&repo).into_iter().find(|own| own.0 == AGENTS);
+            assert_eq!(own.map(|own| own.1), (most == 4_500).then_some(4_500));
             // Once somebody shortens the file to what it may have, all is well, although
             // CLAUDE.md loads it too.
-            let most = if baseline.contains("4500") {
-                4_500
-            } else {
-                3_990
-            };
             let block = tokens(&sandbox, &repo, AGENTS) - 5_000;
             let own = read(&repo, AGENTS).replacen(&text_of(5_000), &text_of(most - block), 1);
             write(&repo, AGENTS, own);
