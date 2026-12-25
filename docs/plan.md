@@ -20,7 +20,7 @@ Tests with a time bound must leave room for the Intel macOS runner (B-002).
 
 ## Part 4a: messages about renamed files, and paths through the alias
 
-**Status**: in progress, built next to part 4b. Split from part 4, so that each is one reviewable diff.
+**Status**: in progress on `phase-3-part4a-messages`: built, in review (attempt 1). Split from part 4, so that each is one reviewable diff.
 
 **Goal**: what the reviews of part 1 left over, and what `init` needs before it can suggest the alias.
 

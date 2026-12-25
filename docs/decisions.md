@@ -311,3 +311,19 @@ None.
 - **Syncing** (changes D-033): only a file that takes the place of another, as in `renumber` and `new --supersedes`, waits until the disk has it. Syncing each new file made the tests with thousands of records run for over 20 minutes on macOS, where it empties the cache of the drive. The price is that a new record may be empty after a power cut, and that some network file systems may report a full disk too late. What the record was made from is still there.
 - **Test changed**: the help of `import` was tested not to promise `--write`, and is now tested to explain it.
 - **Decided by**: overseer, 2026-12-25.
+
+### D-041. When a file is offered as the new name of one that is gone
+
+- **Context**: a file in the baseline that was renamed often grows a little too, because its links become longer. It was then not named, and the advice was to remove the entry, which costs its number (E-127). But a wrong name would move the entry of one file to another.
+- **Choice**: a file is offered if it has the same name, or the same ID of a record. If only one of each is left, the size does not matter, because a file may be far below its entry. If there are several, each must be the only one of about the same size, which is at most 5% more or less than the entry. With neither the same name nor the same ID, it must be the only one of about the same size, with the same extension, or the same title for a record that was renumbered. The wording always starts with "If", because only a person can know.
+- **Never offered**: an entry file for another kind of file or the reverse, because they are measured differently, and a record on size alone.
+- **The error** for the new file names the line of the old entry, because the text shows only ten warnings.
+- **Test changed**: `no_file_is_named_for_two_entries` expected a file with another name and 5,500 tokens to be offered for an entry of 9,000. That is a weak ground now, so the entry in the test is 5,600.
+- **Decided by**: overseer, 2026-12-25.
+
+### D-042. Paths through an alias of Git
+
+- **Context**: Git runs an alias such as `!gh loadline` from the top, and puts the folder where the person was in `GIT_PREFIX` (E-103). Hooks, `rebase -x` and `bisect run` get the variable too, where paths lead from the top.
+- **Choice**: it counts only if the current folder is the top, it is the plain path of a folder in the repository, and no variable shows that a hook of a commit or merge, or a rebase, is running. Some hooks, such as `pre-push`, cannot be told from an alias. So if nothing is at the path in that folder, but something is there from the top, the top counts, and `context` says so.
+- **Price**: in those few hooks, started from a subfolder, a path that exists in both places means the one in the subfolder.
+- **Decided by**: overseer, 2026-12-25.
