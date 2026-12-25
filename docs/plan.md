@@ -12,7 +12,7 @@ Tests with a time bound must leave room for the Intel macOS runner (B-002).
 
 ## Part 2: `import`, the preview
 
-**Status**: in progress, on branch `phase-3-part2-import`, attempt 3 of 3
+**Status**: in progress, on branch `phase-3-part2-import`, attempt 3 of 3, in its third review
 
 **Goal**: say exactly which records a Markdown log would become, without writing anything.
 
