@@ -59,6 +59,9 @@ struct Draft {
     /// The size of the file, and the most that it may have.
     tokens: usize,
     limit: usize,
+    /// What the baseline allows its path already, and whether that is too little.
+    allowed: Option<usize>,
+    is_outgrown: bool,
     /// What became of its links.
     moved: Moved,
     /// Why it cannot become a record yet, if a status is not all that it lacks.
@@ -148,6 +151,8 @@ pub fn read(
         drafts.push(Draft {
             tokens: tokens::estimate(contents.as_bytes()),
             limit: measure::limit_for_new_record(config, &new_path),
+            allowed: config.baseline().and_then(|own| own.tokens_for(&new_path)),
+            is_outgrown: measure::outgrows_baseline(config, &new_path, &contents),
             lacks_successor: is_superseded && !superseded.contains(entry.id.as_str()),
             path: new_path,
             contents,

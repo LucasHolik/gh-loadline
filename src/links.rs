@@ -500,6 +500,21 @@ mod tests {
         Some(Target::Folder(path.to_owned()))
     }
 
+    /// A folder of the same name above the top is another one.
+    #[test]
+    fn a_path_from_above_the_top_shares_no_folder() {
+        let document = |path: &str| FilePath::from_the_top(Path::new(path));
+        let folder = Place::folder_of(&document("docs/decisions/a.md")).unwrap();
+        for (link, expected) in [
+            ("x", "../x/"),
+            ("../docs/decisions", ""),
+            ("../../docs/x", "../../../docs/x/"),
+        ] {
+            let place = Place::of_link(&document("docs/log.md"), link).unwrap();
+            assert_eq!(place.from(&folder), expected, "{link}");
+        }
+    }
+
     fn missing(path: &str) -> Option<Target> {
         Some(Target::Missing(Missing::new(path)))
     }

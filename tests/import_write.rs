@@ -274,6 +274,16 @@ fn a_record_that_was_renamed_is_still_the_same() {
     let folder = repo.join("docs/decisions");
     fs::rename(folder.join("D-001-a.md"), folder.join("D-001-other.md")).unwrap();
     assert_has(&written(&sandbox, &repo, &[]), &["is a record already"]);
+
+    // Links lead to the name that it has now.
+    write(
+        &repo,
+        LOG,
+        log.to_owned() + "\n### D-002. B\n\n[a](#d-001-a)\n",
+    );
+    written(&sandbox, &repo, &[]);
+    let new = read(&repo, "docs/decisions/D-002-b.md");
+    assert!(new.ends_with("[a](D-001-other.md)\n"), "{new}");
 }
 
 #[test]
@@ -287,17 +297,58 @@ fn a_record_with_another_text_is_a_clash() {
         LOG,
         log.replace("Text.", "Other text.") + "\n### D-003. C\n",
     );
-    let expected = "D-001 on line 3 is the ID of docs/decisions/D-001-a.md already. If they are the \
-                    same, remove one of them. If not, give the entry another ID in the log, and \
-                    correct what cites it.";
+    let expected = "D-001 on line 3 is the ID of docs/decisions/D-001-a.md already. If it was \
+                    imported before and only that file has changed since, remove the entry from the \
+                    log. If the log is right, remove that file. If they are different things, give \
+                    the entry another ID in the log, and correct what cites it.";
     assert_has(&import(&sandbox, &repo, &[]).stdout, &[expected]);
     assert_refused(&sandbox, &repo, &[], &["nothing was written", expected]);
-    // The first way out that it names works.
+    // If the log is right, the second way out that it names works.
+    let old = read(&repo, "docs/decisions/D-001-a.md");
     fs::remove_file(repo.join("docs/decisions/D-001-a.md")).unwrap();
     assert_has(
         &written(&sandbox, &repo, &[]),
         &["2 records from docs/log.md"],
     );
+    assert_ne!(read(&repo, "docs/decisions/D-001-a.md"), old);
+}
+
+/// The next steps ask for this: backticks around an ID that only looks like a citation.
+#[test]
+fn a_record_that_was_corrected_after_the_import_can_leave_the_log() {
+    let log = "## Closed\n\n### D-001. A\n\nLike D-099.\n\n";
+    let sandbox = Sandbox::new();
+    let repo = repo_with(&sandbox, log, &[]);
+    written(&sandbox, &repo, &[]);
+    let path = "docs/decisions/D-001-a.md";
+    let corrected = read(&repo, path).replace("D-099", "`D-099`");
+    write(&repo, path, &corrected);
+    let more = "### D-002. B\n\nSee [a](#d-001-a).\n";
+    write(&repo, LOG, log.to_owned() + more);
+    let expected = "only that file has changed since, remove the entry from the log.";
+    assert_refused(&sandbox, &repo, &[], &[expected]);
+    write(&repo, LOG, "## Closed\n\n".to_owned() + more);
+    assert_has(&written(&sandbox, &repo, &[]), &["1 record from"]);
+    assert_eq!(read(&repo, path), corrected);
+    let new = read(&repo, "docs/decisions/D-002-b.md");
+    assert!(new.ends_with("See [a](D-001-a.md).\n"), "{new}");
+}
+
+/// Only one of these is what the entry became, and nobody can tell which.
+#[test]
+fn an_id_that_two_files_or_two_entries_have_is_a_clash() {
+    let log = "## Closed\n\n### D-001. A\n\nText.\n";
+    let sandbox = Sandbox::new();
+    let repo = repo_with(&sandbox, log, &[]);
+    written(&sandbox, &repo, &[]);
+    let own = read(&repo, "docs/decisions/D-001-a.md");
+    write(&repo, "docs/decisions/D-001-b.md", own);
+    assert_refused(&sandbox, &repo, &[], &["D-001 on line 3 is the ID of"]);
+    fs::remove_file(repo.join("docs/decisions/D-001-b.md")).unwrap();
+
+    write(&repo, LOG, log.to_owned() + "\n### D-001. A\n\nText.\n");
+    let expected = "D-001 on line 7 is on line 3 too.";
+    assert_refused(&sandbox, &repo, &[], &[expected]);
 }
 
 #[test]
@@ -341,6 +392,28 @@ fn text_that_belongs_to_no_entry_does_not_stop_it() {
     let repo = repo_with(&sandbox, log, &[]);
     let expected = "In no record, so only in the log:\n  line 1: Intro.\n";
     assert_has(&written(&sandbox, &repo, &[]), &[expected]);
+}
+
+/// The next step is to delete the log, so nothing may be missing in silence.
+#[test]
+fn text_that_markdown_reads_as_a_heading_is_named_before_the_log_goes() {
+    let log = "## Closed\n\n### D-001. A\n\nWhy we\nchose it.\n---\n";
+    let sandbox = Sandbox::new();
+    let repo = repo_with(&sandbox, log, &[]);
+    let expected = [
+        "  lines 5-7, read as a heading: Why we\n",
+        "A blank line above that line makes it text again.",
+        "what is in no record would be lost",
+    ];
+    assert_has(&written(&sandbox, &repo, &[]), &expected);
+    // The way out works for whoever sees this only now, too.
+    write(&repo, LOG, log.replace("\n---", "\n\n---"));
+    let expected = "If the log is right, remove that file.";
+    assert_refused(&sandbox, &repo, &[], &[expected]);
+    let path = "docs/decisions/D-001-a.md";
+    fs::remove_file(repo.join(path)).unwrap();
+    written(&sandbox, &repo, &[]);
+    assert!(read(&repo, path).ends_with("Why we\nchose it.\n"));
 }
 
 mod folders {
@@ -531,6 +604,43 @@ mod baseline {
         written(&sandbox, &repo, &[]);
         assert_eq!(read(&repo, FILE).lines().count(), 4);
         assert_eq!(check(&sandbox, &repo).code, Some(0));
+    }
+
+    /// It says what the file may be, so it never changes, whether or not that is enough.
+    #[test]
+    fn an_entry_that_is_there_already_stays() {
+        let sandbox = Sandbox::new();
+        let old = "version = 1\n[files]\n\"docs/decisions/D-001-a.md\" = 1500\n\
+                   \"docs/decisions/D-003-c.md\" = 2980\n";
+        let more = [("loadline.toml", TABLE), (FILE, old)];
+        let repo = repo_with(&sandbox, &log(), &more);
+        write(&repo, FILE, old.replace("2980", "2970"));
+        let preview = import(&sandbox, &repo, &[]).stdout;
+        assert_has(&preview, &["not 1,500), D-003 (2,989 tokens, not 2,970)."]);
+        write(&repo, FILE, old);
+        let small = "loadline-baseline.toml has for these are too small: D-001 (1,501 tokens, not \
+                     1,500).";
+        let preview = import(&sandbox, &repo, &[]).stdout;
+        let expected = "has entries for these already, which stay as they are.";
+        assert_has(&preview, &[small, expected]);
+        let run = import(&sandbox, &repo, &["--write"]);
+        assert_eq!(run.code, Some(0), "{run:?}");
+        // Not all of the frontmatter counts, so the other is large enough.
+        let expected = "Over their limits: D-003 (2,989 tokens). loadline-baseline.toml has entries \
+                        for them. They may";
+        assert_has(&run.stdout, &[small, expected]);
+        assert_eq!(read(&repo, FILE), old);
+        let check = check(&sandbox, &repo);
+        assert_eq!(check.code, Some(1), "{check:?}");
+        let errors = check
+            .stdout
+            .lines()
+            .filter(|own| own.starts_with("error: "));
+        let errors: Vec<_> = errors.collect();
+        assert!(
+            errors.len() == 1 && errors[0].contains("D-001"),
+            "{errors:?}"
+        );
     }
 
     /// Records and entries are one change.
@@ -768,7 +878,17 @@ mod failures {
         assert_eq!(files.count(), 100);
     }
 
-    /// Runs it where no file may have more than 1 KiB, as if the disk were full half way
+    /// Runs it where no file may have more than 1 KiB, or 2 in some shells, after a
+    /// command that says what then happens to the process.
+    #[cfg(unix)]
+    fn import_with_little_room(sandbox: &Sandbox, repo: &Path, first: &str) -> Run {
+        let script = format!("{first}; ulimit -f 2; exec \"$@\"");
+        let mut command = sandbox.command("sh", repo);
+        command.args(["-c", &script, "sh", env!("CARGO_BIN_EXE_loadline")]);
+        run(command.args(["import", LOG, "--write"]))
+    }
+
+    /// No file may have more than 1 KiB, as if the disk were full half way
     /// through a longer one.
     #[cfg(unix)]
     #[test]
@@ -778,14 +898,44 @@ mod failures {
         let sandbox = Sandbox::new();
         let repo = repo_with(&sandbox, &log, &[]);
         let before = snapshot(&repo);
-        let script = "trap '' XFSZ; ulimit -f 2; exec \"$@\"";
-        let mut command = sandbox.command("sh", &repo);
-        command.args(["-c", script, "sh", env!("CARGO_BIN_EXE_loadline")]);
-        let run = run(command.args(["import", LOG, "--write"]));
+        let run = import_with_little_room(&sandbox, &repo, "trap '' XFSZ");
         let expected = ["D-002-b.md could not be created", "Nothing was changed."];
         assert_failure(&run, &expected);
         assert!(snapshot(&repo) == before, "{run:?}");
+        // The baseline changes first, and is put back.
+        write(&repo, "loadline-baseline.toml", "version = 1\n");
+        let before = snapshot(&repo);
+        let run = import_with_little_room(&sandbox, &repo, "trap '' XFSZ");
+        assert_failure(&run, &expected);
+        assert!(snapshot(&repo) == before, "{run:?}");
         written(&sandbox, &repo, &[]);
+    }
+
+    /// The next run takes the records that exist for imported and adds no entries for
+    /// them, so a long record must never be there without one.
+    #[cfg(unix)]
+    #[test]
+    fn long_records_have_their_entry_even_if_it_is_killed_half_way() {
+        let long = "x".repeat(10_000);
+        let log = format!("## Closed\n### D-001. A\n\n### D-002. B\n\n{long}\n");
+        let sandbox = Sandbox::new();
+        let more = [
+            ("loadline.toml", TABLE),
+            ("loadline-baseline.toml", "version = 1\n"),
+        ];
+        let repo = repo_with(&sandbox, &log, &more);
+        // Without the trap, a file that is too long ends the process at once.
+        let run = import_with_little_room(&sandbox, &repo, "ulimit -c 0");
+        assert_eq!(run.code, None, "{run:?}");
+        let path = "docs/decisions/D-002-b.md";
+        assert!(read(&repo, path).len() < long.len());
+        assert_has(&read(&repo, "loadline-baseline.toml"), &[path]);
+        // It holds only the start of the text.
+        let expected = "If the log is right, remove that file.";
+        assert_refused(&sandbox, &repo, &[], &[expected]);
+        fs::remove_file(repo.join(path)).unwrap();
+        written(&sandbox, &repo, &[]);
+        assert_eq!(check(&sandbox, &repo).code, Some(0));
     }
 
     #[cfg(unix)]

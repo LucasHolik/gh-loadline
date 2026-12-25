@@ -324,3 +324,27 @@ fn size(key: &str, value: &DeValue) -> Result<usize, String> {
         )
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Linux allows almost anything in the name of a folder.
+    #[test]
+    fn a_line_for_a_file_reads_back_as_the_same_path() {
+        for name in [
+            "a.md",
+            "a\"b\"/c.md",
+            "a\\u0041\\.md",
+            "é # [x] = 1\t.md",
+            "\u{1}\u{7f}",
+        ] {
+            let path = FilePath::from_the_top(Path::new(name));
+            let text = format!("version = 1\n[files]\n{}\n", line_for(&path, 12));
+            let found = parse(text.as_bytes(), |_| true).map_err(|own| own.to_string());
+            let found: Vec<_> = found.unwrap().into_iter().collect();
+            assert_eq!(found.len(), 1, "{text}");
+            assert_eq!((&found[0].path, found[0].tokens), (&path, 12), "{text}");
+        }
+    }
+}

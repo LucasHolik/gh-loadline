@@ -46,14 +46,6 @@ impl Log {
         }
 
         let long: Vec<_> = self.drafts.iter().filter(|own| own.is_over()).collect();
-        let mut changes: Vec<_> = self
-            .drafts
-            .iter()
-            .map(|own| Change::Create {
-                path: &own.path,
-                new: own.contents.as_bytes(),
-            })
-            .collect();
         let baseline_path = FilePath::from_the_top(Path::new(BASELINE_FILE));
         let new_entries: Vec<_> = match config.baseline() {
             Some(baseline) => {
@@ -71,11 +63,18 @@ impl Log {
             }
             _ => None,
         };
-        changes.extend(baseline.as_ref().map(|(old, new)| Change::Replace {
+        // This comes first. If something kills Loadline half way, the next run finds the
+        // records that exist and adds no entries for them.
+        let baseline = baseline.as_ref().map(|(old, new)| Change::Replace {
             path: &baseline_path,
             old: old.as_bytes(),
             new: new.as_bytes(),
-        }));
+        });
+        let records_to_create = self.drafts.iter().map(|own| Change::Create {
+            path: &own.path,
+            new: own.contents.as_bytes(),
+        });
+        let changes: Vec<_> = baseline.into_iter().chain(records_to_create).collect();
 
         let targets: Vec<_> = self
             .drafts
@@ -156,8 +155,9 @@ impl Log {
         );
         self.add_records(&mut text, false);
         let mut remarks = Vec::new();
-        if !long.is_empty() && self.has_baseline {
-            let named = long.iter().take(MOST_NAMED);
+        let allowed: Vec<_> = long.iter().filter(|own| !own.is_outgrown).collect();
+        if !allowed.is_empty() && self.has_baseline {
+            let named = allowed.iter().take(MOST_NAMED);
             let named: Vec<_> = named
                 .map(|own| {
                     format!(
@@ -170,10 +170,11 @@ impl Log {
             remarks.push(format!(
                 "Over their limits: {}. {BASELINE_FILE} has entries for them{}. They may stay as \
                  long as those say, but not grow.",
-                list_and_more(&named, long.len() - named.len()),
+                list_and_more(&named, allowed.len() - named.len()),
                 if new_entries == 0 { "" } else { " now" }
             ));
         }
+        remarks.extend(self.explain_outgrown());
         self.add_what_to_know(&mut text, remarks);
         text.push_str("\n\nWhat to do next:");
         let steps = [

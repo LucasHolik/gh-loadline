@@ -411,21 +411,26 @@ fn reads_as(text: &str, before: &[Use], destinations: &[String]) -> bool {
     now.len() == before.len() && now.iter().zip(expected).all(is_same)
 }
 
-/// What the attributes in a piece of HTML that lead somewhere say, such as `src="a.png"`.
+/// What the attributes in a piece of HTML that lead somewhere say, such as `src="a.png"`
+/// and `src=a.png`.
 fn links_in_html(html: &str) -> impl Iterator<Item = &str> {
     let mut parts = html.split('=').peekable();
     std::iter::from_fn(move || {
         loop {
             let before = parts.next()?.trim_ascii_end().as_bytes();
             let after = parts.peek()?.trim_ascii_start();
-            let is_link = ["src", "href"].iter().any(|name| {
+            let is_link = ["src", "href", "poster", "srcset"].iter().any(|name| {
                 let start = before.len().saturating_sub(name.len());
                 before[start..].eq_ignore_ascii_case(name.as_bytes())
             });
-            let quote = after.chars().next().filter(|own| ['"', '\''].contains(own));
-            if let Some(quote) = quote.filter(|_| is_link) {
+            if is_link {
                 // It may go on after another `=`, but that is enough to name it.
-                let own = after[1..].split(quote).next();
+                let own = match after.chars().next() {
+                    Some(quote @ ('"' | '\'')) => after[1..].split(quote).next(),
+                    _ => after
+                        .split(|own: char| own == '>' || own.is_whitespace())
+                        .next(),
+                };
                 return Some(own.unwrap_or_default());
             }
         }
@@ -496,7 +501,9 @@ mod tests {
             ("[a](.)", "[a](..)"),
             ("[a](..)", "[a](../..)"),
             ("[a](../#x)", "[a](../../#x)"),
-            // Out of the repository, as to the issues on GitHub.
+            // Out of the repository, as to the issues on GitHub. From above the top, no
+            // name leads back.
+            ("[a](../../docs/x.md)", "[a](../../../docs/x.md)"),
             ("[a](../../issues/1)", "[a](../../../issues/1)"),
             (
                 "[a][b]\n\n[b]: <c d.md>\n  'T'",
@@ -542,6 +549,7 @@ mod tests {
             ("#context", "../log.md#context"),
             ("#d-003-c", "../log.md#d-003-c"),
             ("#d-0021", "../log.md#d-0021"),
+            ("#d-002x", "../log.md#d-002x"),
             ("log.md", "../log.md"),
             ("log.md#x", "../log.md#x"),
             ("?plain=1#L5", "../log.md?plain=1#L5"),
@@ -598,6 +606,15 @@ mod tests {
                 "### D-001. A\n\n<img src=\"b.png\"> <a HREF = 'c.md'> <a href=\"https://a.b\">\n",
                 "<img src=\"b.png\"> <a HREF = 'c.md'> <a href=\"https://a.b\">\n",
                 vec![(Note::Html, "b.png"), (Note::Html, "c.md")],
+            ),
+            (
+                "### D-001. A\n\n<img src=b.png> <a class=x HREF = c.md>\n\n<video poster=\"d.png\" \
+                 src=/e></video> <source srcset='f.png 2x'> <img src=https://a.b/g.png src=>\n",
+                "<img src=b.png> <a class=x HREF = c.md>\n\n<video poster=\"d.png\" src=/e></video> \
+                 <source srcset='f.png 2x'> <img src=https://a.b/g.png src=>\n",
+                ["b.png", "c.md", "d.png", "f.png 2x"]
+                    .map(|own| (Note::Html, own))
+                    .to_vec(),
             ),
         ] {
             let new = moved(log);

@@ -41,6 +41,9 @@ pub struct Entry {
     pub title: Title,
     /// From the headings above it, or nothing if they do not say.
     pub status: Option<String>,
+    /// The lines of the nearest section above it that may be meant as text, which may be
+    /// why it has no status. See `RestKind::Underlined`.
+    pub misread: Option<(usize, usize)>,
     /// The deepest level at which a heading right above it can give it one.
     pub section_level: u8,
     /// As `YYYY-MM-DD`.
@@ -73,8 +76,13 @@ pub struct Rest {
 pub enum RestKind {
     Blank,
     Frontmatter,
-    /// The title of the log or of a section.
+    /// The title of the log, or a heading that is only the name of a status.
     Heading,
+    /// Any other heading, which says something that no record has.
+    Section,
+    /// The same, but only because of a line such as `---` right below it. It may be a
+    /// paragraph above what was meant to separate two entries.
+    Underlined,
     /// A line across the page.
     Rule,
     Text,
@@ -111,6 +119,8 @@ struct Section {
     level: u8,
     /// In lower case, without the marks around it.
     name: String,
+    /// Its lines, if it may be meant as text.
+    misread: Option<(usize, usize)>,
 }
 
 /// A heading with everything below it, until something ends it.
@@ -132,6 +142,7 @@ enum Content<'t> {
         /// The position of its heading.
         block: usize,
         status: Option<String>,
+        misread: Option<(usize, usize)>,
         section_level: u8,
     },
     Refused(String),
@@ -204,15 +215,17 @@ impl<'t> Splitter<'t> {
                 Some(Content::Entry { label, .. }) => label.id == id,
                 _ => false,
             };
-            let mut kind = RestKind::Heading;
+            let mut refused = None;
             let content = match label {
                 // Below another entry, one with a heading of its own elsewhere is only
                 // mentioned, and so is that entry itself.
                 Label::Entry(label)
                     if !is_below || !with_heading.contains(label.id) && !is_open(label.id) =>
                 {
+                    let status = self.status(level, label.record_type);
                     Some(Content::Entry {
-                        status: self.status(level, label.record_type),
+                        misread: self.misread(),
+                        status,
                         // A deeper one would be a part of the entry above.
                         section_level: open.as_ref().map_or(level, |own| own.level.min(level)),
                         block: position,
@@ -227,7 +240,7 @@ impl<'t> Splitter<'t> {
                 Label::Refused(reason) => Some(Content::Refused(reason)),
                 // What is below it may be entries.
                 Label::Several(reason) => {
-                    kind = RestKind::Refused(reason);
+                    refused = Some(RestKind::Refused(reason));
                     None
                 }
                 Label::Unknown(id) => {
@@ -249,8 +262,12 @@ impl<'t> Splitter<'t> {
                 });
             } else {
                 self.sections.retain(|above| above.level < level);
-                let name = &self.text[block.text.clone()];
-                self.sections.push(Section::new(level, name));
+                let mut section = Section::new(level, &self.text[block.text.clone()]);
+                let kind = refused.unwrap_or_else(|| self.kind_of(&section, block, own.start));
+                if kind == RestKind::Underlined {
+                    section.misread = Some(self.numbers(&own));
+                }
+                self.sections.push(section);
                 self.add_rest(own, kind);
             }
         }
@@ -280,6 +297,7 @@ impl<'t> Splitter<'t> {
                     id: label.id.to_owned(),
                     record_type: label.record_type,
                     title,
+                    misread: self.misread(),
                     status,
                     section_level: u8::MAX,
                     date: self.date(after..range.end, indent),
@@ -317,14 +335,15 @@ impl<'t> Splitter<'t> {
     /// Adds a heading with everything below it up to this place.
     fn add_open(&mut self, open: Open<'t>, blocks: &[Block], end: usize) {
         let range = open.start..end;
-        let (label, block, status, section_level) = match open.content {
+        let (label, block, status, misread, section_level) = match open.content {
             Content::Refused(reason) => return self.add_rest(range, RestKind::Refused(reason)),
             Content::Entry {
                 label,
                 block,
                 status,
+                misread,
                 section_level,
-            } => (label, &blocks[block], status, section_level),
+            } => (label, &blocks[block], status, misread, section_level),
         };
         let (title, _) = label.title(self.text, block);
         let mut body = Vec::new();
@@ -357,6 +376,7 @@ impl<'t> Splitter<'t> {
             record_type: label.record_type,
             title,
             status,
+            misread,
             section_level,
             date: self.date(about_it, 0),
             body,
@@ -439,12 +459,43 @@ impl<'t> Splitter<'t> {
                 return Some(closed.to_owned());
             }
             // One that means something else must not be passed over.
-            let mut all = self.types.iter().flat_map(|own| &own.statuses);
-            if is_closed || all.any(|(_, own)| is_named(own)) {
+            if self.is_status(&section.name) {
                 return None;
             }
         }
         None
+    }
+
+    /// Whether the name of a section is that of a status of any type.
+    fn is_status(&self, name: &str) -> bool {
+        let mut all = self.types.iter().flat_map(|own| &own.statuses);
+        name == "closed" || all.any(|(_, own)| own.to_lowercase() == name)
+    }
+
+    /// The lines of the nearest of the sections above an entry that may be meant as text.
+    fn misread(&self) -> Option<(usize, usize)> {
+        self.sections.iter().rev().find_map(|own| own.misread)
+    }
+
+    /// What a heading that is no entry is, given where its lines start.
+    fn kind_of(&self, section: &Section, block: &Block, start: usize) -> RestKind {
+        let is_first = || {
+            let mut before = self.split.rest.iter().map(|own| &own.kind);
+            self.split.entries.is_empty()
+                && before.all(|own| matches!(own, RestKind::Blank | RestKind::Frontmatter))
+                && self.text[self.cursor..start].trim_ascii().is_empty()
+        };
+        let is_line = !self.text[block.text.clone()].contains(['\n', '\r']);
+        if self.is_status(&section.name) || section.level == 1 && is_line && is_first() {
+            return RestKind::Heading;
+        }
+        // Any other heading is one line.
+        let own = self.text[block.range.clone()].trim_ascii();
+        if own.contains(['\n', '\r']) {
+            RestKind::Underlined
+        } else {
+            RestKind::Section
+        }
     }
 
     /// The date of an entry, if exactly one of its lines clearly has it. The range is
@@ -646,6 +697,7 @@ impl Section {
         Self {
             level,
             name: name.to_lowercase(),
+            misread: None,
         }
     }
 }

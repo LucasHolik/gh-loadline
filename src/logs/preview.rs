@@ -175,13 +175,26 @@ impl Log {
         if !lacking.is_empty() {
             let own = self.drafts.iter();
             let number = own.filter(|own| own.entry.status.is_none()).count();
+            let entries = self.drafts.iter().map(|own| &own.entry);
+            let mut without = entries.filter(|own| own.status.is_none());
+            let misread = without.find_map(|own| Some((own, own.misread?)));
+            let hint = misread.map(|(entry, (first, last))| {
+                format!(
+                    " The text on {} counts as a heading above {}, because of line {last}. If it is \
+                     none, a blank line above line {last} makes it text again.",
+                    // A line may end with a carriage return alone, which counts as none.
+                    in_words((first, (last - 1).max(first))),
+                    excerpt(&entry.id)
+                )
+            });
             found.push(format!(
-                "{} no status, because the headings above do not name one. {}",
+                "{} no status, because the headings above do not name one.{} {}",
                 if number == 1 {
                     "1 entry has".to_owned()
                 } else {
                     format!("{} entries have", thousands(number))
                 },
+                hint.unwrap_or_default(),
                 how_to_give_a_status(&lacking, level)
             ));
         }
@@ -200,9 +213,10 @@ impl Log {
                 ),
                 Clash::Taken(file) => {
                     format!(
-                        "{id} on line {line} is the ID of {file} already. If they are the same, \
-                         remove one of them. If not, give the entry another ID in the log, and \
-                         correct what cites it."
+                        "{id} on line {line} is the ID of {file} already. If it was imported \
+                         before and only that file has changed since, remove the entry from the \
+                         log. If the log is right, remove that file. If they are different things, \
+                         give the entry another ID in the log, and correct what cites it."
                     )
                 }
                 Clash::Blocked(reason) => format!(
@@ -240,7 +254,8 @@ impl Log {
             more => format!("{} are", thousands(more)),
         };
         let is_same = long.iter().all(|own| own.limit == first.limit);
-        vec![
+        let lacking = long.iter().filter(|own| own.allowed.is_none()).count();
+        let mut remarks = vec![
             if is_same {
                 let ids = list_at_most(MOST_NAMED, &long, |own| excerpt(&own.entry.id));
                 let limit = count(first.limit, "token");
@@ -251,10 +266,17 @@ impl Log {
                 });
                 format!("{are} over the limits that loadline.toml sets for these files: {ids}.")
             },
-            if self.has_baseline {
+            if lacking == 0 {
+                format!("{BASELINE_FILE} has entries for these already, which stay as they are.")
+            } else if self.has_baseline {
                 format!(
-                    "Each of these gets an entry in {BASELINE_FILE}, because the text was there \
-                     before. It may stay as long as it is then, but not grow."
+                    "Each of these{} gets an entry in {BASELINE_FILE}, because the text was there \
+                     before. It may stay as long as it is then, but not grow.",
+                    if lacking < long.len() {
+                        " that has none"
+                    } else {
+                        ""
+                    }
                 )
             } else {
                 format!(
@@ -263,7 +285,25 @@ impl Log {
                      = 1` first. Then --write adds their sizes to it."
                 )
             },
-        ]
+        ];
+        remarks.extend(self.explain_outgrown());
+        remarks
+    }
+
+    /// The records that the baseline allows less than they have.
+    pub fn explain_outgrown(&self) -> Option<String> {
+        let outgrown: Vec<_> = self.drafts.iter().filter(|own| own.is_outgrown).collect();
+        let named = list_at_most(MOST_NAMED, &outgrown, |own| {
+            let most = thousands(own.allowed.unwrap_or_default());
+            let id = excerpt(&own.entry.id);
+            format!("{id} ({}, not {most})", count(own.tokens, "token"))
+        });
+        (!outgrown.is_empty()).then(|| {
+            format!(
+                "The entries that {BASELINE_FILE} has for these are too small: {named}. `loadline \
+                 check` fails on them until they are shorter, or somebody corrects the entries."
+            )
+        })
     }
 
     fn explain_superseded(&self) -> Option<String> {
@@ -462,18 +502,37 @@ impl Log {
             strays.collect(),
         );
 
-        let other = rest.iter().filter(|own| own.kind == RestKind::Text);
-        let other: Vec<_> = other
-            .map(|own| format!("{}: {}", in_words(own.lines), self.first_line(&own.range)))
-            .collect();
-        let headings: Vec<_> = rest
-            .iter()
-            .filter(|own| {
-                let kinds = [RestKind::Heading, RestKind::Rule, RestKind::Frontmatter];
-                kinds.contains(&own.kind)
-            })
-            .map(|own| own.lines.0)
-            .collect();
+        // Whoever deletes the log must have seen where all of its words are. Only the lines
+        // in `headings` have none that matter.
+        let mut other = Vec::new();
+        let mut headings = Vec::new();
+        for own in rest {
+            let what = match own.kind {
+                RestKind::Text | RestKind::Section => "",
+                RestKind::Underlined => ", read as a heading",
+                RestKind::Frontmatter => ", the frontmatter",
+                RestKind::Heading | RestKind::Rule => {
+                    headings.push(own.lines.0);
+                    continue;
+                }
+                RestKind::Blank | RestKind::Refused(_) => continue,
+            };
+            let words = if own.kind == RestKind::Frontmatter {
+                let mut lines = self.text[own.range.clone()].lines().skip(1).map(str::trim);
+                let first = lines.find(|own| !["", "---"].contains(own));
+                excerpt(first.unwrap_or("nothing"))
+            } else {
+                self.first_line(&own.range)
+            };
+            other.push(format!("{}{what}: {words}", in_words(own.lines)));
+        }
+        if rest.iter().any(|own| own.kind == RestKind::Underlined) {
+            other.push(
+                "Markdown reads text as a heading if a line such as `---` is right below it. A \
+                 blank line above that line makes it text again."
+                    .to_owned(),
+            );
+        }
         add_list(text, "In no record, so only in the log:", other);
         if !headings.is_empty() {
             let _ = write!(

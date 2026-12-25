@@ -323,9 +323,10 @@ fn an_id_that_a_file_has_already_is_named_with_the_file() {
     let found = preview(log, &more, &[]);
     for number in 1..4 {
         let expected = format!(
-            "D-00{number} on line {} is the ID of docs/decisions/D-00{number}-x.md already. If they \
-             are the same, remove one of them. If not, give the entry another ID in the log, and \
-             correct what cites it.\n",
+            "D-00{number} on line {} is the ID of docs/decisions/D-00{number}-x.md already. If it was \
+             imported before and only that file has changed since, remove the entry from the log. If \
+             the log is right, remove that file. If they are different things, give the entry \
+             another ID in the log, and correct what cites it.\n",
             number + 1
         );
         assert_has(&found, &[&expected]);
@@ -441,6 +442,94 @@ fn ids_in_one_kind_of_place_share_a_line() {
         named.join(", ")
     );
     assert_has(&preview(&log, &[], &[]), &[&expected]);
+}
+
+/// Somebody deletes the log in the end, so all words in it that no record has are shown,
+/// and not only counted among the headings.
+#[test]
+fn text_that_markdown_reads_as_a_heading_is_named() {
+    let log = "\
+# Log
+
+## Closed
+
+### D-001. Use Git
+
+We chose Git because it is there,
+and everybody knows it.
+---
+
+### D-002. Use make
+
+Run this:
+# make install
+
+## Storage
+
+### D-003. C
+";
+    let more = "
+In no record, so only in the log:
+  lines 7-9, read as a heading: We chose Git because it is there,
+  line 14: # make install
+  line 16: ## Storage
+  Markdown reads text as a heading if a line such as `---` is right below it. A blank line above \
+                that line makes it text again.
+
+The headings of the log and its sections, and what separates entries, are in no record either \
+                (lines 1, 3).
+";
+    // The heading above no longer counts, so this may be why there is no status.
+    let hint = "2 entries have no status, because the headings above do not name one. The text on \
+                lines 7-8 counts as a heading above D-002, because of line 9. If it is none, a blank \
+                line above line 9 makes it text again. Give all of them one";
+    for eol in ["\n", "\r\n"] {
+        let found = preview(&log.replace('\n', eol), &[], &[]);
+        assert_has(&found, &[more, hint]);
+        // The way out works.
+        let found = preview(
+            &log.replace("\n---", "\n\n---").replace('\n', eol),
+            &[],
+            &[],
+        );
+        assert_lacks(
+            &found,
+            &["read as", "reads text as", "We chose Git", "counts as"],
+        );
+        assert_has(&found, &["(lines 1, 3, 10)", "decision, accepted: 2"]);
+    }
+}
+
+/// An underlined title or status is what it looks like.
+#[test]
+fn an_underlined_heading_of_the_log_is_no_text() {
+    let log =
+        "Decisions\n===\n\nClosed\n------\n\n### D-001. A\n\nStorage\n-------\n\n### D-002. B\n";
+    let found = preview(log, &[], &[]);
+    let expected = [
+        "In no record, so only in the log:\n  lines 9-10, read as a heading: Storage\n  Markdown",
+        "(lines 1, 4).",
+        "The text on line 9 counts as a heading above D-002, because of line 10.",
+    ];
+    assert_has(&found, &expected);
+    // More than one line is no title.
+    let found = preview(&format!("We chose\nthis.\n===\n\n{log}"), &[], &[]);
+    let expected = "log:\n  lines 1-3, read as a heading: We chose\n  lines 5-6, read as a heading: \
+                    Decisions\n";
+    assert_has(&found, &[expected]);
+    // It is not to blame for an entry that is not below it.
+    let log = "We chose\nthis.\n===\n\n## Open\n\n### D-001. A\n\n# More\n\n### D-002. B\n";
+    let found = preview(log, &[], &[]);
+    assert_has(&found, &["1 entry has no status", "do not name one. Give"]);
+    assert_lacks(&found, &["counts as a heading"]);
+}
+
+/// What a log starts with may only look like frontmatter.
+#[test]
+fn text_between_two_lines_at_the_start_is_named() {
+    let log = "---\n\nOur team decided all of this.\n\n---\n\n## Open\n\n### D-001. A\n";
+    let expected = "log:\n  lines 1-5, the frontmatter: Our team decided all of this.\n\n";
+    assert_has(&preview(log, &[], &[]), &[expected]);
 }
 
 /// Records that cannot be seen may have the ID of an entry.
