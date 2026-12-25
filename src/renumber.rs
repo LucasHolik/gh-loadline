@@ -125,9 +125,7 @@ fn find_record<'r>(
         return Err(format!("{shown} is not in this repository."));
     };
     if !asked.exists {
-        return Err(format!(
-            "{shown} does not exist. Write the path of the record from the current folder."
-        ));
+        return Err(asked.explain_absence(typed, "the record"));
     }
     let is_asked = |file: &FilePath| *file == asked.path || asked.real.as_ref() == Some(file);
     if let Some(record) = records.all().iter().find(|own| is_asked(&own.file)) {

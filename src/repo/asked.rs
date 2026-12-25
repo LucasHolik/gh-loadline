@@ -5,6 +5,8 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+use crate::text::excerpt;
+
 use super::{DiscoverError, FilePath, Place, ReadError, Repo, is_on_network, path_to_bytes};
 
 /// A path that somebody asked about. Nothing needs to exist there.
@@ -19,19 +21,85 @@ pub struct Asked {
     pub real: Option<FilePath>,
     pub is_folder: bool,
     pub exists: bool,
+    /// The folder that the path was taken from, if it is not the current one. See
+    /// `Repo::folder_of_alias`.
+    pub taken_from: Option<FilePath>,
+    /// Its path from the folder where somebody ran an alias of Git, if nothing is there
+    /// and it was taken from the current folder instead.
+    pub passed_over: Option<FilePath>,
 }
 
 impl Repo {
-    /// Finds what a path means, given from the current folder or in full. Nothing
-    /// if it is outside the repository.
+    /// Finds what a path means, given in full or from the folder where somebody typed
+    /// it. Nothing if it is outside the repository.
+    ///
+    /// That is the current folder, unless Git ran Loadline as an alias. Git gives other
+    /// programs the same variable, such as some hooks, and nothing tells them apart. So
+    /// if there is only something at the path from the current folder, that is meant.
     pub fn find_asked(&self, typed: &Path) -> Result<Option<Asked>, DiscoverError> {
         // Even looking would contact a server.
         if is_on_network(typed) && !is_on_network(&self.root) {
             return Ok(None);
         }
-        let mut full = env::current_dir()
+        let here = env::current_dir()
             .and_then(|folder| folder.canonicalize())
             .map_err(|error| DiscoverError::Io("find the current folder", error))?;
+        let folder = self.folder_of_alias(&here).filter(|_| typed.is_relative());
+        let Some(folder) = folder else {
+            return Ok(self.find_from(here, typed));
+        };
+        let there = self.find_from(self.root.join(&folder), typed);
+        // A file that was deleted or left out is still one that can be asked about.
+        let is_known = |own: &Asked| {
+            let path = own.real.as_ref().unwrap_or(&own.path).as_ref();
+            own.exists || self.deleted.iter().any(|gone| gone.starts_with(path))
+        };
+        let passed_over = match there {
+            Some(there) if !is_known(&there) => Some(there),
+            there => return Ok(there.map(|own| own.from(&folder))),
+        };
+        let here = self.find_from(here, typed).filter(is_known);
+        Ok(match here {
+            Some(here) => Some(Asked {
+                passed_over: passed_over.map(|own| own.path),
+                ..here
+            }),
+            None => passed_over.map(|own| own.from(&folder)),
+        })
+    }
+
+    /// The folder where somebody ran an alias such as `!loadline`, from the top, if it
+    /// is not the top itself (E-103). Git runs such an alias from the top, with that
+    /// folder in GIT_PREFIX.
+    ///
+    /// Hooks and other programs that Git runs get the variable too, and they mean paths
+    /// from the top. Some can be told by other variables. It may also be left over from a
+    /// program that somebody started through an alias, and then the current folder is
+    /// often not the top.
+    fn folder_of_alias(&self, here: &Path) -> Option<PathBuf> {
+        let folder = PathBuf::from(env::var_os("GIT_PREFIX")?);
+        let is_plain = |part| matches!(part, Component::Normal(_));
+        if here != self.root || folder.as_os_str().is_empty() || !folder.components().all(is_plain)
+        {
+            return None;
+        }
+        // The first is set by commits and merges for their hooks, the second by merges,
+        // and the third has this value only during a rebase.
+        let is_set = |name| env::var_os(name).is_some();
+        if is_set("GIT_INDEX_FILE")
+            || is_set("GIT_REFLOG_ACTION")
+            || env::var_os("GIT_SEQUENCE_EDITOR").is_some_and(|own| own == ":")
+        {
+            return None;
+        }
+        // Following it also makes sure that it is a folder in this repository.
+        let real = self.locate_folder(&folder).ok()??;
+        Some(real.as_ref().to_owned())
+    }
+
+    /// Finds what a path means from this folder, which must be canonical.
+    fn find_from(&self, folder: PathBuf, typed: &Path) -> Option<Asked> {
+        let mut full = folder;
         for part in typed.components() {
             match part {
                 Component::CurDir => {}
@@ -43,9 +111,7 @@ impl Repo {
                 part => full.push(part),
             }
         }
-        let Some(path) = self.path_from_the_top(&full) else {
-            return Ok(None);
-        };
+        let path = self.path_from_the_top(&full)?;
 
         let found = self.follow(&path).map_err(|error| match error {
             // Nothing can have a name that is too long.
@@ -79,12 +145,14 @@ impl Repo {
             Some(real) if differs_in_case(&path, real) && !has_link() => real,
             _ => &path,
         };
-        Ok(Some(Asked {
+        Some(Asked {
             path: FilePath::from_the_top(path),
             real: real.as_deref().map(FilePath::from_the_top),
             is_folder,
             exists,
-        }))
+            taken_from: None,
+            passed_over: None,
+        })
     }
 
     /// Turns a full path without `..` into one from the top. Nothing if it is
@@ -111,6 +179,30 @@ impl Repo {
         // Or it may lead to something inside.
         let real = resolve_existing(full)?;
         Some(real.strip_prefix(&self.root).ok()?.to_owned())
+    }
+}
+
+impl Asked {
+    fn from(self, folder: &Path) -> Self {
+        Self {
+            taken_from: Some(FilePath::from_the_top(folder)),
+            ..self
+        }
+    }
+
+    /// The error for a command that needs a file, such as "the log", if nothing is at the
+    /// path. Safe to print.
+    pub fn explain_absence(&self, typed: &Path, file: &str) -> String {
+        let shown = excerpt(&typed.to_string_lossy());
+        match &self.taken_from {
+            None => {
+                format!("{shown} does not exist. Write the path of {file} from the current folder.")
+            }
+            Some(folder) => format!(
+                "{shown} does not exist. It was looked up from {folder}, the folder where Git was \
+                 run. Write the path of {file} from there."
+            ),
+        }
     }
 }
 

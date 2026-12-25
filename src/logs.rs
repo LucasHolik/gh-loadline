@@ -297,7 +297,7 @@ fn find(repo: &Repo, records: &Records, typed: &Path) -> Result<(FilePath, Strin
                  gets it."
             )
         } else {
-            format!("{shown} does not exist. Write the path of the log from the current folder.")
+            asked.explain_absence(typed, "the log")
         });
     }
     if asked.is_folder {

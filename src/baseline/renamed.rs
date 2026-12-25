@@ -11,6 +11,10 @@ use crate::next_id::digits_at_start;
 use crate::records::Records;
 use crate::repo::FilePath;
 
+/// A file is about as large as an entry if it has no more than 5% more or less, which is
+/// one token in this many. Links that lead to other folders change it by less.
+const TOLERANCE: usize = 20;
+
 /// A file that has an entry in the baseline, but is not there.
 pub struct Gone<'a> {
     pub path: &'a FilePath,
@@ -152,14 +156,6 @@ impl Sign {
     fn is_enough(self) -> bool {
         matches!(self, Self::Names(_) | Self::Id)
     }
-
-    /// How much larger or smaller a file may be to count as about as large.
-    fn tolerance(self, tokens: usize) -> usize {
-        match self {
-            Self::Size => tokens / 20,
-            _ => tokens / 10,
-        }
-    }
 }
 
 fn is_in_a_folder_of(types: &[RecordType], path: &Path) -> bool {
@@ -173,7 +169,7 @@ impl Group {
         self.new.sort_unstable();
         // Two that have the same size to the token come before all others.
         let mut pairs = self.take_pairs(|_| 0);
-        pairs.extend(self.take_pairs(|tokens| sign.tolerance(tokens)));
+        pairs.extend(self.take_pairs(|tokens| tokens / TOLERANCE));
         if let (true, &[(_, old)], &[(_, now)]) = (sign.is_enough(), &*self.gone, &*self.new) {
             pairs.push((old, now));
         }
