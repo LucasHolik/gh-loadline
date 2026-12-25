@@ -16,7 +16,7 @@ Tests with a time bound must leave room for the Intel macOS runner (B-002).
 
 ## Part 3: `import --write`
 
-**Status**: in progress, on branch `phase-3-part3-write`, attempt 2 of 3, in review again
+**Status**: in progress, on branch `phase-3-part3-write`, attempt 3 of 3, in its third review
 
 **Goal**: the records of the preview, on disk.
 
