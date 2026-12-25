@@ -166,6 +166,33 @@ fn what_applies_in_five_thousand_files_is_found_quickly() {
     context(&repo, ".", "500 records apply", MOST);
 }
 
+#[test]
+#[ignore = "a benchmark, which writes 5,000 files and needs a computer that is not busy"]
+fn records_in_five_thousand_files_are_shown_and_counted_quickly() {
+    let sandbox = Sandbox::new();
+    let repo = with_citations(&sandbox);
+    // Without `paths`, so every file is searched for a citation of it.
+    let text = "---\nid: D-900\ntitle: x\nstatus: accepted\n---\n";
+    write(&repo, "docs/decisions/D-900.md", text);
+    let all: Vec<_> = (1_000..1_500).map(|id| format!("D-{id}")).collect();
+    let mut show = vec!["show", "D-1", "x"];
+    show.extend(all.iter().map(String::as_str));
+    for (args, start) in [
+        (&["status"][..], "501 records: "),
+        (&show, "error: No record has the ID D-1."),
+    ] {
+        let mut times = [Duration::ZERO; 6].map(|_| {
+            let started = Instant::now();
+            let run = run(&mut sandbox.loadline(&repo, args));
+            assert!(run.stdout.starts_with(start), "{run:?}");
+            started.elapsed()
+        });
+        times.sort_unstable();
+        eprintln!("{} took {:?} to {:?}", args[0], times[0], times[5]);
+        assert!(times[2] < MOST, "{times:?}");
+    }
+}
+
 /// Every file cites every record in one long chain, all of which the last replaced.
 #[test]
 #[ignore = "a benchmark, which writes 5,000 files and needs a computer that is not busy"]

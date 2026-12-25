@@ -75,6 +75,7 @@ Only `README.md`, `AGENTS.md`, `CLAUDE.md` and `ARCHITECTURE.md` live in the roo
 | --- | --- |
 | `README.md` | What exists now, for a newcomer: what it does, how to install and use it, its limits. The only README. |
 | `ARCHITECTURE.md` | Short map of the code as it is: modules, interfaces, dependencies, data flow. |
+| `docs/json.md` | Reference of the JSON output, for users. |
 | `docs/spec.md` | The living specification. The overseer keeps it current. |
 | `docs/rough_plan.md` | End goal and phases, each with a definition of done. High level. |
 | `docs/plan.md` | The current phase only, in numbered parts. |

@@ -62,3 +62,23 @@ fn the_help_for_check_explains_its_options_and_exit_codes() {
         assert!(help.contains(expected), "{expected:?} is not in {help}");
     }
 }
+
+#[test]
+fn the_help_for_show_and_status_explains_their_exit_codes() {
+    for (command, expected) in [
+        (
+            "show",
+            "1 at least one ID has no record that can be printed",
+        ),
+        ("status", "0 whatever it finds"),
+    ] {
+        let output = loadline(&[command, "--help"]);
+        assert_eq!(output.status.code(), Some(0));
+        let help = String::from_utf8_lossy(&output.stdout);
+        for expected in [expected, "2 wrong usage", "--json", "one JSON object"] {
+            // It may wrap anywhere.
+            let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(help.contains(expected), "{expected:?} is not in {help}");
+        }
+    }
+}

@@ -10,8 +10,10 @@ mod findings;
 mod frontmatter;
 mod imports;
 mod json;
+mod layout;
 mod links;
 mod markdown;
+mod measure;
 mod new;
 mod next_id;
 mod patterns;
@@ -20,6 +22,8 @@ mod references;
 mod renumber;
 mod repeats;
 mod repo;
+mod show;
+mod status;
 mod text;
 mod tokens;
 mod writing;
@@ -120,6 +124,24 @@ enum Command {
         /// The record to change, which should be the newer of the two
         file: PathBuf,
     },
+    /// Print records whole, given their IDs, with what replaced them
+    #[command(after_help = SHOW_EXIT_CODES)]
+    Show {
+        /// IDs, such as D-012. Each record is printed once, in this order
+        #[arg(value_name = "ID", required = true)]
+        ids: Vec<String>,
+        /// Print one JSON object, even if the command fails
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print the state of the repository on one screen: open records, how many there are of each
+    /// type and status, and the files nearest to their limits or over them
+    #[command(after_help = STATUS_EXIT_CODES)]
+    Status {
+        /// Print one JSON object with everything, even if the command fails
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 const WRITING_EXIT_CODES: &str = "Exit codes: 0 done, perhaps with warnings on stderr, 2 wrong \
@@ -156,7 +178,15 @@ const CONTEXT_EXIT_CODES: &str = "Exit codes: 0 whether or not a record applies,
                                   mistake in loadline.toml, or a failure such as no Git \
                                   repository.";
 
-/// What `--help` says after the options.
+const SHOW_EXIT_CODES: &str = "Exit codes: 0 fine, 1 at least one ID has no record that can be \
+                               printed, 2 wrong usage, a mistake in loadline.toml, or a failure \
+                               such as no Git repository.";
+
+const STATUS_EXIT_CODES: &str = "Exit codes: 0 whatever it finds, because `loadline check` is what \
+                                 fails, 2 wrong usage, a mistake in loadline.toml, or a failure \
+                                 such as no Git repository.";
+
+/// What `context --help` says after the options.
 const CONTEXT_HELP: &str = "\
 Examples:
   loadline context src/auth/login.rs
@@ -238,6 +268,8 @@ fn main() -> ExitCode {
             };
             (false, change(renumber))
         }
+        Command::Show { ids, json } => (json, show(&ids, json)),
+        Command::Status { json } => (json, show_status(json)),
     };
     let (output, code) = match outcome {
         Ok(done) => done,
@@ -256,41 +288,79 @@ fn main() -> ExitCode {
     }
 }
 
-fn check(strict: bool, json: bool) -> Outcome {
-    let repo = Repo::discover()?;
-    let config = Config::load(&repo)?;
-    let records = Records::load(&repo, &config);
-    let report = check::run(&repo, &config, &records, strict);
-    let output = if json {
-        report.to_json().to_string()
+/// What every command starts from.
+struct Workspace {
+    repo: Repo,
+    config: Config,
+    records: Records,
+}
+
+impl Workspace {
+    /// Reads the repository of the current folder.
+    fn open() -> Result<Self, Failure> {
+        let repo = Repo::discover()?;
+        let config = Config::load(&repo)?;
+        let records = Records::load(&repo, &config);
+        Ok(Self {
+            repo,
+            config,
+            records,
+        })
+    }
+}
+
+/// Writes only the form that was asked for.
+fn write_as(
+    json: bool,
+    to_json: impl FnOnce() -> Value,
+    to_text: impl FnOnce() -> String,
+) -> Option<String> {
+    Some(if json {
+        to_json().to_string()
     } else {
-        report.to_string()
-    };
-    let code = if report.passed() { 0 } else { PROBLEMS_FOUND };
-    Ok((Some(output), code))
+        to_text()
+    })
+}
+
+fn check(strict: bool, json: bool) -> Outcome {
+    let own = Workspace::open()?;
+    let report = check::run(&own.repo, &own.config, &own.records, strict);
+    let output = write_as(json, || report.to_json(), || report.to_string());
+    Ok((output, if report.passed() { 0 } else { PROBLEMS_FOUND }))
 }
 
 fn find_context(question: &Question, limit: usize, json: bool) -> Outcome {
-    let repo = Repo::discover()?;
-    let config = Config::load(&repo)?;
-    let records = Records::load(&repo, &config);
-    let context = context::find(&repo, &records, question).map_err(Failure::from)?;
-    let output = if json {
-        context.to_json(limit).to_string()
+    let own = Workspace::open()?;
+    let context = context::find(&own.repo, &own.records, question).map_err(Failure::from)?;
+    let output = write_as(json, || context.to_json(limit), || context.to_text(limit));
+    Ok((output, 0))
+}
+
+fn show(ids: &[String], json: bool) -> Outcome {
+    let own = Workspace::open()?;
+    let shown = show::find(&own.repo, &own.config, &own.records, ids);
+    let output = write_as(json, || shown.to_json(), || shown.to_text());
+    let code = if shown.is_complete() {
+        0
     } else {
-        context.to_text(limit)
+        PROBLEMS_FOUND
     };
-    Ok((Some(output), 0))
+    Ok((output, code))
+}
+
+fn show_status(json: bool) -> Outcome {
+    let own = Workspace::open()?;
+    let status = status::find(&own.repo, &own.config, &own.records);
+    let output = write_as(json, || status.to_json(), || status.to_text());
+    Ok((output, 0))
 }
 
 /// Runs a command that writes, and prints its result, and all else to stderr. If the
 /// result cannot be printed, it goes to stderr too, so that nobody makes the change
 /// again.
 fn change(work: impl FnOnce(&Repo, &Config, &Records) -> Result<Written, String>) -> Outcome {
-    let repo = Repo::discover()?;
-    let config = Config::load(&repo)?;
-    let records = Records::load(&repo, &config);
-    let Written { output, notes } = work(&repo, &config, &records)?;
+    let own = Workspace::open()?;
+    let Written { output, notes } = work(&own.repo, &own.config, &own.records)?;
     for note in notes {
         let _ = writeln!(io::stderr(), "{note}");
     }

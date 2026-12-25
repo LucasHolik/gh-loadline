@@ -8,10 +8,10 @@ use std::fmt;
 use std::path::Path;
 
 use crate::config::{self, Config, Limit};
-use crate::entry;
 use crate::findings::{Finding, Findings, Kind, Severity};
 use crate::imports::{Imports, Load, NotCounted, Reason};
 use crate::json::{self, Value};
+use crate::measure::{self, Measured};
 use crate::records::Records;
 use crate::references;
 use crate::repeats::{self, Over};
@@ -30,18 +30,10 @@ pub struct Report {
     /// Every file that was measured, in the order of their paths.
     files: Vec<Measured>,
     binary_files_skipped: usize,
-    has_config: bool,
+    /// Why no file has a limit, if none has.
+    why_nothing: String,
     /// Whether warnings fail the check too.
     strict: bool,
-}
-
-/// A file with its size, which includes imports if agents load them with it.
-#[derive(Clone)]
-struct Measured {
-    path: FilePath,
-    tokens: usize,
-    imports: usize,
-    limit: usize,
 }
 
 /// Something to report. What to say about some depends on what else is found.
@@ -68,30 +60,25 @@ pub fn run(repo: &Repo, config: &Config, records: &Records, strict: bool) -> Rep
         findings: Findings::default(),
         files: Vec::new(),
         binary_files_skipped: 0,
-        has_config: config.has_file(),
+        why_nothing: measure::why_nothing(config),
         strict,
     };
     for finding in config.findings() {
         report.findings.add(finding.clone());
     }
-    // Any limit in the config, or its defaults, comes before that of all records.
-    let limit_for = |path: &FilePath| config.limit_for(path).or_else(|| records.limit_for(path));
     let mut imports = Imports::new(repo);
     let mut found = Vec::new();
     // The files that the report already covers, although they have no limit.
     let mut imported = HashSet::new();
-    for path in repo.files() {
-        let Some(limit) = limit_for(path) else {
-            continue;
-        };
-        let mut load = match measure(repo, records, &mut imports, path, &limit) {
+    for (path, limit, load) in measure::all(repo, config, records, &mut imports) {
+        let mut load = match load {
             Ok(Some(load)) => load,
             Ok(None) => {
                 report.binary_files_skipped += 1;
                 continue;
             }
             Err(error) => {
-                found.extend(cannot_measure(path, &error).map(Found::Finding));
+                found.extend(cannot_measure(&path, &error).map(Found::Finding));
                 continue;
             }
         };
@@ -100,14 +87,10 @@ pub fn run(repo: &Repo, config: &Config, records: &Records, strict: bool) -> Rep
         // Otherwise the size is unknown, so it is not given as if it were. A
         // finding says so, and fails the check.
         let is_size_known = load.too_large.is_empty();
-        let measured = Measured {
-            path: path.clone(),
-            tokens: load.tokens(),
-            imports: load.files.len() - 1,
-            limit: limit.tokens,
-        };
-        let is_over = measured.tokens > measured.limit;
-        let over = is_over.then(|| over_limit(measured.clone(), &mut load));
+        let measured = Measured::new(path, limit, &load);
+        let over = measured
+            .is_over()
+            .then(|| over_limit(measured.clone(), &mut load));
         found.extend(load.not_counted.into_iter().map(Found::NotCounted));
         found.extend(over.map(Found::OverLimit));
         if is_size_known {
@@ -129,6 +112,7 @@ pub fn run(repo: &Repo, config: &Config, records: &Records, strict: bool) -> Rep
              checked.",
         ));
     }
+    let limit_for = |path: &FilePath| measure::limit_for(config, records, path);
     add_large_files(&mut report.findings, repo, limit_for, &imported);
     report
 }
@@ -179,39 +163,6 @@ fn add_found(findings: &mut Findings, repo: &Repo, imports: &Imports, found: Vec
             }
         }
     }
-}
-
-/// Finds what agents load along with a file, including the file itself. Gives
-/// nothing for a binary file that only a glob matched: a key such as `docs/**`
-/// is about the documents, not the images among them.
-fn measure(
-    repo: &Repo,
-    records: &Records,
-    imports: &mut Imports,
-    path: &FilePath,
-    limit: &Limit,
-) -> Result<Option<Load>, ReadError> {
-    if entry::loads_imports(path) {
-        return imports.follow(path).map(Some);
-    }
-    let load = |tokens| {
-        Some(Load {
-            files: vec![(path.clone(), tokens)],
-            not_counted: Vec::new(),
-            too_large: Vec::new(),
-        })
-    };
-    if let Some(tokens) = records.tokens(path) {
-        return Ok(load(tokens));
-    }
-    let contents = match repo.read(path) {
-        Ok(contents) if tokens::is_binary(&contents) && !limit.is_exact => return Ok(None),
-        Err(ReadError::TooLarge { is_binary, .. }) if is_binary && !limit.is_exact => {
-            return Ok(None);
-        }
-        contents => contents?,
-    };
-    Ok(load(tokens::estimate(&contents)))
 }
 
 /// Describes a file that is over its limit, and what to cut. If it loads files
@@ -481,14 +432,7 @@ impl Report {
 
     /// The report for `--json`. It has every finding and file, unlike the text.
     pub fn to_json(&self) -> Value {
-        let files = self.files.iter().map(|file| {
-            Value::Object(vec![
-                ("path", file.path.exact().as_ref().into()),
-                ("tokens", Value::Number(file.tokens)),
-                ("limit", Value::Number(file.limit)),
-                ("import_count", Value::Number(file.imports)),
-            ])
-        });
+        let files = self.files.iter().map(Measured::to_json);
         json::document(
             if self.passed() { "passed" } else { "failed" },
             vec![
@@ -505,35 +449,9 @@ impl Report {
     /// Files that are not over their limits, nearest to them first.
     fn within_limit(&self) -> Vec<&Measured> {
         let files = self.files.iter();
-        let mut within: Vec<_> = files.filter(|file| file.tokens <= file.limit).collect();
-        // Compares the shares of the limits, without dividing. Where all limits
-        // are the same, this puts the largest file first.
-        within.sort_by(|a, b| {
-            let share =
-                |file: &Measured, other: &Measured| file.tokens as u128 * other.limit as u128;
-            share(b, a).cmp(&share(a, b))
-        });
+        let mut within: Vec<_> = files.filter(|file| !file.is_over()).collect();
+        within.sort_by(|a, b| a.compare_share(b));
         within
-    }
-}
-
-impl Measured {
-    /// Such as `2,000 tokens with 1 import`.
-    fn size(&self) -> String {
-        self.with_imports(count(self.tokens, "token"))
-    }
-
-    /// Such as `2,000 of 4,000 tokens with 1 import`.
-    fn size_and_limit(&self) -> String {
-        let (tokens, limit) = (thousands(self.tokens), count(self.limit, "token"));
-        self.with_imports(format!("{tokens} of {limit}"))
-    }
-
-    fn with_imports(&self, mut size: String) -> String {
-        if self.imports > 0 {
-            size.push_str(&format!(" with {}", count(self.imports, "import")));
-        }
-        size
     }
 }
 
@@ -582,15 +500,7 @@ impl fmt::Display for Report {
         let mut details = Vec::new();
         match files.first() {
             None => {
-                let names = entry::NAMES.join(", ");
-                write!(
-                    f,
-                    "ok: nothing to check, because this repository has no {names} or {}",
-                    entry::COPILOT_FILE
-                )?;
-                if self.has_config {
-                    f.write_str(", and no text file matches a limit in loadline.toml")?;
-                }
+                write!(f, "ok: nothing to check, because {}", self.why_nothing)?;
                 details.push("files that Git ignores are not checked".to_owned());
             }
             Some(file) => {
