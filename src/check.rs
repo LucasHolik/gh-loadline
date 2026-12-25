@@ -180,11 +180,15 @@ fn add_found(findings: &mut Findings, repo: &Repo, imports: &Imports, found: Vec
 fn over_limit(file: Measured, load: &mut Load) -> OverLimit {
     let own = load.files[0].1;
     let limit = thousands(file.limit);
-    let without = |body| format!("{} without its frontmatter, ", thousands(body));
+    let without = |counted| {
+        let rest = thousands(file.tokens - counted);
+        let counted = thousands(counted);
+        format!("{counted} without the {rest} of its frontmatter that do not count, ")
+    };
     let over = match file.baseline {
         Some(most) => format!(
             "{}more than the {} that it may have in {BASELINE_FILE}, and over the limit of {limit}",
-            file.body().map(without).unwrap_or_default(),
+            file.counted().map(without).unwrap_or_default(),
             thousands(most)
         ),
         None => format!("over the limit of {limit}"),
@@ -551,7 +555,7 @@ impl fmt::Display for Report {
         let mut details = Vec::new();
         match files.first() {
             None if in_baseline.is_some() => {
-                write!(f, "ok: no file within its limit")?;
+                write!(f, "ok: every file with a limit is in the baseline")?;
                 details.push("estimated".to_owned());
             }
             None => {

@@ -43,6 +43,20 @@ fn repo(sandbox: &Sandbox, files: &[(&str, &str)], entries: &str) -> PathBuf {
     repo
 }
 
+/// Adds a submodule at `lib` with these files, and commits it.
+fn add_submodule(sandbox: &Sandbox, repo: &Path, files: &[(&str, &str)]) {
+    let library = sandbox.repo("library");
+    for (path, contents) in files {
+        write(&library, path, contents);
+    }
+    sandbox.commit(&library);
+    // By default, Git does not clone submodules from a local path.
+    let allow = ["-c", "protocol.file.allow=always"];
+    let add = ["submodule", "--quiet", "add", "../library", "lib"];
+    sandbox.git(repo, &[&allow[..], &add[..]].concat());
+    sandbox.commit(repo);
+}
+
 fn lower(sandbox: &Sandbox, repo: &Path) -> Run {
     run(&mut sandbox.loadline(repo, &["baseline"]))
 }
@@ -138,7 +152,7 @@ mod checking {
         );
         assert_ok(
             &check(&sandbox, &repo),
-            "ok: no file within its limit (estimated, 1 file in the baseline, 1 of which \
+            "ok: every file with a limit is in the baseline (estimated, 1 file in the baseline, 1 of which \
              `loadline baseline` can lower)",
         );
         assert_eq!(findings(&sandbox, &repo), []);
@@ -263,6 +277,108 @@ mod checking {
         assert_eq!(contents(&repo), baseline(""));
     }
 
+    /// Each has the same name as before, whatever the sizes would suggest.
+    #[test]
+    fn the_files_of_a_renamed_folder_are_each_named_once() {
+        let sandbox = Sandbox::new();
+        let config = "version = 1\n[limits]\n\"manual/*\" = 4000\n";
+        let files = [
+            ("loadline.toml", config),
+            ("manual/guide1.md", &*text(5_500)),
+            ("manual/guide2.md", &text(6_000)),
+            ("manual/guide3.md", &text(6_500)),
+        ];
+        let repo = repo(&sandbox, &files, "");
+        for sizes in [[9_000, 8_000, 7_000], [7_000, 8_000, 9_000]] {
+            let entries = sizes.iter().zip(1..);
+            let entries =
+                entries.map(|(size, number)| format!("\"docs/guide{number}.md\" = {size}\n"));
+            write(&repo, FILE, baseline(&entries.collect::<String>()));
+            let report = check(&sandbox, &repo).stdout;
+            let notes = lower(&sandbox, &repo).stderr;
+            for number in 1..=3 {
+                let old = format!("docs/guide{number}.md is gone");
+                let new = format!("manual/guide{number}.md is");
+                assert_says(
+                    &report,
+                    &[&format!("{old}, but still has an entry. If {new}")],
+                );
+                assert_says(&notes, &[&format!("{old}, and {new} over its limit")]);
+            }
+        }
+    }
+
+    /// Such as those of the packages in one folder.
+    #[test]
+    fn files_with_one_name_are_told_apart_by_their_folders() {
+        let sandbox = Sandbox::new();
+        let files = [
+            ("apps/a/docs/AGENTS.md", &*text(6_000)),
+            ("apps/b/docs/AGENTS.md", &text(5_000)),
+            ("apps/b/AGENTS.md", &text(5_500)),
+        ];
+        let entries = "\"packages/b/AGENTS.md\" = 9000\n\"packages/b/docs/AGENTS.md\" = 9000\n\
+                       \"packages/a/docs/AGENTS.md\" = 9000\n";
+        let repo = repo(&sandbox, &files, entries);
+        let run = check(&sandbox, &repo);
+        for rest in ["b/AGENTS.md", "b/docs/AGENTS.md", "a/docs/AGENTS.md"] {
+            let expected = format!(
+                "packages/{rest} is gone, but still has an entry. If apps/{rest} is the same file"
+            );
+            assert_says(&run.stdout, &[&expected]);
+        }
+    }
+
+    /// Two that share a name, one that has another name too, and one too many. A file
+    /// with an entry that has no effect is not offered either, because it cannot have two.
+    #[test]
+    fn no_file_is_named_for_two_entries() {
+        let sandbox = Sandbox::new();
+        let files = [
+            ("x/a/AGENTS.md", &*text(6_000)),
+            ("x/b/AGENTS.md", &text(5_000)),
+            ("x/CLAUDE.md", &text(5_500)),
+            ("y/CLAUDE.md", &text(5_600)),
+        ];
+        let entries = "\"a/AGENTS.md\" = 7000\n\"b/AGENTS.md\" = 6500\n\
+                       \"b/GEMINI.md\" = 9000\n\"c/GEMINI.md\" = 9500\n\"GEMINI.md\" = 4500\n\
+                       \"y/CLAUDE.md\" = 4000\n";
+        let repo = repo(&sandbox, &files, entries);
+        let run = check(&sandbox, &repo);
+        for (old, new) in [
+            ("7: a/AGENTS.md", Some("x/a/AGENTS.md")),
+            ("8: b/AGENTS.md", Some("x/b/AGENTS.md")),
+            ("9: b/GEMINI.md", Some("x/CLAUDE.md")),
+            ("10: c/GEMINI.md", None),
+            ("11: GEMINI.md", None),
+        ] {
+            let next_step = match new {
+                Some(new) => format!("If {new} is the same file"),
+                None => "Run `loadline baseline`".to_owned(),
+            };
+            let expected = format!("{old} is gone, but still has an entry. {next_step}");
+            assert_says(&run.stdout, &[&expected]);
+        }
+    }
+
+    /// Its files are never checked, so it makes no difference whether they are here.
+    #[test]
+    fn a_file_in_a_submodule_needs_no_entry() {
+        let sandbox = Sandbox::new();
+        let repo = repo(&sandbox, &[], "\"lib/AGENTS.md\" = 5000\n");
+        add_submodule(&sandbox, &repo, &[("AGENTS.md", &text(5_000))]);
+        for _ in 0..2 {
+            let run = check(&sandbox, &repo);
+            let expected = "warning: loadline-baseline.toml:7: lib/AGENTS.md is in lib, another \
+                            Git repository, whose files Loadline does not check, so it needs no \
+                            entry. Run `loadline baseline`, which removes the entry.\n";
+            assert_says(&run.stdout, &[expected]);
+            let expected = [found("baseline-not-needed", FILE, Some(7))];
+            assert_eq!(findings(&sandbox, &repo), expected);
+            sandbox.git(&repo, &["submodule", "--quiet", "deinit", "--force", "lib"]);
+        }
+    }
+
     #[test]
     fn status_shows_both_numbers() {
         let sandbox = Sandbox::new();
@@ -361,7 +477,7 @@ mod imports {
         let repo = repo(&sandbox, &files, BOTH);
         assert_ok(
             &check(&sandbox, &repo),
-            "ok: no file within its limit (estimated, 2 files in the baseline)",
+            "ok: every file with a limit is in the baseline (estimated, 2 files in the baseline)",
         );
         write(&repo, "AGENTS.md", text(5_100));
         assert_errors(
@@ -379,6 +495,64 @@ mod imports {
             ("file-over-baseline CLAUDE.md", &[]),
         ];
         assert_errors(&sandbox, &repo, expected);
+    }
+
+    /// The baseline allows CLAUDE.md more than its own text, but its limit does not. So
+    /// nothing would be right after AGENTS.md is short, and that takes two errors.
+    #[test]
+    fn a_text_over_the_limit_by_itself_gets_an_error_of_its_own() {
+        let sandbox = Sandbox::new();
+        let claude = format!("@AGENTS.md\n{}", text(4_500));
+        let files = [("AGENTS.md", &*text(5_000)), ("CLAUDE.md", &claude)];
+        let entries = "\"AGENTS.md\" = 4800\n\"CLAUDE.md\" = 9300\n";
+        let repo = repo(&sandbox, &files, entries);
+        let two: &[(&str, &[&str])] = &[
+            ("file-over-baseline AGENTS.md", &[]),
+            ("file-over-baseline CLAUDE.md", &[]),
+        ];
+        assert_errors(&sandbox, &repo, two);
+
+        // The same where both load a part of it, so that the sizes alone do not show it.
+        let files = [
+            ("shared.md", text(1_000)),
+            ("AGENTS.md", format!("@shared.md\n{}", text(4_200))),
+            (
+                "CLAUDE.md",
+                format!("@AGENTS.md @shared.md\n{}", text(3_500)),
+            ),
+        ];
+        for (path, contents) in files {
+            write(&repo, path, contents);
+        }
+        write(&repo, FILE, baseline(&entries.replace("9300", "8500")));
+        assert_errors(&sandbox, &repo, two);
+    }
+
+    /// Only a few errors are tried for each file (`MOST_TRIED`). Those that are too
+    /// small to matter must not take the place of the one that does.
+    #[test]
+    fn small_errors_do_not_hide_the_one_that_covers_a_file() {
+        let sandbox = Sandbox::new();
+        let small: String = (0..10).map(|number| format!("@{number}.txt ")).collect();
+        let claude = small + "@AGENTS.md";
+        let config = "version = 1\n[limits]\n\"*.txt\" = 200\n";
+        let files = [
+            ("loadline.toml", config),
+            ("AGENTS.md", &*text(8_000)),
+            ("CLAUDE.md", &claude),
+        ];
+        let repo = repo(&sandbox, &files, "\"CLAUDE.md\" = 11000\n");
+        for number in 0..10 {
+            write(&repo, format!("{number}.txt"), text(300));
+        }
+        let errors = errors(&sandbox, &repo);
+        assert_eq!(errors.len(), 11, "{errors:?}");
+        let covering = errors.iter().find(|(_, others)| !others.is_empty());
+        let expected = (
+            "file-over-limit AGENTS.md".to_owned(),
+            vec!["CLAUDE.md".to_owned()],
+        );
+        assert_eq!(covering, Some(&expected));
     }
 
     #[test]
@@ -455,19 +629,19 @@ mod records {
         let repo = grown_in_its_fields(&sandbox, "paths:\n  - src/a.rs # why\n");
         assert_ok(
             &check(&sandbox, &repo),
-            "ok: no file within its limit (estimated, 1 file in the baseline)",
+            "ok: every file with a limit is in the baseline (estimated, 1 file in the baseline)",
         );
         let value = json_of(&sandbox, &repo, &["check"]);
         assert_eq!(value["findings"], json!([]));
         let file = json!({"path": LONG, "tokens": 2_007, "limit": 1_500, "import_count": 0,
-                          "baseline": 2_000, "body_tokens": 1_988});
+                          "baseline": 2_000, "counted_tokens": 1_988});
         assert_eq!(value["files"], json!([file]));
         let run = run(&mut sandbox.loadline(&repo, &["status"]));
         assert_says(
             &run.stdout,
             &[
-                "D-001-long.md 2,007 of 1,500 tokens, over, with 2,000 in the baseline (its \
-               frontmatter does not count)\n",
+                "D-001-long.md 2,007 of 1,500 tokens, over, with 2,000 in the baseline (up to \
+               250 tokens of its frontmatter do not count)\n",
             ],
         );
         let before = contents(&repo);
@@ -509,8 +683,8 @@ mod records {
             findings(&sandbox, &repo),
             [found("file-over-baseline", LONG, None)]
         );
-        let expected = "D-001-long.md is 2,013 tokens, 2,001 without its frontmatter, more than \
-                        the 2,000 that it may have in loadline-baseline.toml, and over the limit";
+        let expected = "D-001-long.md is 2,013 tokens, 2,001 without the 12 of its frontmatter \
+                        that do not count, more than the 2,000 that it may have in loadline-baseline.toml, and over the limit";
         assert_problem(&check(&sandbox, &repo), &[expected]);
         let run = run(&mut sandbox.loadline(&repo, &["status"]));
         assert_says(&run.stdout, &["over its 2,000 in the baseline"]);
@@ -518,6 +692,32 @@ mod records {
             &lower(&sandbox, &repo).stderr,
             &["is larger than its entry"],
         );
+    }
+
+    /// Otherwise text between two rules could grow for ever, and nobody would hear of
+    /// it. Whether it is valid YAML makes no difference.
+    #[test]
+    fn only_a_little_frontmatter_does_not_count() {
+        let sandbox = Sandbox::new();
+        let repo = grown_in_its_fields(&sandbox, "");
+        for start in ["---\nid: D-001\nnote: ", "---\nSome: text: "] {
+            let end = "\n---\n\nThe text.\n";
+            let record = |tokens: usize| {
+                let rest = tokens * 4 - start.len() - end.len();
+                format!("{start}{}{end}", "x".repeat(rest))
+            };
+            let over = found("file-over-baseline", LONG, None);
+            write(&repo, LONG, record(2_250));
+            assert!(!findings(&sandbox, &repo).contains(&over));
+            let value = json_of(&sandbox, &repo, &["check"]);
+            assert_eq!(value["files"][0]["counted_tokens"], 2_000);
+            write(&repo, LONG, record(2_251));
+            assert!(findings(&sandbox, &repo).contains(&over));
+            assert_says(
+                &check(&sandbox, &repo).stdout,
+                &["is 2,251 tokens, 2,001 without the 250 of its frontmatter that do not count"],
+            );
+        }
     }
 
     /// Nobody can tell where its text starts.
@@ -542,7 +742,7 @@ mod records {
         let expected = ["AGENTS.md", nested].map(|path| found("file-over-baseline", path, None));
         assert_eq!(findings(&sandbox, &repo), expected);
         let value = json_of(&sandbox, &repo, &["check"]);
-        assert!(!value.to_string().contains("body_tokens"));
+        assert!(!value.to_string().contains("counted_tokens"));
     }
 
     #[test]
@@ -773,6 +973,39 @@ mod lowering {
         assert_says(&lower(&sandbox, &repo).stdout, &[nothing]);
     }
 
+    /// Lowering an entry causes no problem by itself, so here another program writes at
+    /// the same time: a `git` that adds a long file whenever it runs `rev-parse`. On
+    /// Windows, a script cannot stand in for Git.
+    #[cfg(unix)]
+    #[test]
+    fn what_is_wrong_afterwards_is_said_at_once() {
+        let sandbox = Sandbox::new();
+        let files = [("a/AGENTS.md", &*text(4_500))];
+        let repo = repo(&sandbox, &files, "\"a/AGENTS.md\" = 5000\n");
+        // Another process writes the script. If this one did, a process started by
+        // another test could inherit the open file, and then it would not run.
+        let script = r#"#!/bin/sh
+            case "$*" in *rev-parse*) mkdir "new-$$" && cp a/AGENTS.md "new-$$" ;; esac
+            PATH="${PATH#*:}" exec git "$@"
+        "#;
+        let bin = sandbox.path("bin");
+        fs::create_dir(&bin).unwrap();
+        let status = std::process::Command::new("sh")
+            .args(["-e", "-c", r#"printf %s "$1" >git; chmod +x git"#, "sh"])
+            .arg(script)
+            .current_dir(&bin)
+            .status();
+        assert!(status.unwrap().success());
+        let path = std::env::var("PATH").unwrap();
+        let mut command = sandbox.loadline(&repo, &["baseline"]);
+        let run = run(command.env("PATH", format!("{}:{path}", bin.display())));
+        assert_eq!(run.code, Some(0), "{run:?}");
+        let expected = "warning: this was written, but `loadline check` now finds what it did not \
+                        find before:\nerror: new-";
+        assert_says(&run.stderr, &[expected]);
+        assert_eq!(run.stderr.matches("over the limit").count(), 1, "{run:?}");
+    }
+
     #[test]
     fn an_entry_that_shares_its_line_is_not_removed() {
         let sandbox = Sandbox::new();
@@ -958,6 +1191,125 @@ mod unknown_sizes {
                 "web/AGENTS.md keeps its entry of 5,000 tokens, because its size is not known now: \
                it was left out by a sparse checkout.",
             ],
+        );
+    }
+
+    /// Text that is no Markdown file is an import too, although nothing says so if it is
+    /// not there.
+    #[test]
+    fn what_a_sparse_checkout_left_out_with_any_name() {
+        let sandbox = Sandbox::new();
+        let files = [
+            ("CLAUDE.md", "@docs/rules.txt"),
+            ("docs/rules.txt", &*text(9_000)),
+        ];
+        let repo = repo(&sandbox, &files, ENTRY);
+        sandbox.commit(&repo);
+        sandbox.git(&repo, &["sparse-checkout", "set", "--cone", "src"]);
+        let reason = "it imports a file that a sparse checkout left out.";
+        assert_kept(&sandbox, &repo, reason);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_strange_name_that_a_sparse_checkout_left_out() {
+        let sandbox = Sandbox::new();
+        let path = "a*b/AGENTS.md";
+        let entries = format!("\"{path}\" = 5000\n");
+        let repo = repo(&sandbox, &[(path, &text(5_000))], &entries);
+        sandbox.commit(&repo);
+        sandbox.git(&repo, &["sparse-checkout", "set", "--cone", "src"]);
+        assert!(!repo.join(path).exists());
+        let run = lower(&sandbox, &repo);
+        let expected = "a*b/AGENTS.md keeps its entry of 5,000 tokens, because its size is not \
+                        known now: it was left out by a sparse checkout.";
+        assert_says(&run.stderr, &[expected]);
+        assert_eq!(contents(&repo), baseline(&entries));
+    }
+
+    /// Whoever checks it out has all of it. One that is here may be at another commit.
+    #[test]
+    fn a_file_with_an_import_in_a_submodule_that_is_not_checked_out() {
+        let sandbox = Sandbox::new();
+        let repo = repo(&sandbox, &[], ENTRY);
+        let library = [
+            ("big.md", &*text(3_000)),
+            ("notes.txt", &text(3_000)),
+            ("docs/a.md", "x"),
+        ];
+        add_submodule(&sandbox, &repo, &library);
+        // It may be removed, or lowered. The name of a folder is no import.
+        let claude = |import: &str, own| format!("@lib/{import} @lib/docs\n{}", text(own));
+        let cases = [("big.md", 2_000), ("notes.txt", 2_000), ("big.md", 4_500)];
+        for (import, own) in cases {
+            write(&repo, "CLAUDE.md", claude(import, own));
+            assert_says(&check(&sandbox, &repo).stdout, &["can lower"]);
+        }
+        fs::remove_file(repo.join("lib/big.md")).unwrap();
+        let reason = "it imports a file in lib, another Git repository, that is not here.";
+        assert_kept(&sandbox, &repo, reason);
+        sandbox.git(&repo, &["submodule", "--quiet", "deinit", "--force", "lib"]);
+        for (import, own) in cases {
+            write(&repo, "CLAUDE.md", claude(import, own));
+            assert_kept(&sandbox, &repo, reason);
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("lib", repo.join("rules")).unwrap();
+            write(&repo, "CLAUDE.md", "@rules/big.md");
+            assert_kept(&sandbox, &repo, reason);
+        }
+        write(&repo, "CLAUDE.md", claude("big.md", 2_000));
+        fs::remove_dir(repo.join("lib")).unwrap();
+        assert_kept(&sandbox, &repo, reason);
+        // This is a mention of the submodule, not an import from it.
+        write(
+            &repo,
+            "CLAUDE.md",
+            claude("", 4_500).replace("@lib/ @lib/docs", "@lib"),
+        );
+        assert_says(&check(&sandbox, &repo).stdout, &["can lower"]);
+        write(&repo, "CLAUDE.md", claude("big.md", 2_000));
+        // Without the submodule, it is only an import that leads nowhere.
+        sandbox.git(&repo, &["rm", "--quiet", "--cached", "lib"]);
+        assert_eq!(lower(&sandbox, &repo).code, Some(0));
+        assert_eq!(contents(&repo), baseline(""));
+    }
+
+    /// Creating symlinks on Windows needs a privilege that a user may not have.
+    #[cfg(unix)]
+    #[test]
+    fn a_path_that_cannot_be_looked_up() {
+        let sandbox = Sandbox::new();
+        let entries = "\"loop/x.md\" = 5000\n";
+        let repo = repo(&sandbox, &[], entries);
+        std::os::unix::fs::symlink("loop", repo.join("loop")).unwrap();
+        assert_eq!(findings(&sandbox, &repo), []);
+        let run = lower(&sandbox, &repo);
+        assert_says(&run.stderr, &["loop/x.md keeps its entry of 5,000 tokens"]);
+        assert_eq!(contents(&repo), baseline(entries));
+    }
+
+    /// Git does not follow a link named `.gitignore`, and warns about it. After any
+    /// warning, a file that it does not list may be one that it could not list.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_git_may_have_failed_to_list() {
+        let sandbox = Sandbox::new();
+        let files = [(".gitignore", "own.md"), ("own.md", "x"), ("docs/a", "")];
+        let entries = "\"own.md\" = 5000\n";
+        let repo = repo(&sandbox, &files, entries);
+        std::os::unix::fs::symlink(".gitignore", repo.join("docs/.gitignore")).unwrap();
+        assert_eq!(findings(&sandbox, &repo), []);
+        let run = lower(&sandbox, &repo);
+        let expected = "own.md keeps its entry of 5,000 tokens, because its size is not known \
+                        now: it is not in Git's list of files, and Git gave a warning.";
+        assert_says(&run.stderr, &[expected]);
+        assert_eq!(contents(&repo), baseline(entries));
+        fs::remove_file(repo.join("docs/.gitignore")).unwrap();
+        assert_eq!(
+            findings(&sandbox, &repo),
+            [found("baseline-not-needed", FILE, Some(7))]
         );
     }
 
@@ -1173,6 +1525,7 @@ fn the_help_says_that_it_never_raises_a_number() {
         &[
             "It never raises or adds one",
             "is for a person to agree to",
+            "Up to 250 tokens of the frontmatter of a record do not count as growth",
             "Exit codes: 0",
         ],
     );

@@ -1,7 +1,7 @@
 //! Compares the baseline with the files as they are now, for `check`, and holds the
 //! `baseline` command, which lowers it.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -19,13 +19,12 @@ use crate::writing::{self, Written};
 /// The most entries that a list of the command names.
 const MOST_LISTED: usize = 30;
 const MOST_NOTES: usize = 10;
+/// How many names at the end of a path are compared to find a file that was moved.
+const MOST_NAMES: usize = 3;
 
 /// Every entry of the baseline, with what became of its file.
 pub struct Review<'c> {
     entries: Vec<(&'c BaselineEntry, State)>,
-    /// Files over their limits without an entry, with the tokens that an entry is
-    /// compared with, the smallest first. One may be a file that has another name now.
-    without_entry: Vec<(usize, FilePath)>,
 }
 
 /// What became of the file of an entry. The reasons are safe to print.
@@ -38,11 +37,9 @@ enum State {
     },
     /// It may be any size that it has now. The reason continues a sentence that
     /// starts with its path.
-    NotNeeded {
-        reason: String,
-        is_checked: bool,
-    },
-    Gone,
+    NotNeeded { reason: String, is_checked: bool },
+    /// Another file may be the same one with a new name. No two entries have the same.
+    Gone(Option<FilePath>),
     /// Nobody can tell now. The reason starts with "it".
     Unknown(String),
 }
@@ -57,10 +54,7 @@ pub fn review<'c>(
     measured: &[Measured],
 ) -> Option<Review<'c>> {
     let baseline = config.baseline()?;
-    let mut review = Review {
-        entries: Vec::new(),
-        without_entry: Vec::new(),
-    };
+    let mut entries = Vec::new();
     let left_out: HashSet<&FilePath> = repo.left_out().iter().collect();
     // One may have two paths, through a symlink, so only the name counts.
     let names_left_out = left_out.iter().filter_map(|own| own.as_ref().file_name());
@@ -77,41 +71,49 @@ pub fn review<'c>(
         let is_smaller = match state {
             State::Over { ref file, .. } => file.tokens < entry.tokens,
             State::NotNeeded { .. } => true,
-            State::Gone | State::Unknown(_) => false,
+            State::Gone(_) | State::Unknown(_) => false,
         };
         if is_smaller
             && entry::loads_imports(&entry.path)
             && let Ok(real) = repo.locate(&entry.path)
         {
             for absent in imports.absent(&real) {
-                let reason = match absent {
-                    Absent::Unreadable => "it imports a file that cannot be read",
-                    Absent::Missing(path) => {
-                        let name = path.file_name();
-                        if !name.is_some_and(|name| names_left_out.contains(name)) {
-                            missing.push((index, path));
-                            continue;
-                        }
-                        "it imports a file that a sparse checkout left out"
-                    }
+                let is_left_out = |path: &Path| {
+                    let name = path.file_name();
+                    name.is_some_and(|name| names_left_out.contains(name))
                 };
-                state = State::Unknown(reason.to_owned());
+                let reason = match absent {
+                    Absent::Unreadable => "it imports a file that cannot be read".to_owned(),
+                    Absent::InNested(folder) => format!(
+                        "it imports a file in {}, another Git repository, that is not here",
+                        FilePath::from_the_top(&folder)
+                    ),
+                    Absent::Missing(path) | Absent::Mentioned(path) if is_left_out(&path) => {
+                        "it imports a file that a sparse checkout left out".to_owned()
+                    }
+                    Absent::Missing(path) => {
+                        missing.push((index, path));
+                        continue;
+                    }
+                    Absent::Mentioned(_) => continue,
+                };
+                state = State::Unknown(reason);
             }
         }
-        review.entries.push((entry, state));
+        entries.push((entry, state));
     }
     let paths: Vec<&Path> = missing.iter().map(|(_, path)| path.as_path()).collect();
     for ((index, _), is_ignored) in missing.iter().zip(repo.are_ignored(&paths)) {
         if is_ignored {
             let reason = "it imports a file that Git ignores and that is not here, but may be on \
                           other machines";
-            review.entries[*index].1 = State::Unknown(reason.to_owned());
+            entries[*index].1 = State::Unknown(reason.to_owned());
         }
     }
 
     let over = measured.iter().filter(|own| own.is_over());
-    let over = over.filter(|own| own.baseline.is_none());
-    let counted = |path: &FilePath, tokens| measure::without_fields(records, path, tokens);
+    let over = over.filter(|own| baseline.tokens_for(&own.path).is_none());
+    let counted = |path: &FilePath, tokens| measure::counted(records, path, tokens);
     let over = over.map(|own| (counted(&own.path, own.tokens), own.path.clone()));
     let mut without_entry: Vec<_> = over.collect();
     if config.record_limit().is_none() {
@@ -125,8 +127,47 @@ pub fn review<'c>(
         without_entry.extend(records);
     }
     without_entry.sort();
-    review.without_entry = without_entry;
-    Some(review)
+    find_new_names(&mut entries, &without_entry);
+    Some(Review { entries })
+}
+
+/// Finds the file that each one that is gone may be now, among those over their limits
+/// without an entry. These have the tokens that an entry is compared with, the
+/// smallest first. A folder that got another name has many files that are gone, so one
+/// whose path ends in the same way comes first. Among several, the largest that the
+/// entry allows is the best guess.
+fn find_new_names(entries: &mut [(&BaselineEntry, State)], without_entry: &[(usize, FilePath)]) {
+    fn last_names(path: &FilePath, number: usize) -> &Path {
+        let path = path.as_ref();
+        let above = path.ancestors().nth(number);
+        above.map_or(path, |above| path.strip_prefix(above).unwrap_or(path))
+    }
+    let mut is_taken = vec![false; without_entry.len()];
+    // With no names to compare, only the sizes count.
+    for number in (0..=MOST_NAMES).rev() {
+        // The positions of the files that no entry has yet.
+        let mut free: HashMap<&Path, BTreeSet<usize>> = HashMap::new();
+        for (index, (_, path)) in without_entry.iter().enumerate() {
+            if !is_taken[index] {
+                let same = free.entry(last_names(path, number)).or_default();
+                same.insert(index);
+            }
+        }
+        for (entry, state) in &mut *entries {
+            let State::Gone(new @ None) = state else {
+                continue;
+            };
+            let Some(same) = free.get_mut(last_names(&entry.path, number)) else {
+                continue;
+            };
+            let end = without_entry.partition_point(|&(tokens, _)| tokens <= entry.tokens);
+            if let Some(index) = same.range(..end).next_back().copied() {
+                same.remove(&index);
+                is_taken[index] = true;
+                *new = Some(without_entry[index].1.clone());
+            }
+        }
+    }
 }
 
 /// Finds out what became of the file of one entry, taking imports that are not there
@@ -140,6 +181,16 @@ fn examine(
 ) -> State {
     let path = &entry.path;
     if repo.files().binary_search(path).is_err() {
+        // This holds whether or not that one is checked out.
+        if let Some(nested) = repo.nested_around(path) {
+            return State::NotNeeded {
+                reason: format!(
+                    "is in {}, another Git repository, whose files Loadline does not check",
+                    FilePath::from_the_top(nested)
+                ),
+                is_checked: true,
+            };
+        }
         return match repo.locate(path) {
             // Git may have failed to list it.
             Ok(_) if !repo.git_warnings().is_empty() => {
@@ -151,7 +202,7 @@ fn examine(
                 is_checked: true,
             },
             Err(error @ ReadError::Io(_)) => State::Unknown(cannot_be_read(&error)),
-            Err(_) => State::Gone,
+            Err(_) => State::Gone(None),
         };
     }
     let limit = measure::limit_for(config, records, path);
@@ -167,7 +218,7 @@ fn examine(
             return State::Unknown("it cannot be read as a record".to_owned());
         }
         return match repo.read(path) {
-            Err(ReadError::Missing | ReadError::Folder) => State::Gone,
+            Err(ReadError::Missing | ReadError::Folder) => State::Gone(None),
             Err(error) => State::Unknown(cannot_be_read(&error)),
             Ok(_) => State::NotNeeded {
                 reason: "has no limit".to_owned(),
@@ -183,7 +234,7 @@ fn examine(
                 is_checked,
             };
         }
-        Err(ReadError::Missing | ReadError::Folder) => return State::Gone,
+        Err(ReadError::Missing | ReadError::Folder) => return State::Gone(None),
         Err(error) => return State::Unknown(cannot_be_read(&error)),
     };
     if !load.too_large.is_empty() {
@@ -227,9 +278,9 @@ impl Review<'_> {
                     let message = format!("{place}: {path} {reason}, so it needs no entry.");
                     Finding::new(Kind::BaselineNotNeeded, message, remove)
                 }
-                State::Gone => {
+                State::Gone(new) => {
                     let message = format!("{place}: {path} is gone, but still has an entry.");
-                    let next_step = match self.new_name_of(entry) {
+                    let next_step = match new {
                         Some(new) => format!(
                             "If {new} is the same file with another name, change the path in this \
                              line to that, and keep the number. Otherwise, run `loadline \
@@ -258,14 +309,6 @@ impl Review<'_> {
             _ => false,
         };
         states.filter(is_lowerable).count()
-    }
-
-    /// The file that the one of an entry may be now: the largest without an entry
-    /// that is no larger than it.
-    fn new_name_of(&self, gone: &BaselineEntry) -> Option<&FilePath> {
-        let all = &self.without_entry;
-        let end = all.partition_point(|&(tokens, _)| tokens <= gone.tokens);
-        Some(&all[..end].last()?.1)
     }
 }
 
@@ -316,8 +359,8 @@ pub fn lower(repo: &Repo, config: &Config, records: &Records) -> Result<Written,
                 Some(entry.tokens)
             }
             State::NotNeeded { reason, .. } => remove(reason),
-            State::Gone => {
-                renamed.extend(review.new_name_of(entry).map(|new| {
+            State::Gone(new) => {
+                renamed.extend(new.as_ref().map(|new| {
                     format!(
                         "note: {path} is gone, and {new} is over its limit without an entry. If \
                          it is the same file with another name, add a line for it to \

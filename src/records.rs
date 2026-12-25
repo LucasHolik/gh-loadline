@@ -53,8 +53,9 @@ pub struct Records {
 #[derive(Clone, Copy)]
 struct Size {
     all: usize,
-    /// Those after the frontmatter, unless it never ends.
-    body: Option<usize>,
+    /// Those before the text. 0 if the frontmatter never ends, because then nobody
+    /// can tell where the text starts.
+    frontmatter: usize,
 }
 
 /// What citations need to know about IDs.
@@ -438,10 +439,11 @@ impl Records {
         Some(self.sizes.get(path)?.as_ref()?.all)
     }
 
-    /// The tokens in a record without its frontmatter. Nothing for any other file, for
-    /// a binary one, and if the frontmatter never ends.
-    pub fn body_tokens(&self, path: &FilePath) -> Option<usize> {
-        self.sizes.get(path)?.as_ref()?.body
+    /// How many of those are in its frontmatter: 0 for any other file, for a binary
+    /// one, and if the frontmatter never ends.
+    pub fn frontmatter_tokens(&self, path: &FilePath) -> usize {
+        let size = self.sizes.get(path).copied().flatten();
+        size.map_or(0, |size| size.frontmatter)
     }
 }
 
@@ -809,10 +811,15 @@ impl Reader<'_, '_> {
             Some(position) => Err(not_utf8(&text, position)),
             None => document.fields(),
         };
+        let all = tokens::estimate(text.as_bytes());
         let has_end = document.body_start().is_some();
         let size = Size {
-            all: tokens::estimate(text.as_bytes()),
-            body: has_end.then(|| tokens::estimate(document.body().as_bytes())),
+            all,
+            frontmatter: if has_end {
+                all - tokens::estimate(document.body().as_bytes())
+            } else {
+                0
+            },
         };
         let mut source = Source {
             file: self.path.clone(),

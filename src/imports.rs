@@ -103,6 +103,12 @@ struct Contents {
 pub enum Absent {
     /// Nothing is at this path from the top of the repository.
     Missing(PathBuf),
+    /// Nothing is at this path either, and nothing was reported, because the text may
+    /// be no import, such as `@name`. Given only if a sparse checkout left files out.
+    Mentioned(PathBuf),
+    /// Nothing is at the path, but it is inside this submodule or nested repository,
+    /// which may not be checked out, or be at another commit.
+    InNested(PathBuf),
     /// Something is there, but cannot be followed or read.
     Unreadable,
 }
@@ -313,34 +319,57 @@ impl<'r> Imports<'r> {
         let file = self.files[position].path.clone();
         let bytes = self.repo.read(&file)?;
         let is_binary = tokens::is_binary(&bytes);
-        let (imports, not_counted) = if is_binary {
-            (Vec::new(), Vec::new())
+        let (imports, not_counted, mentioned) = if is_binary {
+            (Vec::new(), Vec::new(), Vec::new())
         } else {
             self.look_up_imports(&file, &String::from_utf8_lossy(&bytes))
         };
+        let in_nested = |path: &Path| {
+            let nested = self.repo.nested_around(path)?;
+            Some(Absent::InNested(nested.to_owned()))
+        };
         let absent = not_counted.iter().filter_map(|own| match &own.reason {
-            Reason::Missing(path) => Some(Absent::Missing(path.clone())),
+            Reason::Missing(path) => {
+                Some(in_nested(path).unwrap_or_else(|| Absent::Missing(path.clone())))
+            }
             Reason::BrokenLink | Reason::Unreadable(_) => Some(Absent::Unreadable),
             _ => None,
         });
+        // Looking these up again takes time, so only where the answer matters.
+        let is_sparse = !self.repo.left_out().is_empty();
+        let matters = is_sparse || !self.repo.nested().is_empty();
+        let mentioned = mentioned.into_iter().filter(|_| matters);
+        // The others lead to a folder.
+        let mentioned =
+            mentioned.filter(|path| matches!(self.repo.locate(path), Err(ReadError::Missing)));
+        let mentioned = mentioned.filter_map(|path| {
+            in_nested(&path).or_else(|| is_sparse.then_some(Absent::Mentioned(path)))
+        });
+        let absent = absent.chain(mentioned).collect();
         self.files[position].contents = Some(Contents {
             tokens: tokens::estimate(&bytes),
             is_binary,
-            absent: absent.collect(),
+            absent,
             imports,
         });
         Ok(not_counted)
     }
 
-    /// Finds the files that a text file imports, without reading them, and the
-    /// imports that lead to none.
-    fn look_up_imports(&mut self, file: &FilePath, text: &str) -> (Vec<Import>, Vec<NotCounted>) {
+    /// Finds the files that a text file imports, without reading them, the imports
+    /// that lead to none, and the paths of what looks less like an import and leads to
+    /// none either.
+    fn look_up_imports(
+        &mut self,
+        file: &FilePath,
+        text: &str,
+    ) -> (Vec<Import>, Vec<NotCounted>, Vec<PathBuf>) {
         // For a file reached by a symlink, this is the folder of the real one.
         let folder = file.as_ref().parent().unwrap_or(Path::new(""));
         let mut imports = Vec::new();
         let mut targets = HashSet::new();
         let mut left_out = HashSet::new();
         let mut not_counted = Vec::new();
+        let mut mentioned = Vec::new();
         for spellings in find_imports(text) {
             match look_up(self.repo, folder, &spellings) {
                 Ok((text, path)) => {
@@ -362,10 +391,14 @@ impl<'r> Imports<'r> {
                         reason,
                     });
                 }
-                Err(_) => {}
+                Err(Some(_)) => {}
+                Err(None) => {
+                    let plainest = spellings.last().filter(|text| !is_pattern(text));
+                    mentioned.extend(plainest.map(|text| join(folder, &unescape(text))));
+                }
             }
         }
-        (imports, not_counted)
+        (imports, not_counted, mentioned)
     }
 }
 
@@ -391,8 +424,7 @@ fn look_up<'t>(
 /// Finds the file that an import in this folder leads to. If there is none,
 /// gives the reason, or nothing if the text does not look like an import.
 fn locate(repo: &Repo, folder: &Path, text: &str) -> Result<FilePath, Option<Reason>> {
-    // Such as `@src/**/*.md` or `@<name>.md`, which stand for other names.
-    let is_pattern = text.contains(['*', '<', '>', '{', '}']);
+    let is_pattern = is_pattern(text);
     let extension = Path::new(text).extension();
     let is_markdown = !is_pattern && extension.is_some_and(|name| name.eq_ignore_ascii_case("md"));
     if let Some(rest) = text.strip_prefix("~/") {
@@ -401,7 +433,7 @@ fn locate(repo: &Repo, folder: &Path, text: &str) -> Result<FilePath, Option<Rea
         let is_import = is_markdown || is_hidden && !is_pattern;
         return Err(is_import.then_some(Reason::Home));
     }
-    let path = text.replace(r"\ ", " ");
+    let path = unescape(text);
     // Windows separates folders with these too, but agents do not.
     if path.contains('\\') {
         return Err(is_markdown.then_some(Reason::Backslash));
@@ -448,6 +480,16 @@ fn locate(repo: &Repo, folder: &Path, text: &str) -> Result<FilePath, Option<Rea
             Err(is_name.then(|| Reason::Unreadable(error.to_string())))
         }
     })
+}
+
+/// Whether text stands for other names, such as `@src/**/*.md` or `@<name>.md`.
+fn is_pattern(text: &str) -> bool {
+    text.contains(['*', '<', '>', '{', '}'])
+}
+
+/// The path that an import means, in which only spaces can be escaped.
+fn unescape(text: &str) -> String {
+    text.replace(r"\ ", " ")
 }
 
 /// Joins a relative path to a folder, taking `..` as the folder above in the

@@ -9,7 +9,7 @@ use crate::context;
 use crate::imports::Imports;
 use crate::json::{self, Value};
 use crate::layout::{self, texts};
-use crate::measure::{self, Measured};
+use crate::measure::{self, MOST_NOT_COUNTED, Measured};
 use crate::records::{Record, Records, Unreadable};
 use crate::repo::{FilePath, ReadError, Repo};
 use crate::text::{count, excerpt, list_at_most, list_in_words, printable, thousands};
@@ -271,7 +271,8 @@ impl Status<'_> {
                         format!(", over, and over its {} in the baseline", thousands(most))
                     }
                     Some(most) if file.tokens > most => format!(
-                        ", over, with {} in the baseline (its frontmatter does not count)",
+                        ", over, with {} in the baseline (up to {MOST_NOT_COUNTED} tokens of its \
+                         frontmatter do not count)",
                         thousands(most)
                     ),
                     Some(most) => format!(", over, with {} in the baseline", thousands(most)),
