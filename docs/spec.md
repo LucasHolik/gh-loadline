@@ -125,7 +125,7 @@ With a config it also reports files over the limits that it sets, as errors. Wit
 - records files already over their limit
 - with `--hook`, installs a pre-commit hook. If a hook or hook manager exists, it prints the line to add instead. If Loadline is missing on a contributor's machine, the hook prints a notice and lets the commit through.
 
-`loadline import <file>` splits a large Markdown log into records. It previews by default and writes only with `--write`. It handles headings such as `### D-012. Title` and list entries such as `- **E-073. Title.**`, takes status from section headings such as Open, Closed and Fixed, keeps IDs and text exactly, lists what it could not place, and never deletes the original.
+`loadline import <file>` splits a large Markdown log into records. It previews by default and writes only with `--write`. It handles headings such as `### D-012. Title` and list entries such as `- **E-073. Title.**`, takes status from section headings such as Open, Closed and Fixed, keeps IDs and text exactly, lists what it could not place, and never deletes the original. `--status` is for entries that the headings give none. A file without entries fails with exit code 2 (D-039).
 
 ## Limits
 

@@ -8,28 +8,11 @@ Tests with a time bound must leave room for the Intel macOS runner (B-002).
 
 ## Part 1: the baseline
 
-**Status**: in progress, on branch `phase-3-part1-baseline`, attempt 2 of 3, in review again
-
-**Goal**: a file that was too long before Loadline came may stay so, but not grow.
-
-**Changes**
-
-- A file `loadline-baseline.toml` next to `loadline.toml`, with the tokens of each file over its limit. Only `config.rs`, or a child of it, knows its format. A separate file keeps generated numbers away from what people write. It covers records over their limit too.
-- `check`: a file in the baseline fails only if it is larger than its entry, and is counted in the last line, so that nobody forgets it. An entry that is no longer needed, or whose file is gone, is a warning that names `loadline baseline`. Without a `[records]` table, records have no limit yet: `check` says nothing about their entries, and `loadline baseline` keeps those that the default limit for records would need. Entry files count with their imports, as everywhere.
-- **Files that load each other (D-025)**: each file over its limit has an entry of its own, so CLAUDE.md with `@AGENTS.md` has one next to that of AGENTS.md. If both grow, only AGENTS.md gets an error, as now, unless the text of CLAUDE.md is over the limit by itself. A file without an entry whose import is excused gets its own error, because nothing else reports it. `repeats.rs` decides this, and `measure.rs` has the sizes.
-- `loadline baseline` lowers entries and removes those that are no longer needed. It never raises or adds one. Raising one means editing the file by hand, which shows up in review. It keeps the file even with no entries, because `init` relies on it (part 4). It has no `--json`, like the other commands that write.
-- `status` shows files in the baseline with both numbers.
-- New kinds of finding, and a field in the JSON of `files`, because the ones that exist keep their meaning (D-020).
-
-**Tests**: growing, shrinking and fixed files, a deleted and a renamed one, an import that grows, a mistake in the file with its line, CRLF, and that a repository without the file gives the same output as before.
-
-**Acceptance criteria**: tests pass, and `loadline baseline` can neither raise nor add an entry.
-
-**Existing tests affected**: none expected.
+**Status**: done, in two attempts. `loadline-baseline.toml`, `loadline baseline`, the kinds `file-over-baseline`, `baseline-not-needed`, `baseline-file-gone` and `baseline-ignored`, and `baseline` in the JSON of `files`. D-038 and E-127 to E-133 have the rules. Creating the file and adding entries through code is left to parts 3 and 4.
 
 ## Part 2: `import`, the preview
 
-**Status**: in progress, on branch `phase-3-part2-import`, attempt 1 of 3
+**Status**: in progress, on branch `phase-3-part2-import`, attempt 2 of 3, in review again
 
 **Goal**: say exactly which records a Markdown log would become, without writing anything.
 
@@ -84,6 +67,8 @@ Tests with a time bound must leave room for the Intel macOS runner (B-002).
 - The first draft of the block is measured against the limit of AGENTS.md. If adding it takes the file over, the new baseline has the size with the block, and the output says so.
 - Suggests the alias of the specification without setting it, and paths work through it from a subfolder (E-103).
 - `docs/spec.md` is brought up to date: which entries `init` and `import` may add, `--status`, and the table.
+
+- **Left over from the reviews of part 1**, all about messages of `check`: a renamed file that also grew a little should still be named by the warning about its old entry (E-127), the error for a renamed file should point to that warning, an entry file should not be offered as the new name of another kind of file or the reverse, and missing imports in nested repositories should be looked up only if there is a baseline.
 
 **Tests**: an empty repository, one with everything already there, AGENTS.md that is a symlink to CLAUDE.md and the other way round, CRLF, a block that somebody edited, running it twice, a block that has grown between two runs, a file that went over its limit between them, adding the printed table after `init` and `import`, in both orders, with a record over 1,500 tokens, and `--dry-run` that changes nothing.
 
