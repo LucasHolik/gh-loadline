@@ -297,12 +297,15 @@ fn an_error_says_where_the_path_was_looked_up() {
         let run = run(command.env("GIT_SEQUENCE_EDITOR", ":"));
         assert_failure(&run, &[&expected]);
     }
-    // A full path was not looked up from any folder.
+    // A full path was not looked up from any folder. It may be long, and then it is cut.
     let full = repo.join("gone.md");
     let run = run(&mut alias(
         &sandbox,
         &src,
         &["import", full.to_str().unwrap()],
     ));
-    assert_failure(&run, &["gone.md does not exist. Write the path"]);
+    assert_failure(
+        &run,
+        &["does not exist. Write the path of the log from the current folder."],
+    );
 }
