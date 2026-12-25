@@ -153,7 +153,7 @@ version = 1
 "docs/decisions/D-012-keep-sessions-in-cookies.md" = 2100
 ```
 
-Each key is the exact path of one file, and each number its estimated tokens, with its imports if it is an entry file. `check` counts these files in its last line, so that nobody forgets them, and warns about entries that are no longer needed. The frontmatter of a record does not count as growth, so that `paths` can be added to one that was imported. The rest is in D-038.
+Each key is the exact path of one file, and each number its estimated tokens, with its imports if it is an entry file. `check` counts these files in its last line, so that nobody forgets them, and warns about entries that are no longer needed. Up to 250 tokens of the frontmatter of a record do not count as growth, so that `paths` can be added to one that was imported. The rest is in D-038.
 
 ## Safety and quality
 
