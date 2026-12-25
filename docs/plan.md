@@ -27,7 +27,7 @@ Tests with a time bound must leave room for the Intel macOS runner (B-002).
 **Changes**
 
 - `loadline init` writes `loadline.toml` if there is none, one marked block of about ten lines in AGENTS.md, CLAUDE.md with `@AGENTS.md` if there is none, and the baseline. It is safe to run twice, never changes a person's text, and has `--dry-run`, which prints the same report.
-- **The baseline is always written, even with no entries**, so that its presence says that `init` ran. One that exists is not written anew, so `init` is no way round a limit. The only entries that a second run may add or raise are for what it wrote itself: the block, by no more than it grew, and a CLAUDE.md that it created. The output says so. Records are measured as if the `[records]` table were there, even if it is not written, so that adding it later brings no error about length.
+- **The baseline is always written, even with no entries**, so that its presence says that `init` ran. One that exists is not written anew, so `init` is no way round a limit. The only entries that a second run may add or raise are for what it wrote itself: the block, by no more than it grew, and a CLAUDE.md that it created. The output says so. D-038 says that no command raises an entry, so this one exception needs a new decision, and new code in `config/baseline.rs`. Records are measured as if the `[records]` table were there, even if it is not written, so that adding it later brings no error about length.
 - **The `[records]` table** is written only in a new `loadline.toml`, and only if `check` with it finds no error apart from length. Even a repository without records can fail, for example with a broken link in AGENTS.md. It is not written either if a document cites IDs that no record has, because `check` would pass only until the first record exists (E-082): that is a log to `import` first. In each case, and with a `loadline.toml` that exists, the output says why, and prints the table to add.
 - The block tells agents to run `context` before changing code, `check` before committing, `new` to record something, and never to raise a limit without a person's agreement. It is updated between its marks only, and refused with an explanation if a mark is missing or doubled.
 - The first draft of the block is measured against the limit of AGENTS.md. If adding it takes the file over, the new baseline has the size with the block, and the output says so.
@@ -40,7 +40,7 @@ Tests with a time bound must leave room for the Intel macOS runner (B-002).
 
 **Acceptance criteria**: in a repository without a baseline, `check` passes straight after if it had no errors other than length before. With one, `init` causes no new error, and hides none. `import` and `init` can be run in either order.
 
-**Existing tests affected**: none.
+**Existing tests affected**: `following_every_step_makes_check_pass` in `tests/import_write.rs`, if `import --write` names `init`. It must still follow the printed steps to a passing `check`. Record why in decisions.md.
 
 ## Part 5: the hook
 
@@ -71,7 +71,7 @@ Tests with a time bound must leave room for the Intel macOS runner (B-002).
 
 - Try `init` and `import` on public repositories with long agent files and logs, as for D-024, and fix what that shows.
 - Install to first useful output in under a minute, measured.
-- README: `baseline` and `import` with `--write` are built but not in it yet, because it describes the last release. It says that only `new` and `renumber` write files, that nothing splits logs, and that exit code 2 is about `loadline.toml` alone.
+- README: `baseline` and `import` with `--write` are built but not in it yet, because it describes the last release. It says that six commands work, that only `new` and `renumber` write files, and that splitting logs is not done yet, and its exit code 2 names mistakes in `loadline.toml`, but not in `loadline-baseline.toml`.
 - ARCHITECTURE.md, `docs/json.md`, `docs/releases/v0.3.0.md`, the summary in `docs/completed_plan.md`, and version 0.3.0.
 
 **Tests**: the release itself, and `after-release.yml`.
