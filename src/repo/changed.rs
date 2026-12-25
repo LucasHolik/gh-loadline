@@ -62,7 +62,8 @@ impl Repo {
     /// untracked and not ignored. Both names of a renamed file are included.
     ///
     /// If something cannot be compared, the rest is still given, and `gaps` says
-    /// what is missing. This fails only if Git can compare nothing.
+    /// what is missing, without repeating `git_warnings`. This fails only if Git can
+    /// compare nothing.
     pub fn changed(&self) -> Result<Changed, DiscoverError> {
         let head = run_git(&["show-ref", "--verify", "--hash", "HEAD"])?;
         if !head.status.success() {
@@ -89,7 +90,9 @@ impl Repo {
             );
             // Git goes on after some errors, such as a folder it may not read.
             let message = String::from_utf8_lossy(&output.stderr);
-            let said: Vec<_> = lines(&message).collect();
+            // What it said before, while it listed the files, is in `git_warnings`.
+            let said = lines(&message).filter(|line| !self.warnings.contains(line));
+            let said: Vec<_> = said.collect();
             if !said.is_empty() {
                 let said = list(&said, String::clone);
                 gaps.push(format!("While comparing, Git said: {said}"));

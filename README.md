@@ -2,7 +2,7 @@
 
 Loadline keeps the documents that AI coding agents rely on small, linked and current. It works in any Git repository, whatever the language, using plain Markdown files.
 
-Repositories built with AI agents collect instruction files, plans, decision logs and bug lists that grow with every task. Agents then load far more than they need, or miss the one entry that mattered. Loadline is a command line tool being built to check those files, so that keeping them small does not depend on anyone remembering.
+Repositories built with AI agents collect instruction files, plans, decision logs and bug lists that grow with every task. Agents then load far more than they need, or miss the one entry that mattered. Loadline is a command line tool that checks those files, so that keeping them small does not depend on anyone remembering. It also finds the decisions, bugs and edge cases that apply to the code an agent is about to change, prints as many as fit in a fixed size, and says what did not fit.
 
 Loadline checks size, structure and links. It cannot tell whether a document is true.
 
@@ -10,7 +10,7 @@ A load line is the mark on a ship's hull showing how much it can safely carry.
 
 ## Status
 
-In early development. `check` is released. `context`, `show`, `status`, `new` and `renumber` work, but are not released yet. Their text may change in any version, while their [JSON](#json) and exit codes are meant to stay the same.
+In early development. Six commands work: `check`, `context`, `show`, `status`, `new` and `renumber`. Their text may change in any version, while their [JSON](#json) and exit codes are meant to stay the same.
 
 ## Install
 
@@ -95,8 +95,6 @@ Each import that is not counted is named, with the reason. One that is probably 
 
 ### Records
 
-This part is not released yet. It arrives in 0.2.0, and 0.1.0 refuses a `[records]` table.
-
 A record is one decision, bug or edge case in a Markdown file of its own, such as `docs/decisions/D-012-keep-sessions-in-cookies.md`:
 
 ```markdown
@@ -120,7 +118,9 @@ Why this was chosen, and what was ruled out.
 | --- | --- | --- | --- |
 | `decision` | `D-001` | `docs/decisions` | open, accepted, superseded, withdrawn |
 | `bug` | `B-001` | `docs/bugs` | open, fixed, wontfix |
-| `edge-case` | `E-001` | `docs/edge-cases` | open, handled, withdrawn |
+| `edge-case` | `E-001` | `docs/edge-cases` | open, handled, accepted, withdrawn |
+
+An edge case that is `accepted` is known, and will stay as it is. Only `loadline check` needs a `loadline.toml` to look at records. The other commands do not.
 
 `loadline check` looks at records only if `loadline.toml` has a `[records]` table, which may be empty. Without it, a note says that there are records that are not checked, and nothing about them can fail.
 
@@ -149,8 +149,6 @@ With the table, `check` also finds what leads nowhere:
 
 ### Creating records
 
-These commands are not released yet. They arrive in 0.2.0, and need no `loadline.toml`.
-
 `loadline new decision "Keep sessions in cookies" --path "src/auth/**"` writes a record with the next free ID and prints its path. The ID is above every record here and in any branch of this clone, and above every ID that a Markdown file here mentions. `--supersedes D-012` marks the old record superseded, and the new one takes over its `paths` unless you give `--path`. Repeat either option for more. A `_template.md` in the folder of the type gives the text, but not its fields.
 
 If a merge leaves two records with one ID, `loadline renumber <file>` gives the newer one another, and lists what mentions the old ID for you to review.
@@ -158,8 +156,6 @@ If a merge leaves two records with one ID, `loadline renumber <file>` gives the 
 Neither overwrites a file, writes through a symlink or out of the repository, stages anything or uses the network. If `check` would then find something that it did not find before, a message on stderr says so.
 
 ### Context
-
-This command is not released yet. It arrives in 0.2.0.
 
 `loadline context src/auth/login.rs` prints every open and active [record](#records) that applies to a file or folder, so that whoever is about to change it knows what was decided and what is broken. It needs no `loadline.toml`. A record applies if the file cites its ID, or a pattern in its `paths` matches. The file does not have to exist yet.
 
@@ -188,8 +184,6 @@ The output is never longer than `--limit`, which is 4,000 estimated tokens unles
 The exit code is 0 whether or not a record applies, and 2 as for `check`.
 
 ### Show and status
-
-These commands are not released yet. They arrive in 0.2.0, and need no `loadline.toml`.
 
 `loadline show D-012 B-003` prints records whole, in that order, with what each supersedes, what superseded it, and its `paths`. An ID that no record has is named above the records, with the nearest one, and so is a file that cannot be read as a record. The others are still printed, and the exit code is 1.
 

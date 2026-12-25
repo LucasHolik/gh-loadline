@@ -214,6 +214,10 @@ impl Finding {
         self.kind
     }
 
+    pub fn severity(&self) -> Severity {
+        self.kind.describe().0
+    }
+
     /// The file to change, as its exact path from the top.
     pub fn path(&self) -> Option<&str> {
         self.path.as_deref()
@@ -250,6 +254,11 @@ impl Findings {
         });
     }
 
+    /// Every finding, also those that text shows together.
+    pub fn all(&self) -> impl Iterator<Item = &Finding> {
+        self.items.iter().flat_map(Item::findings)
+    }
+
     pub fn count(&self, severity: Severity) -> usize {
         self.of(severity).map(|item| item.findings().len()).sum()
     }
@@ -264,8 +273,8 @@ impl Findings {
     ) -> Vec<&'f Finding> {
         type Key<'f> = (Kind, Option<&'f str>, Option<usize>, Option<&'f str>);
         let all = |findings: &'f Self| {
-            let items = findings.items.iter().flat_map(Item::findings);
-            items.filter(|own| own.kind.describe().0 != Severity::Note)
+            let all = findings.all();
+            all.filter(|own| own.severity() != Severity::Note)
         };
         let key = |own: &'f Finding| -> Key<'f> {
             (own.kind, own.path(), own.line, own.import.as_deref())

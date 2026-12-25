@@ -251,6 +251,23 @@ fn the_best_records_come_first() {
     assert_eq!(applying(&sandbox, &repo, &["a.rs", "--all"]), expected);
 }
 
+/// An edge case that will stay as it is does not come before what needs attention or
+/// what the file cites, however well its pattern matches.
+#[test]
+fn an_accepted_edge_case_is_active() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    record(&repo, "E-001", "status: open\npaths: ['*']", "");
+    record(&repo, "D-001", "", "");
+    record(&repo, "E-002", "status: accepted\npaths: [a.rs]", "");
+    write(&repo, "a.rs", "// D-001");
+    let json = context_json(&sandbox, &repo, &["a.rs"]);
+    assert_eq!(ids(&json, "records"), ["E-001", "D-001", "E-002"]);
+    assert_eq!(json["records"][2]["status"], "accepted");
+    assert_eq!(json["records"][2]["group"], "active");
+    assert_eq!(json["retired_left_out"], 0);
+}
+
 /// Two records with one ID are a mistake, but either may be the one that matters.
 #[test]
 fn a_record_with_an_error_elsewhere_is_used() {
@@ -1113,6 +1130,89 @@ mod paths {
             }
         }
 
+        /// B-004. A record may be in a folder that Git could not list.
+        #[test]
+        fn what_git_warned_about_may_be_missing() {
+            let sandbox = Sandbox::new();
+            let repo = sandbox.repo("repo");
+            write(&repo, "a.rs", "// D-099");
+            // Even root cannot read this.
+            write(&repo, "a/x", "");
+            symlink(".gitignore", repo.join("a/.gitignore")).unwrap();
+            let gap = "Git gave 1 warning when it listed the files, so some may be missing here. \
+                       `loadline check` has the text.";
+            let none = "No record here applies to a.rs, because Loadline found none in \
+                        docs/decisions, docs/bugs and docs/edge-cases.";
+            let run = context(&sandbox, &repo, &["a.rs"]);
+            assert_ok(&run, &format!("{none}\n\nnote: {gap}"));
+
+            record(&repo, "D-001", "status: withdrawn\npaths: ['*.rs']", "");
+            let run = context(&sandbox, &repo, &["a.rs"]);
+            let expected = format!(
+                "No open or active record here applies to a.rs.\n\nnote: {gap}\n\n\
+                 IDs that are cited, but that no record here has: D-099 (a.rs:1).\n\n\
+                 1 retired record applies too. `--all` includes it."
+            );
+            assert_ok(&run, &expected);
+            let json = context_json(&sandbox, &repo, &["a.rs"]);
+            assert_eq!(json["gaps"], json!([gap]));
+
+            // Others may be missing too if one does apply.
+            record(&repo, "D-002", "paths: [a.rs]", "");
+            let run = context(&sandbox, &repo, &["a.rs"]);
+            let start = format!("1 record applies to a.rs.\n\nnote: {gap}\n\n## D-002: ");
+            assert!(run.stdout.starts_with(&start), "{run:?}");
+        }
+
+        /// A sentence about records that are known to be missing says more, and one
+        /// about a few files says less.
+        #[test]
+        fn a_warning_from_git_comes_after_records_that_were_left_out() {
+            let sandbox = Sandbox::new();
+            let repo = sandbox.repo("repo");
+            write(&repo, "far/a.rs", "");
+            record(&repo, "D-001", "", "");
+            sandbox.commit(&repo);
+            sandbox.git(&repo, &["sparse-checkout", "set", "--cone", "a"]);
+            sandbox.git(&repo, &["init", "--quiet", "nested"]);
+            write(&repo, "nested/a.rs", "x");
+            write(&repo, "a/x", "");
+            symlink(".gitignore", repo.join("a/.gitignore")).unwrap();
+            let json = context_json(&sandbox, &repo, &["."]);
+            let gaps = json["gaps"].as_array().unwrap();
+            let starts = [
+                "A sparse checkout left out 1 file",
+                "Git gave 1 warning",
+                "What belongs to another Git repository",
+                "2 files in ./ that a sparse checkout left out",
+                "a/.gitignore was not searched",
+            ];
+            assert_eq!(gaps.len(), starts.len(), "{json}");
+            for (gap, start) in gaps.iter().zip(starts) {
+                assert!(gap.as_str().unwrap().starts_with(start), "{gap}");
+            }
+        }
+
+        /// Git reads this file when it lists files, and again when it compares them.
+        #[test]
+        fn a_warning_that_git_repeats_is_noted_once() {
+            let sandbox = Sandbox::new();
+            let repo = with_folders(&sandbox);
+            sandbox.commit(&repo);
+            write(&repo, "src/auth/login.rs", "changed");
+            let ignored = repo.join(".git/ignored");
+            symlink("ignored", &ignored).unwrap();
+            let ignored = ignored.to_str().unwrap();
+            sandbox.git(&repo, &["config", "core.excludesFile", ignored]);
+            let json = context_json(&sandbox, &repo, &["--changed"]);
+            assert_eq!(json["changed_paths"], json!(["src/auth/login.rs"]));
+            let gaps = json["gaps"].as_array().unwrap();
+            let about_git = gaps.iter().filter_map(Value::as_str);
+            let about_git: Vec<_> = about_git.filter(|gap| gap.contains("Git ")).collect();
+            assert_eq!(about_git.len(), 1, "{json}");
+            assert!(about_git[0].starts_with("Git gave 1 warning "), "{json}");
+        }
+
         /// CLAUDE.md is often a link to AGENTS.md.
         #[test]
         fn a_text_with_two_paths_is_one_reason() {
@@ -1559,6 +1659,51 @@ mod limit {
             ] {
                 assert_eq!(accounted_in(&json, list), all, "{list}: {json}");
             }
+        }
+    }
+
+    /// B-004. The note about it is short enough for the lowest limit, next to the one
+    /// about records that were left out.
+    #[cfg(unix)]
+    #[test]
+    fn the_lowest_limit_holds_with_a_warning_from_git() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        for number in 1_000..1_050 {
+            record(&repo, &format!("D-{number}"), "paths: ['**']", "Text.");
+            record(&repo, &format!("B-{number}"), "paths: ['**']", "");
+        }
+        write(&repo, "a.rs", "x");
+        sandbox.commit(&repo);
+        with_long_default_branch(&sandbox, &repo);
+        let set = ["sparse-checkout", "set", "--cone", "docs/decisions"];
+        sandbox.git(&repo, &set);
+        // Even root cannot read this.
+        write(&repo, "a/x", "");
+        std::os::unix::fs::symlink(".gitignore", repo.join("a/.gitignore")).unwrap();
+        let paths = long_paths();
+        for limit in 500..504 {
+            let limit_option = format!("--limit={limit}");
+            let run = context(&sandbox, &repo, &["a.rs", &limit_option]);
+            assert!(tokens(&run.stdout) <= limit, "{run:?}");
+            for gap in ["A sparse checkout left out ", "Git gave 1 warning "] {
+                assert!(run.stdout.contains(&format!("\nnote: {gap}")), "{run:?}");
+            }
+
+            let mut args = vec!["--changed", ".", &limit_option];
+            args.extend(paths.iter().map(String::as_str));
+            let run = context(&sandbox, &repo, &args);
+            assert_eq!(run.code, Some(0), "{run:?}");
+            assert!(tokens(&run.stdout) <= limit, "{run:?}");
+            assert_eq!(accounted_in_text(&run.stdout), 50, "{run:?}");
+
+            args.push("--json");
+            let run = context(&sandbox, &repo, &args);
+            assert!(tokens(&run.stdout) <= limit, "{run:?}");
+            let json: Value = serde_json::from_str(&run.stdout).unwrap();
+            assert_eq!(accounted_in_json(&json), 50, "{json}");
+            // Both of these, and two about files that could not be searched.
+            assert_eq!(accounted_in(&json, "gaps"), 4, "{json}");
         }
     }
 

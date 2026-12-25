@@ -111,6 +111,22 @@ fn an_id_that_follows_a_mention_is_explained() {
     assert_eq!(run.stderr, expected);
 }
 
+/// Not even if it is in the file that has another name now.
+#[test]
+fn a_mention_that_fails_the_check_is_not_called_fine() {
+    for path in ["AGENTS.md", SECOND] {
+        let sandbox = Sandbox::new();
+        let repo = repo_with(&sandbox, &[]);
+        let text = decision("D-002", "") + "See D-737.\n";
+        write(&repo, path, if path == SECOND { &*text } else { "D-737" });
+        let run = renumber(&sandbox, &repo, SECOND);
+        assert!(run.stdout.contains("D-738-second.md"), "{run:?}");
+        let expected = "although no record has it. `loadline check` already failed because of \
+                        that. Run it to see what to do.\n";
+        assert!(run.stderr.ends_with(expected), "{run:?}");
+    }
+}
+
 #[test]
 fn every_other_byte_stays() {
     for (id, expected) in [

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::citations::Citations;
 use crate::config::Group;
+use crate::layout;
 use crate::patterns::{self, Patterns, Specificity};
 use crate::records::{Lost, Problem, Record, Records, Successors};
 use crate::repo::{Asked, FilePath, ReadError, Repo};
@@ -42,8 +43,9 @@ pub struct Context<'r> {
     changed: Option<Changes>,
     /// Whether the question was about more than one file.
     is_broad: bool,
-    /// Whether a sparse checkout left out files that may be records.
-    lacks_records: bool,
+    /// Whether there may be records that nobody can see, because a sparse checkout left
+    /// them out or Git did not list them.
+    may_lack_records: bool,
     /// The folders that were searched for records, if there are none in any.
     no_records_in: Option<&'r [String]>,
     /// The best first.
@@ -216,10 +218,11 @@ pub fn find<'r>(
             }),
     );
     unreadable.sort_by_key(|own| (!is_cited(own), own.file));
-    let left_out = records.explain_left_out();
-    let lacks_records = left_out.is_some();
-    // This says the most, so it comes first.
-    gaps.splice(0..0, left_out);
+    // These say the most, so they come first: any record may be missing.
+    let left_out = records.explain_left_out().into_iter();
+    let unseen: Vec<_> = left_out.chain(layout::explain_git_warnings(repo)).collect();
+    let may_lack_records = !unseen.is_empty();
+    gaps.splice(0..0, unseen);
 
     let mut applying: Vec<_> = found.applying.into_values().collect();
     for own in &mut applying {
@@ -235,7 +238,7 @@ pub fn find<'r>(
         named,
         changed,
         is_broad,
-        lacks_records,
+        may_lack_records,
         no_records_in: records.searched_in_vain().filter(|_| unreadable.is_empty()),
         applying,
         retired,

@@ -338,9 +338,9 @@ impl Context<'_> {
         }
     }
 
-    /// Completes "no", without a claim about records that a sparse checkout left out.
+    /// Completes "no", without a claim about records that nobody can see.
     fn a_record(&self) -> &'static str {
-        if self.lacks_records {
+        if self.may_lack_records {
             "record here"
         } else {
             "record"

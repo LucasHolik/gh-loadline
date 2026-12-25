@@ -227,7 +227,12 @@ pub fn default_types() -> Vec<RecordType> {
             "edge-case",
             "E",
             "docs/edge-cases",
-            &[(Open, "open"), (Active, "handled"), (Retired, "withdrawn")],
+            &[
+                (Open, "open"),
+                (Active, "handled"),
+                (Active, "accepted"), // Known, and will stay as it is.
+                (Retired, "withdrawn"),
+            ],
         ),
     ]
 }

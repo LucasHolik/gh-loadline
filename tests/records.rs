@@ -101,6 +101,26 @@ fn records_of_every_type_can_pass() {
     );
 }
 
+/// One that is known, and will be left as it is, is not open.
+#[test]
+fn an_edge_case_can_be_accepted() {
+    let edge_case =
+        |status| format!("---\nid: E-001\ntitle: x\nstatus: {status}\n---\n\nNo plan to.\n");
+    let path = "docs/edge-cases/E-001-x.md";
+    let run = check_files(TABLE, &[(path, &edge_case("accepted"))]);
+    assert_ok(
+        &run,
+        &format!("ok: {path} 15 tokens (limit 1,500, estimated)"),
+    );
+    assert_errors(
+        &[(path, &edge_case("ignored"))],
+        &[(
+            "edge-cases/E-001-x.md:4: ",
+            "Write one of `open`, `handled`, `accepted`, `withdrawn`.",
+        )],
+    );
+}
+
 /// E-070, E-072, E-073, E-074 and E-076.
 #[test]
 fn frontmatter_that_is_not_valid_names_the_line() {

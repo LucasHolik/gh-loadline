@@ -77,6 +77,7 @@ Only `README.md`, `AGENTS.md`, `CLAUDE.md` and `ARCHITECTURE.md` live in the roo
 | `ARCHITECTURE.md` | Short map of the code as it is: modules, interfaces, dependencies, data flow. |
 | `docs/json.md` | Reference of the JSON output, for users. |
 | `docs/spec.md` | The living specification. The overseer keeps it current. |
+| `docs/releases/v<version>.md` | Release notes for users, one file for each version. The exact text of the GitHub release. |
 | `docs/rough_plan.md` | End goal and phases, each with a definition of done. High level. |
 | `docs/plan.md` | The current phase only, in numbered parts. |
 | `docs/completed_plan.md` | Summary of each finished phase. Append only. |
@@ -104,7 +105,7 @@ Size limits, in estimated tokens (characters divided by 4): `AGENTS.md` 4,000, `
 - Merge only when a reviewer has approved and CI is green on all three platforms.
 - Name the phase and part in commits, such as `Phase 1, part 2: follow imports`.
 - PR descriptions summarise the change and say where tests were run.
-- A release happens when a PR that changes the version in `Cargo.toml` is merged. Before every one, run `cargo publish --dry-run` and check `cargo package --list`. Published versions are permanent.
+- A release happens when a PR that changes the version in `Cargo.toml` is merged. The same PR needs `docs/releases/v<version>.md`, or CI fails. Before every one, run `cargo publish --dry-run` and check `cargo package --list`. Published versions are permanent.
 - Workflows get the least permissions they need, and actions are pinned to commit SHAs.
 
 **Secrets and privacy.** Everything here is public. Never commit credentials, or personal details about the user, including their email address and other projects. Never print the crates.io token or expose it to workflows that run on pull requests. If a secret is ever committed, stop and tell the user at once: deleting it later is not enough, because it stays in the history and must be revoked.

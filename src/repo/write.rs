@@ -676,6 +676,24 @@ mod tests {
         assert!(!full("docs/half.tmp").exists() && !full("docs/empty").exists());
     }
 
+    /// The same for a folder. A name that no system can have stands in for one that
+    /// cannot be removed.
+    #[test]
+    fn a_folder_that_cannot_be_removed_is_said() {
+        let (_folder, repo) = sandbox();
+        let full = |path: &str| repo.root.join(path);
+        fs::create_dir(full("docs/empty")).unwrap();
+        let made = Made {
+            files: Vec::new(),
+            folders: vec![full("docs/new\0"), full("docs/empty"), full("docs/gone")],
+        };
+        let left = repo.undo(&[], made);
+        assert_eq!(left.len(), 1, "{left:?}");
+        let start = r"docs/new\u{0} was left behind (";
+        assert!(left[0].starts_with(start), "{left:?}");
+        assert!(!full("docs/empty").exists());
+    }
+
     #[test]
     fn a_temporary_file_is_known_until_it_has_its_name() {
         let (_folder, repo) = sandbox();

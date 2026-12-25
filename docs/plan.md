@@ -127,7 +127,7 @@ Tests with a time bound must leave room for the Intel macOS runner, where file s
 
 ## Part 6: measure, document and release v0.2.0
 
-**Status**: in progress. Release notes and the status `accepted` for edge cases are built on branch `phase-2-part-6`
+**Status**: in progress. All built, and released when the PR with version 0.2.0 is merged. Then follow `after-release.yml`
 
 **Goal**: v0.2.0 is out.
 

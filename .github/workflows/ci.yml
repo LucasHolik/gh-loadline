@@ -59,3 +59,28 @@ jobs:
           version="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)"
           rustup toolchain install "$version" --no-self-update --profile minimal
           cargo "+$version" check --locked
+
+  # Merging a new version releases it at once, so missing notes must show before
+  # that. release.yml checks them again, but only after the merge.
+  release-notes:
+    name: Release notes of a new version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the notes if crates.io lacks the version in Cargo.toml
+        run: |
+          id="$(cargo pkgid)" # Ends in #loadline@1.2.3 or #1.2.3.
+          version="${id##*[#@]}"
+          if ! published="$(.github/scripts/published-commit.sh "$version")"; then
+            echo "::error::Could not find out from crates.io whether it has version $version. The reason is above. This is not about the change, so re-run this job."
+            exit 1
+          fi
+          if [ -n "$published" ]; then
+            echo "Version $version is already published, so it needs no new notes."
+          else
+            .github/scripts/check-release-notes.sh "$version"
+            echo "Version $version is new, and has release notes."
+          fi

@@ -62,7 +62,7 @@ Notes:
 | --- | --- | --- | --- | --- | --- |
 | Decision | D | docs/decisions/ | open | accepted | superseded, withdrawn |
 | Bug | B | docs/bugs/ | open | none | fixed, wontfix |
-| Edge case | E | docs/edge-cases/ | open | handled | withdrawn |
+| Edge case | E | docs/edge-cases/ | open | handled, accepted | withdrawn |
 
 Types are data, not code. A repository can change folders and prefixes, or add its own type, in the config.
 

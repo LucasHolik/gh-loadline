@@ -86,6 +86,8 @@ Entries that are not handled say in which phase that is expected, if any.
 - **E-055. crates.io answering with an index from before a publish.** It may be ten minutes old. A second commit with the same version then does nothing if the release exists. If only the tag exists, it stops, and says to wait before deleting the tag. If neither shows yet, the run goes on until crates.io refuses the duplicate. Handled in `release.yml`.
 - **E-056. Two version changes merged close together.** GitHub keeps only the newest waiting run, so the older version may be skipped. The newer one is released as usual. Not handled, no plan to.
 - **E-057. 0.0.1 has no tag, release or binaries.** It was published before the workflow could make them, and never will have.
+- **E-125. Release notes that are wrong once the version is out.** A re-run uses the same text, so only editing the release by hand mends them. Not handled, no plan to.
+- **E-126. crates.io cannot be reached while CI runs.** The job for release notes fails on every PR, and says that this is not about the change. Not handled, no plan to.
 
 ## Records
 
@@ -139,6 +141,7 @@ Numbers in brackets are parts of phase 2 in `docs/plan.md`.
 - **E-112. Fields that Loadline does not know, such as `severity: critical` in a bug.** `show` and `context` do not print them. Not handled, phase 4 will show whether they are missed.
 - **E-113. `show` of an ID that only a symlink's name has.** Says that the file is no record, but not where the link leads. Not handled, low priority.
 - **E-123. An ID with thousands of digits.** Printed whole by `status`, which then no longer fits on one screen. Not handled, low priority.
+- **E-124. IDs in code that are only examples, as in this project's own tests.** They count as citations, so `context` prints records that have nothing to do with the file. Not handled, phase 4.
 
 ## Writing records
 
@@ -149,5 +152,5 @@ Numbers in brackets are parts of phase 2 in `docs/plan.md`.
 - **E-118. Fields in `_template.md`.** Not taken over, and a note names them. Not handled further, low priority.
 - **E-119. stdout that is closed, as with `>&-`.** Rust opens it as `/dev/null`, so the path is lost and nothing says so. A stdout that fails is noticed. Not handled, low priority.
 - **E-120. Hostile trees in a branch, such as ones that point to themselves many times.** Read once each, to a depth of 50 folders. Handled: tested in `tests/new.rs`.
-- **E-121. File names in scripts with vowel signs, or with accents that macOS and Git may write in two ways.** Signs of Indic and South-East Asian scripts stay, and accents typed as a character of their own are dropped from the name but not the title. Handled: tested in `src/new.rs`. A few vowels typed in two parts, as in Bengali, may still change on macOS. Not handled, low priority.
+- **E-121. File names in scripts with vowel signs, or with accents that macOS and Git may write in two ways.** Signs of Indic and South-East Asian scripts stay, and accents typed as a character of their own are dropped from the name but not the title. Handled: tested in `src/new.rs`. A few letters, such as vowels typed in two parts in Bengali, may still change on macOS. Not handled, low priority.
 - **E-122. A folder of records with a name that Windows reserves, such as `NUL`.** Not handled, low priority.
