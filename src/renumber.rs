@@ -7,6 +7,7 @@ use std::fmt::Write;
 use std::ops::Range;
 use std::path::Path;
 
+use crate::check;
 use crate::citations::Citations;
 use crate::config::Config;
 use crate::findings::{Finding, Kind};
@@ -84,9 +85,14 @@ pub fn renumber(
         old: &old,
         new: &new,
     };
-    let found = writing::write((repo, config, records), &target, &[change], is_known)?;
+    let before = check::run(repo, config, records, false);
+    let found = writing::write(repo, &before, &target, &[change], is_known)?;
 
-    let mut notes: Vec<_> = next.follows.iter().map(|own| own.explain()).collect();
+    let mut notes: Vec<_> = next
+        .follows
+        .iter()
+        .map(|own| own.explain(&before))
+        .collect();
     notes.extend(next.notes);
     notes.extend(mentions.explain_unsearched());
     notes.extend(found);

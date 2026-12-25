@@ -475,6 +475,58 @@ mod ids {
         }
     }
 
+    /// B-005. Then `check` looked for citations before, and nothing about it is new.
+    #[test]
+    fn a_mention_that_check_found_before_is_explained_truly() {
+        let log = "That is probably an entry of a log, and then there is nothing to do.";
+        let warned = " `loadline check` warns about it all the same.";
+        let failed = "`loadline check` already failed because of that. Run it to see what to do.";
+        let redo = " If it does not mean a record, put backticks around it wherever a Markdown \
+                    file has it, delete docs/decisions/D-051-x.md and run this command again.";
+        let record = "docs/decisions/D-001-a.md";
+        let cites = decision("D-001", "open", "") + "See D-050.\n";
+        let supersedes = decision("D-001", "open", "supersedes:\n  - D-050\n");
+        for (path, text, line, expected) in [
+            (record, cites.as_str(), 8, [failed, redo].concat()),
+            (record, &supersedes, 6, failed.to_owned()),
+            ("AGENTS.md", "x\nSee D-050", 2, [failed, redo].concat()),
+            ("AGENTS.md", "[x](D-050-x.md)", 1, failed.to_owned()),
+            ("a.md", "x\nSee D-050", 2, [log, warned, redo].concat()),
+            // The first place only names an entry, and `check` warns about the other.
+            ("a.md", "# `D-050`\n\nD-050", 1, [log, warned].concat()),
+            // What is wrong is about something else.
+            ("a.md", "# `D-050`\n\nD-049", 1, log.to_owned()),
+            ("D-050/AGENTS.md", "# `D-050`\n\nD-049", 1, log.to_owned()),
+            (
+                "AGENTS.md",
+                "# `D-050`\n\n[x](AD-050.md)",
+                1,
+                log.to_owned(),
+            ),
+        ] {
+            let sandbox = Sandbox::new();
+            let repo = repo_with(&sandbox, &[(record, &decision("D-001", "open", ""))]);
+            write(&repo, path, text);
+            let is_failing = path != "a.md";
+            assert_eq!(check(&sandbox, &repo).code, Some(i32::from(is_failing)));
+            let run = new(&sandbox, &repo, &["decision", "x"]);
+            assert_eq!(created_with_notes(&run), "docs/decisions/D-051-x.md");
+            let start = format!("note: the ID follows D-050, which {path}:{line} mentions");
+            let expected = format!("{start}, although no record has it. {expected}\n");
+            assert_eq!(run.stderr, expected, "{path}: {text}");
+        }
+    }
+
+    /// The list of what is new shows only ten of a kind.
+    #[test]
+    fn a_mention_with_an_error_that_is_not_shown_has_something_to_do() {
+        let cited: String = (700..=737).map(|id| format!("D-{id}\n")).collect();
+        let run = next(&[("AGENTS.md", &cited)]);
+        assert_eq!(created_with_notes(&run), "docs/decisions/D-738-x.md");
+        assert_says(&run, &["28 more of the kind citation-missing-in-document"]);
+        assert!(!run.stderr.contains("nothing to do"), "{run:#?}");
+    }
+
     #[test]
     fn the_advice_about_a_mention_works() {
         let sandbox = Sandbox::new();
@@ -1043,6 +1095,20 @@ mod supersedes {
             let (_, rest) = rest.split_once('\n').unwrap();
             assert!(rest.starts_with(&format!("{paths}supersedes:")), "{text}");
         }
+    }
+
+    #[test]
+    fn a_slash_that_is_in_the_way_is_not_taken_for_the_pattern() {
+        let sandbox = Sandbox::new();
+        let old = decision("D-001", "open", "paths: [/src/a.rs]\n");
+        let files = [("src/a.rs", ""), ("docs/decisions/D-001-a.md", &*old)];
+        let repo = repo_with(&sandbox, &files);
+        let run = new(&sandbox, &repo, &["decision", "x", "--supersedes=D-001"]);
+        created_with_notes(&run);
+        let expected = "warning: D-002 does not take over \"/src/a.rs\" from D-001, because it \
+                        starts with a slash. Remove the slash. Every path starts from the top of \
+                        the repository.\n";
+        assert_eq!(run.stderr, expected);
     }
 
     #[cfg(unix)]

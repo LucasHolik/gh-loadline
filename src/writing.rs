@@ -1,7 +1,7 @@
 //! Writes a record for the commands that do so, and finds out what that did to the
 //! repository, so that no command leaves a new problem behind in silence.
 
-use crate::check;
+use crate::check::{self, Report};
 use crate::config::Config;
 use crate::findings::{Finding, Findings, Kind};
 use crate::records::Records;
@@ -44,14 +44,15 @@ pub fn read(repo: &Repo, path: &FilePath) -> Result<Vec<u8>, String> {
 /// and another file with the same ID, which somebody else may have written at the
 /// same moment. The error is safe to print.
 ///
-/// `is_known` says which findings the caller explains itself.
+/// `before` is what `check` found until now, and `is_known` says which new findings
+/// the caller explains itself.
 pub fn write(
-    (repo, config, records): (&Repo, &Config, &Records),
+    repo: &Repo,
+    before: &Report,
     target: &Target,
     changes: &[Change],
     is_known: impl Fn(&Finding) -> bool,
 ) -> Result<Vec<String>, String> {
-    let before = check::run(repo, config, records, false);
     repo.write(changes)?;
 
     // The record is written, so from here on nothing may be an error.
@@ -90,7 +91,7 @@ pub fn write(
     let renamed = old_path.as_deref().map(|old| (old, &*new_path));
     let mut found = Findings::default();
     let mut is_empty = true;
-    for finding in after.since(&before, renamed) {
+    for finding in after.since(before, renamed) {
         let is_twin = !twins.is_empty() && finding.kind() == Kind::RecordDuplicateId;
         if !is_twin && !is_known(finding) {
             found.add(finding.clone());

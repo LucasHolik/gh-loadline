@@ -47,8 +47,8 @@ The files in `tests/` run the built binary. `tests/common/mod.rs` provides `Sand
 
 ## Workflows
 
-- `ci.yml`: formatting, clippy, the minimum Rust version, tests on Linux, macOS and Windows, and Loadline's own check of this repository, for every PR. By our own rule, all of it must pass before a merge.
+- `ci.yml`: formatting, clippy, the minimum Rust version, tests on Linux, macOS and Windows, Loadline's own check of this repository, and that a new version has release notes, for every PR. By our own rule, all of it must pass before a merge.
 - `binaries.yml`: builds and smoke tests the binaries for six platforms (D-022). `release.yml` calls it, and PRs that change how the binaries are built, including every version change, run it as a rehearsal.
-- `release.yml`: when a push to main brings a version that crates.io lacks, tests it, builds the binaries, publishes the crate, then creates the tag and the GitHub release (D-010, D-021). `.github/scripts/published-commit.sh` tells it which commit a version came from.
+- `release.yml`: when a push to main brings a version that crates.io lacks, tests it, builds the binaries, publishes the crate, then creates the tag and the GitHub release (D-010, D-021). `.github/scripts/published-commit.sh` tells it which commit a version came from. The text of the release is `docs/releases/v<version>.md`, read from the released commit, and `.github/scripts/check-release-notes.sh` stops the run before anything is built if it cannot be used (D-036).
 - `after-release.yml`: installs a new release on six platforms the way users do. It holds nothing up.
 - `macos-arm64.yml`: the tests on Apple Silicon, whenever GitHub has a runner. It holds nothing up (D-023).

@@ -2,8 +2,10 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::check::Report;
 use crate::citations::Citations;
 use crate::config::RecordType;
+use crate::findings::{Finding, Severity};
 use crate::records::{FEWEST_DIGITS, Records};
 use crate::repo::{FilePath, ReadError, Repo};
 use crate::text::{count, excerpt, list_in_words};
@@ -124,13 +126,40 @@ pub fn find(repo: &Repo, records: &Records, own_type: &RecordType) -> Result<Nex
 }
 
 impl Mention {
-    /// Explains why the ID follows this, for whoever wonders. Safe to print.
-    pub fn explain(&self) -> String {
+    /// Explains why the ID follows this, for whoever wonders. Safe to print. `before`
+    /// is what `check` found without the new ID.
+    pub fn explain(&self, before: &Report) -> String {
+        let next_step = if self.has(Severity::Error, before) {
+            "`loadline check` already failed because of that. Run it to see what to do."
+        } else {
+            "That is probably an entry of a log, and then there is nothing to do."
+        };
         format!(
-            "note: the ID follows {}, which {}:{} mentions, although no record has it. That is \
-             probably an entry of a log, and then there is nothing to do.",
+            "note: the ID follows {}, which {}:{} mentions, although no record has it. {next_step}",
             self.id, self.path, self.line
         )
+    }
+
+    /// Whether a report has a finding of this severity about it.
+    pub fn has(&self, severity: Severity, report: &Report) -> bool {
+        let mut found = report.findings();
+        found.any(|own| own.severity() == severity && self.is_meant_by(own))
+    }
+
+    /// Whether a finding is about this ID in the same file.
+    pub fn is_meant_by(&self, finding: &Finding) -> bool {
+        // The name of the file may have an ID too.
+        let start = format!("{}:", self.path);
+        let Some(rest) = finding.message().strip_prefix(&start) else {
+            return false;
+        };
+        // It may be a part of a longer ID.
+        let ends = |next: Option<char>| next.is_none_or(|next| !next.is_ascii_alphanumeric());
+        let mut places = rest.match_indices(&self.id);
+        places.any(|(place, id)| {
+            let after = &rest[place + id.len()..];
+            ends(rest[..place].chars().next_back()) && ends(after.chars().next())
+        })
     }
 }
 

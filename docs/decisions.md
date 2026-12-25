@@ -257,3 +257,23 @@ None.
 - **Branches**: only names of files, from Git's objects, so nothing is compared and no program runs. In a partial clone nothing is fetched. A branch that cannot be read, is over 50 folders deep or has a listing over 10 MiB is named.
 - **`renumber`** refuses if no other record has the ID, because every citation would then lead nowhere. It lists mentions and changes none, because each may mean either record.
 - **Decided by**: overseer, 2026-12-25.
+
+### D-035. Edge cases can be `accepted`
+
+- **Context**: this repository's own logs, converted into 142 records in a temporary copy. Of 108 edge cases, 38 were not handled, and 34 of those say "low priority" or "no plan to". As `open`, they would fill `status` for ever, and `context` would print them before the decisions that a file cites.
+- **Choice**: a second active status, `accepted`, for one that is known and will stay as it is. With it, 4 were open. The order of `context` and its limit of 4,000 tokens stay: a source file of this repository had up to 36 records, all of which fitted in 4,500, and those cut were listed by title.
+- **Also seen**: IDs that are only examples in this project's own unit tests count as citations (E-124).
+- **Decided by**: overseer, 2026-12-25.
+
+### D-036. Release notes are a file for each version
+
+- **Choice**: `docs/releases/v<version>.md`, in the same PR as the version, so notes of an older version can never be released by mistake. The release job reads the file from the released commit through GitHub's API, so a re-run days later has the same text, and that job still runs no code from the repository.
+- **A script** checks what the commit holds, not the disk: a real file, in UTF-8, not blank, and at most 125,000 bytes, because GitHub refuses more, and would do so only after the crate is published. `ci.yml` runs it on every PR with a new version, and `release.yml` before anything is built.
+- **GitHub's own list** of pull requests is dropped, because internal titles do not help users. The notes link to the comparison of the two versions.
+- **Decided by**: overseer, 2026-12-25.
+
+### D-037. The JSON that becomes public with 0.2.0
+
+- **Choice**: the fields and kinds in `docs/json.md` as they are, under the rule of D-020. One name has one meaning in every command: `replaced_by` is always the end of the chain, and known replacements next to one that is not known are `also_replaced_by`.
+- **`new` and `renumber`** have none (D-033). What `new` prints on stdout, one path, is meant to stay the same.
+- **Decided by**: overseer, 2026-12-25.

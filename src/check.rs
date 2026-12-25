@@ -421,6 +421,10 @@ impl Report {
         self.findings.since(&before.findings, renamed)
     }
 
+    pub fn findings(&self) -> impl Iterator<Item = &Finding> {
+        self.findings.all()
+    }
+
     /// How many warnings fail the check.
     fn failing_warnings(&self) -> usize {
         if self.strict {

@@ -5,8 +5,9 @@ use std::iter;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::check::{self, Report};
 use crate::config::{Config, Group, RecordType};
-use crate::findings::{Finding, Kind};
+use crate::findings::{Finding, Kind, Severity};
 use crate::frontmatter::{self, Content, Document, Field};
 use crate::next_id::{self, Mention};
 use crate::patterns::{self, Mistake, Patterns};
@@ -105,22 +106,25 @@ pub fn create(
         old_path: None,
     };
     // An entry of a log looks like a citation of nothing once a record has its prefix.
-    let is_warning = Cell::new(false);
+    let (is_new_error, is_new_warning) = (Cell::new(false), Cell::new(false));
     let is_known = |finding: &Finding| {
         let follows = next.follows.as_ref();
-        let is_it = finding.kind() == Kind::CitationMissingElsewhere
-            && follows.is_some_and(|mention| is_about(finding.message(), mention));
-        is_warning.set(is_warning.get() || is_it);
-        is_it
+        if !follows.is_some_and(|mention| mention.is_meant_by(finding)) {
+            return false;
+        }
+        match finding.severity() {
+            Severity::Error => is_new_error.set(true),
+            _ => is_new_warning.set(true),
+        }
+        finding.kind() == Kind::CitationMissingElsewhere
     };
-    let found = writing::write((repo, config, records), &target, &changes, is_known)?;
+    let before = check::run(repo, config, records, false);
+    let found = writing::write(repo, &before, &target, &changes, is_known)?;
 
     let mut notes = template.notes;
-    notes.extend(next.follows.as_ref().and_then(|mention| {
-        // An error says enough, and that there is something to do.
-        let is_error = found.iter().any(|note| is_about(note, mention));
-        (!is_error).then(|| explain_mention(mention, is_warning.get(), &path))
-    }));
+    // A new error says enough, and that there is something to do.
+    let follows = next.follows.as_ref().filter(|_| !is_new_error.get());
+    notes.extend(follows.map(|own| explain_mention(own, &before, is_new_warning.get(), &path)));
     notes.extend(next.notes);
     for old in replaced.iter().filter(|old| old.changed.is_none()) {
         notes.push(format!(
@@ -139,21 +143,16 @@ pub fn create(
     })
 }
 
-/// Whether text has a finding about this mention.
-fn is_about(text: &str, mention: &Mention) -> bool {
-    let start = format!(
-        "{}:{}: this cites {}",
-        mention.path, mention.line, mention.id
-    );
-    let mut found = text.split(&start).skip(1);
-    // It may be the start of a longer ID.
-    found.any(|rest| !rest.starts_with(|next: char| next.is_ascii_digit()))
-}
-
 /// Explains why the ID of a new record follows a mention.
-fn explain_mention(mention: &Mention, is_warning: bool, path: &FilePath) -> String {
-    let mut note = mention.explain();
-    if is_warning {
+fn explain_mention(
+    mention: &Mention,
+    before: &Report,
+    is_new_warning: bool,
+    path: &FilePath,
+) -> String {
+    let mut note = mention.explain(before);
+    let is_warning = is_new_warning || mention.has(Severity::Warning, before);
+    if is_warning && !mention.has(Severity::Error, before) {
         note.push_str(" `loadline check` warns about it all the same.");
     }
     if mention.can_be_code {
@@ -189,12 +188,19 @@ fn choose_paths(request: &Request, replaced: &[Old], id: &str) -> (Vec<String>, 
                         from.push(&record.id);
                     }
                 }
-                Err(Mistake { problem, next_step }) => notes.push(format!(
-                    "warning: {id} does not take over \"{}\" from {}, because it {problem} {}",
-                    excerpt(&pattern.text),
-                    record.id,
-                    printable(&next_step)
-                )),
+                Err(Mistake { problem, next_step }) => {
+                    // Here "it" would seem to be the pattern.
+                    let next_step = match next_step.strip_prefix("Remove it.") {
+                        Some(rest) => format!("Remove the slash.{rest}"),
+                        None => next_step,
+                    };
+                    notes.push(format!(
+                        "warning: {id} does not take over \"{}\" from {}, because it {problem} {}",
+                        excerpt(&pattern.text),
+                        record.id,
+                        printable(&next_step)
+                    ));
+                }
             }
         }
     }
@@ -653,7 +659,9 @@ fn is_mark(letter: char) -> bool {
 ///
 /// Other marks are left out, and so is the dot below of Hindi and its relatives,
 /// because macOS and Git may join them to the letter before, which would change the
-/// name.
+/// name. Not every such change is prevented: a vowel sign in two parts, as in Bengali
+/// and Tamil, may still be joined or split, and so may a letter that has its dot
+/// already, such as U+09DF.
 fn is_spelling(letter: char) -> bool {
     const DOTS_BELOW: [char; 6] = [
         '\u{93c}', '\u{9bc}', '\u{a3c}', '\u{abc}', '\u{b3c}', '\u{cbc}',

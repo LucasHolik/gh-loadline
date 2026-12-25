@@ -193,6 +193,46 @@ fn records_in_five_thousand_files_are_shown_and_counted_quickly() {
     }
 }
 
+/// Each only once, to see that none is far slower than the others.
+#[test]
+#[ignore = "a benchmark, which writes 5,000 files and needs a computer that is not busy"]
+fn every_command_is_quick_in_five_thousand_files() {
+    let sandbox = Sandbox::new();
+    let repo = with_citations(&sandbox);
+    // The commit is on the default branch, so `--changed` compares with it.
+    sandbox.git(&repo, &["branch", "--force", "--move", "main"]);
+    sandbox.git(&repo, &["checkout", "--quiet", "-b", "feature"]);
+    for number in 600..620 {
+        let path = format!("src/part{}/new{number}.rs", number % 40);
+        write(&repo, path, format!("// See D-{}.\n", 1_000 + number % 500));
+    }
+    let twin = "docs/decisions/D-1499-twin.md";
+    write(
+        &repo,
+        twin,
+        "---\nid: D-1499\ntitle: x\nstatus: open\n---\n",
+    );
+    let part = "src/part0/600.md";
+    for (args, code, expected) in [
+        // Two records have one ID until `renumber` has run.
+        (&["check"][..], 1, "D-1499-twin.md"),
+        (&["context", part], 0, "records apply"),
+        (&["context", "--changed"], 0, "records apply"),
+        (&["show", "D-1100"], 0, "D-1100"),
+        (&["status"], 0, "records: "),
+        (&["new", "decision", "x"], 0, "docs/decisions/D-1500-x.md"),
+        (&["renumber", twin], 0, "docs/decisions/D-1501-twin.md"),
+    ] {
+        let started = Instant::now();
+        let run = run(&mut sandbox.loadline(&repo, args));
+        let time = started.elapsed();
+        assert_eq!(run.code, Some(code), "{args:?}: {run:?}");
+        assert!(run.stdout.contains(expected), "{args:?}: {run:?}");
+        eprintln!("`loadline {}` took {time:?}", args.join(" "));
+        assert!(time < MOST, "{args:?}: {time:?}");
+    }
+}
+
 /// Every file cites every record in one long chain, all of which the last replaced.
 #[test]
 #[ignore = "a benchmark, which writes 5,000 files and needs a computer that is not busy"]
