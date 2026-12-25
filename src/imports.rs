@@ -3,6 +3,7 @@
 //! The rules are those that Claude Code documents. Gemini CLI's are close enough
 //! for one set to serve both.
 
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -94,8 +95,10 @@ struct Contents {
     is_binary: bool,
     /// The imports that lead to a file, one for each file.
     imports: Vec<Import>,
-    /// Those that lead to none here, but may do on another machine or tomorrow.
-    absent: Vec<Absent>,
+    /// Those that lead to none, before anyone has looked up why.
+    unresolved: Vec<Absent>,
+    /// What came of that, once somebody asked. See `Imports::absent_from`.
+    absent: OnceCell<Vec<Absent>>,
 }
 
 /// Something that an import would bring in, but that is not there now.
@@ -248,7 +251,7 @@ impl<'r> Imports<'r> {
         self.loaded(entry, None).flat_map(|(path, tokens)| {
             let position = self.positions[path];
             let contents = self.files[position].contents.as_ref();
-            let own = contents.map_or(&[][..], |contents| &contents.absent);
+            let own = contents.map_or(&[][..], |contents| self.absent_from(contents));
             // A binary file counts for nothing, however large it is.
             let is_unreadable = tokens.is_none()
                 && !matches!(
@@ -324,35 +327,45 @@ impl<'r> Imports<'r> {
         } else {
             self.look_up_imports(&file, &String::from_utf8_lossy(&bytes))
         };
+        let absent = not_counted.iter().filter_map(|own| match &own.reason {
+            Reason::Missing(path) => Some(Absent::Missing(path.clone())),
+            Reason::BrokenLink | Reason::Unreadable(_) => Some(Absent::Unreadable),
+            _ => None,
+        });
+        let mentioned = mentioned.into_iter().map(Absent::Mentioned);
+        let unresolved = absent.chain(mentioned).collect();
+        self.files[position].contents = Some(Contents {
+            tokens: tokens::estimate(&bytes),
+            is_binary,
+            unresolved,
+            absent: OnceCell::new(),
+            imports,
+        });
+        Ok(not_counted)
+    }
+
+    /// The imports of a file that lead to nothing here, but may do on another machine or
+    /// tomorrow. This looks them up again, so it waits until somebody asks: only a
+    /// baseline needs it.
+    fn absent_from<'a>(&self, contents: &'a Contents) -> &'a [Absent] {
+        let is_sparse = !self.repo.left_out().is_empty();
+        let matters = is_sparse || !self.repo.nested().is_empty();
         let in_nested = |path: &Path| {
             let nested = self.repo.nested_around(path)?;
             Some(Absent::InNested(nested.to_owned()))
         };
-        let absent = not_counted.iter().filter_map(|own| match &own.reason {
-            Reason::Missing(path) => {
-                Some(in_nested(path).unwrap_or_else(|| Absent::Missing(path.clone())))
-            }
-            Reason::BrokenLink | Reason::Unreadable(_) => Some(Absent::Unreadable),
-            _ => None,
-        });
-        // Looking these up again takes time, so only where the answer matters.
-        let is_sparse = !self.repo.left_out().is_empty();
-        let matters = is_sparse || !self.repo.nested().is_empty();
-        let mentioned = mentioned.into_iter().filter(|_| matters);
         // The others lead to a folder.
-        let mentioned =
-            mentioned.filter(|path| matches!(self.repo.locate(path), Err(ReadError::Missing)));
-        let mentioned = mentioned.filter_map(|path| {
-            in_nested(&path).or_else(|| is_sparse.then_some(Absent::Mentioned(path)))
-        });
-        let absent = absent.chain(mentioned).collect();
-        self.files[position].contents = Some(Contents {
-            tokens: tokens::estimate(&bytes),
-            is_binary,
-            absent,
-            imports,
-        });
-        Ok(not_counted)
+        let is_missing = |path: &Path| matches!(self.repo.locate(path), Err(ReadError::Missing));
+        let look_up = |own: &Absent| match own {
+            Absent::Missing(path) => in_nested(path).or_else(|| Some(own.clone())),
+            Absent::Mentioned(path) if matters && is_missing(path) => {
+                in_nested(path).or_else(|| is_sparse.then(|| own.clone()))
+            }
+            Absent::Mentioned(_) => None,
+            Absent::InNested(_) | Absent::Unreadable => Some(own.clone()),
+        };
+        let find = || contents.unresolved.iter().filter_map(look_up).collect();
+        contents.absent.get_or_init(find)
     }
 
     /// Finds the files that a text file imports, without reading them, the imports
@@ -615,6 +628,26 @@ fn outside_comments(contents: &str, block: Range<usize>, pieces: &mut Vec<Range<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// E-133. Only a baseline needs to know why, and nobody else should wait for it.
+    #[test]
+    fn missing_imports_are_looked_up_only_when_asked_about() {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("AGENTS.md"), "@lib/a.md\n").unwrap();
+        std::fs::create_dir(folder.path().join("lib")).unwrap();
+        let repo = Repo::with_files(folder.path(), &["AGENTS.md", "lib/"]);
+        let entry = repo.files()[0].clone();
+        let mut imports = Imports::new(&repo);
+        imports.follow(&entry).unwrap();
+        let is_looked_up = |imports: &Imports| {
+            let contents = imports.files[0].contents.as_ref();
+            contents.unwrap().absent.get().is_some()
+        };
+        assert!(!is_looked_up(&imports));
+        let absent: Vec<_> = imports.absent(&entry).collect();
+        assert!(is_looked_up(&imports));
+        assert!(matches!(&*absent, [Absent::InNested(path)] if path == Path::new("lib")));
+    }
 
     /// The import as written, for each one found.
     fn found(contents: &str) -> Vec<&str> {
