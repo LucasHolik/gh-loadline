@@ -33,7 +33,7 @@ Tests with a time bound must leave room for the Intel macOS runner (B-002).
 
 **Acceptance criteria**: no file is offered as a new name on weak grounds, and nothing changes for commands that are not run through an alias.
 
-**Existing tests affected**: only those that quote the changed messages.
+**Existing tests affected**: those that quote the changed messages, and `no_file_is_named_for_two_entries` in `tests/baseline.rs`. It expected a file with another name and a very different size to be offered, which the acceptance criteria now rule out, so one number in it changes. Record why in decisions.md.
 
 ## Part 4b: `init`
 
