@@ -68,6 +68,14 @@ fn assert_refused(sandbox: &Sandbox, repo: &Path, args: &[&str], expected: &[&st
     assert!(snapshot(repo) == before, "{run:?}");
 }
 
+/// Runs `loadline init`, which must succeed, and returns what it says.
+#[track_caller]
+fn init(sandbox: &Sandbox, repo: &Path) -> String {
+    let run = run(&mut sandbox.loadline(repo, &["init"]));
+    assert_eq!((run.code, run.stderr.as_str()), (Some(0), ""), "{run:?}");
+    run.stdout
+}
+
 #[track_caller]
 fn assert_has(text: &str, expected: &[&str]) {
     for part in expected {
@@ -817,16 +825,14 @@ mod baseline {
         assert_eq!(read(&repo, FILE), new);
     }
 
-    /// The preview names this file, which has no table yet.
+    /// Somebody may have written one by hand, which has no table yet.
     #[test]
     fn a_file_with_only_a_version_is_enough() {
         let sandbox = Sandbox::new();
         let repo = repo_with(&sandbox, &log(), &[("loadline.toml", TABLE)]);
         let preview = import(&sandbox, &repo, &[]).stdout;
-        assert_has(
-            &preview,
-            &["create loadline-baseline.toml with the line `version = 1` first"],
-        );
+        assert_has(&preview, &["run `loadline init` afterwards"]);
+        assert_lacks(&preview, &[FILE]);
         write(&repo, FILE, "version = 1");
         written(&sandbox, &repo, &[]);
         let expected = "version = 1\n\n[files]\n\"docs/decisions/D-001-a.md\" = 1501\n\
@@ -835,16 +841,79 @@ mod baseline {
         assert_eq!(check(&sandbox, &repo).code, Some(0));
     }
 
-    /// The file may be what other people hold to, so nobody gets one without asking.
+    /// The file may be what other people hold to, so nobody gets one without asking. Lines to
+    /// write by hand would keep `init` from accepting any other file that is too long.
     #[test]
-    fn without_a_file_the_lines_for_it_are_printed() {
+    fn without_a_file_init_is_named() {
         let sandbox = Sandbox::new();
         let repo = repo_with(&sandbox, &log(), &[("loadline.toml", TABLE)]);
         let text = written(&sandbox, &repo, &[]);
         assert!(!repo.join(FILE).exists());
         assert_eq!(check(&sandbox, &repo).code, Some(1));
-        write(&repo, FILE, lines_after(&text, "with these lines:"));
+        let expected = "2. Run `loadline init`, and do what it says. It writes \
+                        loadline-baseline.toml, so that the 2 records that are over the limit may \
+                        stay as long as now, but not grow.\n3. Run `loadline check`";
+        assert_has(&text, &["1. Look at the records, then delete", expected]);
+        assert_lacks(&text, &["[files]"]);
+        fs::remove_file(repo.join(LOG)).unwrap();
+        init(&sandbox, &repo);
         assert_eq!(check(&sandbox, &repo).code, Some(0));
+    }
+
+    /// A long file that is no record needs `init` as much as a long record does. Without any,
+    /// nobody is sent there: `every_entry_becomes_a_file_with_its_text`.
+    #[test]
+    fn init_is_named_for_a_long_file_that_is_no_record() {
+        let sandbox = Sandbox::new();
+        let long = "x".repeat(20_000);
+        let more = [("loadline.toml", TABLE), ("AGENTS.md", &*long)];
+        let repo = repo_with(&sandbox, "## Closed\n### D-001. A\n", &more);
+        let text = written(&sandbox, &repo, &[]);
+        let expected = "2. Run `loadline init`, and do what it says. It writes \
+                        loadline-baseline.toml, so that every file that is over its limit may stay";
+        assert_has(&text, &[expected]);
+        fs::remove_file(repo.join(LOG)).unwrap();
+        init(&sandbox, &repo);
+        assert_eq!(check(&sandbox, &repo).code, Some(0));
+    }
+
+    /// The order of the two commands must not matter, whatever is there already.
+    #[test]
+    fn import_and_init_can_be_run_in_either_order() {
+        let long = "x".repeat(20_000);
+        for config in [None, Some("version = 1\n"), Some(TABLE)] {
+            for is_init_first in [false, true] {
+                let sandbox = Sandbox::new();
+                let repo = repo_with(&sandbox, &log(), &[("AGENTS.md", &long)]);
+                if let Some(config) = config {
+                    write(&repo, "loadline.toml", config);
+                }
+                let follow = |text: &str| {
+                    if text.contains("the end of loadline.toml") {
+                        let table = lines_after(text, "citations and links:");
+                        write(
+                            &repo,
+                            "loadline.toml",
+                            read(&repo, "loadline.toml") + &table,
+                        );
+                    }
+                };
+                if is_init_first {
+                    follow(&init(&sandbox, &repo));
+                }
+                let text = written(&sandbox, &repo, &[]);
+                follow(&text);
+                fs::remove_file(repo.join(LOG)).unwrap();
+                assert_eq!(text.contains("Run `loadline init`"), !is_init_first);
+                if !is_init_first {
+                    follow(&init(&sandbox, &repo));
+                }
+                let run = check(&sandbox, &repo);
+                assert_eq!(run.code, Some(0), "{config:?}, {is_init_first}: {run:?}");
+                assert_has(&run.stdout, &["4 files in the baseline"]);
+                assert_has(&read(&repo, "loadline.toml"), &["[records]"]);
+            }
+        }
     }
 
     #[test]

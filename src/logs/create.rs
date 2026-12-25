@@ -8,8 +8,9 @@ use super::preview::{MOST_NAMED, entries};
 use super::{Draft, Log};
 use crate::check;
 use crate::citations::ids_in;
-use crate::config::{BASELINE_FILE, Config, FILE as CONFIG_FILE, line_for};
+use crate::config::{BASELINE_FILE, Config, FILE as CONFIG_FILE};
 use crate::findings::{Finding, Kind};
+use crate::measure::Measured;
 use crate::records::{Records, SUPERSEDED};
 use crate::repo::{Change, FilePath, Repo};
 use crate::text::{count, excerpt, how_to_find, list_and_more, thousands};
@@ -112,7 +113,13 @@ impl Log {
         let is_checked = config.record_limit().is_some();
         let errors = (!is_checked).then(|| writing::errors_once_checked(is_known));
         Ok(Written {
-            output: self.describe(config, &long, new_entries.len(), errors.flatten()),
+            output: self.describe(
+                config,
+                &long,
+                before.files().iter().any(Measured::is_over),
+                new_entries.len(),
+                errors.flatten(),
+            ),
             notes,
             is_changed: true,
         })
@@ -146,11 +153,13 @@ impl Log {
         text
     }
 
-    /// Says what was written, and what is left to do.
+    /// Says what was written, and what is left to do. `are_others_long` says whether a file
+    /// that was there before is over its limit.
     fn describe(
         &self,
         config: &Config,
         long: &[&Draft],
+        are_others_long: bool,
         new_entries: usize,
         errors: Option<String>,
     ) -> String {
@@ -186,29 +195,31 @@ impl Log {
         remarks.extend(self.explain_outgrown());
         self.add_what_to_know(&mut text, remarks);
         text.push_str("\n\nWhat to do next:");
+        // `init` never changes a config, so a person has to add the table to one. Without one,
+        // it writes the table, unless `check` would fail with it, so it comes last.
         let has_table = config.record_limit().is_some();
-        // Without a config, `init` writes the table and the baseline. It comes last, because
-        // it leaves out the table if `check` would fail with it.
-        let is_set_up = self.is_set_up;
+        let table = (self.has_config && !has_table).then(explain_table);
+        let has_table_first = table.is_some();
+        // A baseline that somebody wrote by hand would keep `init` from accepting the other
+        // files that are too long already, so nothing tells anybody to write one (D-043). If
+        // `check` looks at records and nothing is too long, none is needed.
+        let is_all_short = long.is_empty() && !are_others_long;
+        let needs_init = !self.has_config || !self.has_baseline && !(has_table && is_all_short);
         let errors = errors.map(|errors| {
             let errors = errors.replace('\n', "\n     ");
-            let when = if is_set_up {
+            let when = if has_table_first {
                 "from then on"
             } else {
                 "once it looks at records"
             };
             format!("Correct this, on which `loadline check` fails {when}:\n\n     {errors}\n")
         });
-        let table = (is_set_up && !has_table).then(explain_table);
-        let baseline = is_set_up.then(|| self.explain_missing_baseline(long));
-        let init = (!is_set_up).then(|| self.explain_init(long));
         let steps = [
             table,
             errors,
             self.explain_successors(),
-            baseline.flatten(),
-            Some(self.explain_log()),
-            init,
+            Some(self.explain_log(needs_init)),
+            needs_init.then(|| self.explain_init(long, are_others_long)),
             Some("Run `loadline check`, and commit the new files.".to_owned()),
         ];
         for (index, step) in steps.into_iter().flatten().enumerate() {
@@ -217,20 +228,28 @@ impl Log {
         text
     }
 
-    /// What to do in a repository that has no config yet.
-    fn explain_init(&self, long: &[&Draft]) -> String {
-        let mut text = "Run `loadline init`, and do what it says. It writes a config with which \
-                        `loadline check` looks at every record, and at citations and links."
-            .to_owned();
-        if !self.has_baseline && !long.is_empty() {
+    /// What `loadline init` is for here.
+    fn explain_init(&self, long: &[&Draft], are_others_long: bool) -> String {
+        let mut text = "Run `loadline init`, and do what it says.".to_owned();
+        if !self.has_config {
+            text.push_str(
+                " It writes a config with which `loadline check` looks at every record, and at \
+                 citations and links.",
+            );
+        }
+        if !self.has_baseline {
+            let also = if self.has_config { "" } else { "also " };
+            let named = match long.len() {
+                1 if !are_others_long => "the record that is over the limit".to_owned(),
+                number if number > 1 && !are_others_long => {
+                    format!("the {} records that are over the limit", thousands(number))
+                }
+                _ => "every file that is over its limit".to_owned(),
+            };
             let _ = write!(
                 text,
-                " It also writes {BASELINE_FILE}, so that {} over the limit may stay as long as \
-                 now, but not grow.",
-                match long.len() {
-                    1 => "the record that is".to_owned(),
-                    number => format!("the {} records that are", thousands(number)),
-                }
+                " It {also}writes {BASELINE_FILE}, so that {named} may stay as long as now, but not \
+                 grow."
             );
         }
         text
@@ -273,25 +292,8 @@ impl Log {
         Some(text)
     }
 
-    /// How to let records be too long, if nothing does.
-    fn explain_missing_baseline(&self, long: &[&Draft]) -> Option<String> {
-        if self.has_baseline || long.is_empty() {
-            return None;
-        }
-        let mut text = format!(
-            "Shorten what is over its limit, because `loadline check` fails on it. Or let it stay \
-             as long as it is, but not grow: create {BASELINE_FILE} at the top of the repository \
-             with these lines:\n\n     version = 1\n     [files]"
-        );
-        for own in long {
-            let _ = write!(text, "\n     {}", line_for(&own.path, own.tokens));
-        }
-        text.push('\n');
-        Some(text)
-    }
-
     /// What to do with the log.
-    fn explain_log(&self) -> String {
+    fn explain_log(&self, needs_init: bool) -> String {
         let name = self.path.as_ref().file_name().unwrap_or_default();
         let find = how_to_find(&name.to_string_lossy());
         format!(
@@ -303,10 +305,10 @@ impl Log {
                 Some(command) => format!("{command} finds what mentions it, and "),
                 None => String::new(),
             },
-            if self.is_set_up {
-                "`loadline check`"
-            } else {
+            if needs_init {
                 "`loadline init`"
+            } else {
+                "`loadline check`"
             }
         )
     }

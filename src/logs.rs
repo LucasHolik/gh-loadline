@@ -41,8 +41,8 @@ pub struct Log {
     split: Split,
     /// Whether the repository has a list of files that may be over their limits.
     has_baseline: bool,
-    /// Whether it has a config, as `loadline init` writes one.
-    is_set_up: bool,
+    /// Whether it has a config.
+    has_config: bool,
     /// The files in `drafts` that nobody else would get, because Git ignores them.
     ignored: Vec<FilePath>,
     /// Whether a status was given that no entry needs.
@@ -219,7 +219,7 @@ fn work_out(
         imported,
         split,
         has_baseline: config.baseline().is_some(),
-        is_set_up: config.has_file(),
+        has_config: config.has_file(),
         ignored,
         has_unused_status,
         gaps,
