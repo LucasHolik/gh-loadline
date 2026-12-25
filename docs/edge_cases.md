@@ -138,6 +138,7 @@ Numbers in brackets are parts of phase 2 in `docs/plan.md`.
 - **E-111. Records that all supersede each other.** Memory stays small, but time grows with the cube of their number: `context` takes 4 seconds for 1,000 and 40 for 2,000. Handled for output and memory: `records_that_supersede_each_other_do_not_fill_the_output`. Not handled for time, no plan to.
 - **E-112. Fields that Loadline does not know, such as `severity: critical` in a bug.** `show` and `context` do not print them. Not handled, phase 4 will show whether they are missed.
 - **E-113. `show` of an ID that only a symlink's name has.** Says that the file is no record, but not where the link leads. Not handled, low priority.
+- **E-123. An ID with thousands of digits.** Printed whole by `status`, which then no longer fits on one screen. Not handled, low priority.
 
 ## Writing records
 
@@ -148,5 +149,5 @@ Numbers in brackets are parts of phase 2 in `docs/plan.md`.
 - **E-118. Fields in `_template.md`.** Not taken over, and a note names them. Not handled further, low priority.
 - **E-119. stdout that is closed, as with `>&-`.** Rust opens it as `/dev/null`, so the path is lost and nothing says so. A stdout that fails is noticed. Not handled, low priority.
 - **E-120. Hostile trees in a branch, such as ones that point to themselves many times.** Read once each, to a depth of 50 folders. Handled: tested in `tests/new.rs`.
-- **E-121. File names in scripts with vowel signs, or with accents that macOS and Git may write in two ways.** Signs of Indic and South-East Asian scripts stay, and accents are dropped from the name but not the title. Handled: tested in `src/new.rs`.
+- **E-121. File names in scripts with vowel signs, or with accents that macOS and Git may write in two ways.** Signs of Indic and South-East Asian scripts stay, and accents typed as a character of their own are dropped from the name but not the title. Handled: tested in `src/new.rs`. A few vowels typed in two parts, as in Bengali, may still change on macOS. Not handled, low priority.
 - **E-122. A folder of records with a name that Windows reserves, such as `NUL`.** Not handled, low priority.

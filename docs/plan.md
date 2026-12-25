@@ -106,7 +106,7 @@ Tests with a time bound must leave room for the Intel macOS runner, where file s
 
 ## Part 5: `new` and `renumber`
 
-**Status**: in progress. Built, on branch `phase-2-part-5`, in review (attempt 2 of 3)
+**Status**: done
 
 **Goal**: agents never have to choose an ID or remember the format. These are the first commands that write.
 

@@ -91,7 +91,7 @@ Why this was chosen, and what was ruled out.
 
 ## Commands
 
-Commands that print data accept `--json`. Exit codes: 0 fine, 1 problems found, 2 wrong usage or internal failure.
+Commands that only print data accept `--json`. Exit codes: 0 fine, 1 problems found, 2 wrong usage or internal failure.
 
 `loadline check` is read-only. With no config it reports:
 
@@ -109,11 +109,11 @@ With a config it also reports files over the limits that it sets, as errors. Wit
 
 `loadline context <path>...` prints open and active records that apply to files or folders, by glob or by citation. `--changed` uses files changed on this branch and in the working tree. Default limit 4,000 tokens (`--limit`). Order: open, then cited, then most specific glob, then newest. Records that fit are printed in full, and the rest are listed by ID and title. `--all` includes retired records. If nothing applies, say so and exit 0.
 
-`loadline show <id>...` prints records in full.
+`loadline show <id>...` prints records in full, with what replaced them. An ID that no record has fails with exit code 1 and the nearest one.
 
-`loadline status` shows open records, counts, and files nearest or over their limits.
+`loadline status` shows open records, counts, files nearest or over their limits, and records that `context .` does not find, on one screen (D-032).
 
-`loadline new <type> "<title>"` creates a record with the next free ID and prints its path. Options: `--path`, `--status`, `--supersedes`, which also marks the old record superseded. To avoid clashes it checks the working tree and every local and remote-tracking branch, without fetching.
+`loadline new <type> "<title>"` creates a record with the next free ID and prints its path. Options: `--path`, `--status`, `--supersedes`, which also marks the old record superseded and takes over its `paths` unless some are given. To avoid clashes the ID is above every record in the working tree and in every local and remote-tracking branch, without fetching, and above every ID that a Markdown file here mentions (D-034). It prints nothing else on stdout, and says what `check` finds that it did not before (D-033).
 
 `loadline renumber <file>` fixes a clash after a merge. It lists citations of the old ID for review rather than rewriting them.
 

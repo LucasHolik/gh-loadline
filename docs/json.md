@@ -49,7 +49,7 @@ The `status` is `passed` whenever the command could run.
 
 ## `show`
 
-The `status` is `failed` if an ID leads to no record that can be printed. `gaps` and `no_records_in` are as for `context`.
+The `status` is `failed` if an ID leads to no record that can be printed. `no_records_in` is as for `context`, and so is `gaps`, which here also says if files share an ID, or if one has an ID in its name that is not its own.
 
 | Field | Meaning |
 | --- | --- |
