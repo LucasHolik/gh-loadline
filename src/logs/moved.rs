@@ -2,6 +2,8 @@
 //! the log, so they are corrected, and what the entry takes from the rest of the log is
 //! added. Everything else stays as it is, byte for byte.
 
+use std::cell::Cell;
+use std::collections::hash_map::Entry as Slot;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
@@ -10,6 +12,10 @@ use crate::frontmatter::line_end;
 use crate::links::{self, Place};
 use crate::markdown::{Definition, Definitions, Links, Source, Use};
 use crate::repo::FilePath;
+
+/// The most bytes of definitions that all records together get. A log with one very long
+/// definition and thousands of entries that use it would otherwise fill the disk.
+const MOST_ADDED: usize = 50_000_000;
 
 /// A log, from which entries are taken.
 pub struct Mover<'l> {
@@ -21,6 +27,8 @@ pub struct Mover<'l> {
     /// The files of the records that entries become, or are already, by their IDs in
     /// lower case.
     records: HashMap<String, FilePath>,
+    /// How many bytes of definitions may still be added.
+    left: Cell<usize>,
 }
 
 /// The text of an entry in the folder of its record.
@@ -84,6 +92,7 @@ impl<'l> Mover<'l> {
             records: records
                 .map(|(id, path)| (id.to_lowercase(), path.clone()))
                 .collect(),
+            left: Cell::new(MOST_ADDED),
         }
     }
 
@@ -103,11 +112,11 @@ impl<'l> Mover<'l> {
             let new = self.correct(own, place.map_or("", |own| &text[own.clone()]), record);
             let destination = new.as_ref().map_or(own, |new| &new.destination);
             if Place::of_link(record, destination).is_some_and(|own| own.is(self.log)) {
-                notes.push((Note::LeadsToLog, own.to_owned()));
+                notes.push((Note::LeadsToLog, start_of(own)));
             }
             let new = new?;
             if place.is_none() {
-                notes.push((Note::NotCorrected, own.to_owned()));
+                notes.push((Note::NotCorrected, start_of(own)));
                 return None;
             }
             corrected.push((own.to_owned(), new.destination.clone()));
@@ -125,8 +134,9 @@ impl<'l> Mover<'l> {
             );
             changes.edit(own.place.as_ref(), new);
         }
-        let mut added = HashMap::new();
+        let mut added: HashMap<usize, Option<String>> = HashMap::new();
         let mut labels = Vec::new();
+        let mut is_too_long = false;
         for own in &links.uses {
             let new = match &own.source {
                 Source::Inline(place) => {
@@ -140,26 +150,32 @@ impl<'l> Mover<'l> {
                     let Some(found) = self.definitions.get(label) else {
                         continue;
                     };
-                    let new = added.entry(found.range.start).or_insert_with(|| {
-                        labels.push(label.clone());
-                        let new = correct(&found.destination, found.place.as_ref(), self.text);
-                        let destination = new.as_ref().map(|new| new.destination.clone());
-                        changes
-                            .added
-                            .push(self.copy(&found, new.map(|new| new.written)));
-                        destination
-                    });
-                    new.clone()
+                    match added.entry(found.range.start) {
+                        Slot::Occupied(own) => own.get().clone(),
+                        Slot::Vacant(own) => {
+                            labels.push(label.clone());
+                            let Some(left) = self.left.get().checked_sub(found.range.len()) else {
+                                is_too_long = true;
+                                continue;
+                            };
+                            self.left.set(left);
+                            let new = correct(&found.destination, found.place.as_ref(), self.text);
+                            let destination = new.as_ref().map(|new| new.destination.clone());
+                            let new = self.copy(&found, new.map(|new| new.written));
+                            changes.added.push(new);
+                            own.insert(destination).clone()
+                        }
+                    }
                 }
             };
             expected.push(new.unwrap_or_else(|| own.destination.clone()));
         }
 
-        let text = if changes.is_empty() {
+        let text = if changes.is_empty() && !is_too_long {
             body.text
         } else {
             let line_end = self.line_end_for(&body.text);
-            let is_right = |text: &String| reads_as(text, &links.uses, &expected);
+            let is_right = |text: &String| !is_too_long && reads_as(text, &links.uses, &expected);
             // The end may be in code or HTML that nothing closes.
             let mut texts = [false, true].into_iter();
             let text = texts.find_map(|is_first| {
@@ -169,7 +185,7 @@ impl<'l> Mover<'l> {
                 notes.extend(
                     corrected
                         .drain(..)
-                        .map(|(old, _)| (Note::NotCorrected, old)),
+                        .map(|(old, _)| (Note::NotCorrected, start_of(&old))),
                 );
                 notes.extend(
                     labels
@@ -268,7 +284,7 @@ impl<'l> Mover<'l> {
         for own in &links.uses {
             let place = body.place_in_log(own.range.start);
             let Some(before) = in_log.get(&place) else {
-                notes.push((Note::ReadsDifferently, own.destination.clone()));
+                notes.push((Note::ReadsDifferently, start_of(&own.destination)));
                 continue;
             };
             seen.insert(place);
@@ -279,11 +295,11 @@ impl<'l> Mover<'l> {
             }
         }
         let lost = in_log.iter().filter(|(place, _)| !seen.contains(place));
-        notes.extend(lost.map(|(_, own)| (Note::ReadsDifferently, own.destination.clone())));
+        notes.extend(lost.map(|(_, own)| (Note::ReadsDifferently, start_of(&own.destination))));
         // It is text in the log.
         let gained = links.definitions.iter();
         let gained = gained.filter(|own| self.definitions.get(&own.label).is_none());
-        notes.extend(gained.map(|own| (Note::ReadsDifferently, own.destination.clone())));
+        notes.extend(gained.map(|own| (Note::ReadsDifferently, start_of(&own.destination))));
 
         let first = self
             .links
@@ -299,7 +315,7 @@ impl<'l> Mover<'l> {
         for html in &links.html {
             let relative = links_in_html(&body.text[html.clone()]);
             let relative = relative.filter(|own| links::moved(own, "", self.log, record).is_some());
-            notes.extend(relative.map(|own| (Note::Html, own.to_owned())));
+            notes.extend(relative.map(|own| (Note::Html, start_of(own))));
         }
         notes
     }
@@ -374,6 +390,11 @@ impl Changes {
         }
         new
     }
+}
+
+/// Enough of a link to name it. Thousands of links can share a very long one.
+fn start_of(link: &str) -> String {
+    link.chars().take(200).collect()
 }
 
 /// Whether a text without the rest of the log has the same links as before, which lead
@@ -596,6 +617,28 @@ mod tests {
                    [y](#d-002)\n- **D-002. B.**\n";
         let expected = "See [a](\r\n../c.md) and [x].\r\n\r\n[y](D-002-b.md)\n\r\n[x]: ../b.md\r\n";
         assert_eq!(moved(log).text, expected);
+    }
+
+    /// One long definition that thousands of entries use must not fill the disk.
+    #[test]
+    fn only_so_much_is_added() {
+        let log = "[x]: b.md\n\n### D-001. A\n\n[x] [y](c.md)\n";
+        let split = Split::new(log, &default_types());
+        let (log_path, record) = (path(LOG), path(RECORD));
+        let mover = Mover::new(&log_path, log, std::iter::empty());
+        mover.left.set("[x]: b.md".len());
+        let expected = "[x] [y](../c.md)\n\n[x]: ../b.md\n";
+        assert_eq!(mover.move_to(&split.entries[0], &record).text, expected);
+        let new = mover.move_to(&split.entries[0], &record);
+        assert_eq!(new.text, "[x] [y](c.md)\n");
+        assert_eq!(new.corrected, []);
+        let expected = ["[x]", "c.md"].map(|own| (Note::NotCorrected, own.to_owned()));
+        assert_eq!(new.notes.len(), 2, "{:?}", new.notes);
+        assert!(
+            expected.iter().all(|own| new.notes.contains(own)),
+            "{:?}",
+            new.notes
+        );
     }
 
     /// Puts pieces of Markdown together at random. Whatever comes out, each link leads to

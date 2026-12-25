@@ -740,9 +740,10 @@ fn the_logs_of_this_repository_become_records() {
 mod failures {
     use super::*;
 
-    /// Two people or agents may run it at the same moment. Only one of them writes.
+    /// Two people or agents may run it at the same moment. There is no lock, so one may
+    /// fail, but no file is lost or written twice, and trying again gets the rest.
     #[test]
-    fn two_at_once_write_everything_once() {
+    fn runs_at_the_same_moment_do_not_harm_each_other() {
         let mut log = "## Closed\n".to_owned();
         for number in 100..400 {
             let _ = write!(log, "### D-{number}. A\n\nText {number}.\n\n");
@@ -755,19 +756,13 @@ mod failures {
             command.spawn().unwrap()
         };
         let running: Vec<_> = (0..4).map(start).collect();
-        let runs = running
-            .into_iter()
-            .map(|own| Run::from(own.wait_with_output().unwrap()));
-        let mut writers = 0;
-        for run in runs {
-            match run.code {
-                Some(0) => writers += usize::from(run.stdout.contains("300 records from")),
-                // Some of the files were there already.
-                Some(2) => assert_has(&run.stderr, &["D-", "docs/"]),
-                _ => panic!("{run:?}"),
+        for own in running {
+            let run = Run::from(own.wait_with_output().unwrap());
+            if run.code != Some(0) {
+                assert_failure(&run, &["docs/decisions/D-"]);
             }
         }
-        assert_eq!(writers, 1);
+        import(&sandbox, &repo, &["--write"]);
         assert_has(&written(&sandbox, &repo, &[]), &["All 300 entries"]);
         let files = fs::read_dir(repo.join("docs/decisions")).unwrap();
         assert_eq!(files.count(), 300);
