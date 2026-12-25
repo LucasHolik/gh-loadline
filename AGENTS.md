@@ -41,11 +41,11 @@ Make your own decisions on design, dependencies, scope, interfaces and plans. Do
 - Every feature has tests, and a bug fix has a test that fails without it. A part is not done until they exist and pass.
 - Existing tests are a contract. If one fails, assume the new code is wrong. An implementer who thinks the test is wrong stops and reports, and does not edit it. A test may change only when the behaviour is meant to change: say so in `docs/plan.md`, record why in `docs/decisions.md`, and have the reviewer check it. Never weaken, skip or delete a test to get a pass.
 - Tests build temporary Git repositories and check the real output of the binary.
-- In a copy of a checkout that has its `target` folder too, run `touch src/*.rs src/*/*.rs tests/*.rs` first. Otherwise its tests silently run the binary of the original, and mutations prove nothing.
+- In a copy of a checkout that has its `target` folder too, run `touch src/*.rs src/*/*.rs tests/*.rs` first, as `scripts/verify.sh` does. Otherwise its tests silently run the binary of the original, and mutations prove nothing.
 - Keep the default suite quick enough to run after every part. Slow tests and benchmarks go behind `#[ignore]` with the reason, and reports say whether they were run.
-- Git's behaviour and wording change between versions, and CI has a newer Git than cloud sessions. Do not depend on its exact words. A recent Git from conda-forge lets you run the suite against both locally.
+- Git's behaviour and wording change between versions, and CI has a newer Git than cloud sessions. Do not depend on its exact words. A recent Git from conda-forge lets you run the suite against both locally: `scripts/verify.sh <folder with that git>`.
 - Tests run on Linux, macOS and Windows. Avoid hard-coded separators, line-ending assumptions and shell scripts. A test that needs one platform is marked and skipped elsewhere, with the reason.
-- Before a part is done, run the full suite, formatting and clippy locally. Then CI runs the same on every PR for all three platforms. Do not add `[skip ci]`.
+- Before a part is done, run `scripts/verify.sh`, which runs the full suite, formatting and clippy in under a minute. Runs in other checkouts wait for it, so that tests with a time bound get a fair share of the machine. Then CI runs the same on every PR for all three platforms. Do not add `[skip ci]`.
 
 ## 4. The implement/review loop
 
@@ -129,6 +129,7 @@ Only if a secret has been committed or exposed, or if something would cost money
 - **Language**: Rust, stable toolchain, edition 2024. Minimum version in `Cargo.toml`.
 - **Target platforms**: Linux, macOS and Windows, on amd64 and arm64.
 - **Dependencies**: Rust through `rustup`, and Git. Cargo fetches the rest.
+- **Run everything**: `scripts/verify.sh`
 - **Run tests**: `cargo test --locked`
 - **Lint and format**: `cargo clippy --locked --all-targets -- -D warnings` and `cargo fmt --check`
 - **Type check**: part of `cargo clippy`

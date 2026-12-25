@@ -1,144 +1,118 @@
-# Plan: phase 2, records
+# Plan: phase 3, adoption
 
-Goal of the phase: decisions, bugs and edge cases are one file each, `check` validates them and their links, and `loadline context <path>` hands an agent every record that applies to the code it is about to change, within a fixed size. Ships as v0.2.0.
+Goal of the phase: an existing repository can start using Loadline without failing on its first day, and without rewriting its history by hand. `init` sets it up, a baseline accepts the files that are already too long, a hook runs the check, and `import` splits existing logs into records. Ships as v0.3.0.
 
-[spec.md](spec.md) sections "Records" and "Commands" have the format. D-026 settles the parser, and D-027 what counts as a record and when `check` looks at them. Read both first.
+[spec.md](spec.md) sections "Commands" and "Limits" have the format. Everything that writes goes through `Repo::write`, and says afterwards what `check` finds that it did not before (D-033). Output rules are those of phase 2: findings are `Finding`s, JSON goes through `json::document`, and text from the repository through `text::printable`.
 
-Every part keeps the output rules of phase 1. Whatever `check` finds is a `Finding`, so it appears in the text and in `--json` without more work. New JSON goes through `json::document`. Text from the repository is printed only through `text::printable` or `json`. Files are read only through `Repo`.
+Tests with a time bound must leave room for the Intel macOS runner (B-002).
 
-Tests with a time bound must leave room for the Intel macOS runner, where file system calls take about ten times as long as in a cloud session (B-002). `tens_of_thousands_of_findings_are_reported_quickly` has the least room, at about half its bound.
+## Part 1: the baseline
 
-## Part 1: read and validate records
+**Status**: todo
 
-**Status**: done
-
-**Goal**: `check` knows the records of a repository, and names each one that is malformed.
+**Goal**: a file that was too long before Loadline came may stay so, but not grow.
 
 **Changes**
 
-- New module `src/frontmatter.rs`: splits a file into frontmatter and body, and gives each field with its text, its line and its place in the file. It uses `saphyr-parser` and hides it. Unknown fields are allowed, whatever their shape. The places are there so that part 5 can change one value and leave every other byte alone.
-- New module `src/records.rs`: `Records::load(&Repo, &Config)` finds and reads every record once. Each has an ID, title, status, group (open, active or retired), date, paths, supersedes, body and file. Later parts ask this module, and never read a record themselves.
-- `src/config.rs`: a `[records]` table, which turns the checks on (D-027). It may have `limit`, and a table for each type that differs from the defaults or is new. A default type keeps what is not given, and a new one needs `prefix` and `folder`. Types are data, not code. Two types with one prefix or one folder are a mistake.
+- A file `loadline-baseline.toml` next to `loadline.toml`, with the tokens of each file over its limit. Only `config.rs`, or a child of it, knows its format. Decide first whether a table in `loadline.toml` would do instead: a separate file keeps generated numbers away from what people write.
+- `check`: a file in the baseline fails only if it is larger than its entry, and is counted in the last line, so that nobody forgets it. An entry that is no longer needed, or whose file is gone, is a warning that names `loadline baseline`. Entry files count with their imports, as everywhere.
+- `loadline baseline` lowers entries and removes those that are no longer needed. It never raises or adds one. Raising one means editing the file by hand, which shows up in review.
+- `status` shows files in the baseline with both numbers.
+- New kinds of finding, and a field in the JSON of `files`, because the ones that exist keep their meaning (D-020).
 
-  ```toml
-  [records]
-  limit = 1500
+**Tests**: growing, shrinking and fixed files, a deleted and a renamed one, an import that grows, a mistake in the file with its line, CRLF, and that a repository without the file gives the same output as before.
 
-  [records.decision]
-  prefix = "D"
-  folder = "docs/decisions"
-  open = ["open"]
-  active = ["accepted"]
-  retired = ["superseded", "withdrawn"]
-  ```
-- Errors: invalid frontmatter, a missing or repeated `id`, `title` or `status`, a status that the type lacks, a file name that does not start with its ID, two records with one ID, an invalid date, and a record over its limit. That is 1,500 tokens for records only, not for other files in the folder. Any key in `[limits]` that matches the record beats it.
-- `supersedes` that names a missing record, leads back to itself, or names a record whose status is not `superseded`, and a `superseded` record that nothing supersedes, are errors. A type without that status cannot use `supersedes`.
-
-**Tests**: E-070 to E-076, each error above with its line, CRLF, a byte order mark, a custom type, and 5,000 records in about a second.
-
-**Acceptance criteria**: tests pass, a repository with no records gives the same output as before, and none without a `[records]` table can get a new error or warning.
-
-**Existing tests affected**: those that list the valid keys of `loadline.toml`, and the two in `tests/config.rs` that use `records` as an unknown key, one of which is `only_a_similar_key_is_suggested`.
-
-## Part 2: links and citations
-
-**Status**: done
-
-**Goal**: `check` finds links and citations that lead nowhere.
-
-**Changes**
-
-- New module `src/citations.rs`: finds IDs in the text of every listed file, as whole words: a configured prefix, a hyphen and three or more digits. It reads each file once, skips binary files and those over 10 MiB, and gives the file and line of each. Part 3 uses it too.
-- `check` looks at citations, links and patterns only with a `[records]` table, so that it stays fast and quiet elsewhere. Only prefixes that have at least one record count.
-- Errors: a missing record cited in a managed document, and a broken relative link in one. Managed means a record, an entry file or a Markdown file with a limit.
-- Warnings: a missing record cited in any other file, code or not, which may be unrelated text (E-079), and code that cites a superseded decision, naming its replacement.
-- A pattern in `paths` of an open or active record that matches no file is an error. Patterns follow the rules of `[limits]` (D-017), so move that matching to where both can use it.
-- Links: use `pulldown-cmark`, which gives their places. Check only relative links to files, with percent-encoding and without the part after `#`. Leave headings, web addresses and absolute paths alone.
-
-**Tests**: E-077 to E-081, a citation next to punctuation and inside longer words, IDs in code blocks, links with spaces, brackets and headings, links out of the repository, and a broken link in an AGENTS.md without the table, which says nothing. Measure 5,000 files with records.
-
-**Acceptance criteria**: tests pass, and `check` on 5,000 files with 500 records takes about a second.
+**Acceptance criteria**: tests pass, and nothing but an edit by hand can raise an entry.
 
 **Existing tests affected**: none expected.
 
-## Part 3: `context`
+## Part 2: `import`, the preview
 
-**Status**: done
+**Status**: todo
 
-**Goal**: one lookup from a path to every record that applies. This is the centre of Loadline, so give it the most care.
+**Goal**: say exactly which records a Markdown log would become, without writing anything.
 
 **Changes**
 
-- `loadline context <path>...`: open and active records that apply to files or folders, because a pattern in `paths` matches or the file cites them. For a folder, everything in it counts. A path that does not exist yet is fine, because agents create files.
-- Order: open, cited, most specific pattern, newest. Records that fit in `--limit` (4,000 tokens) are printed whole, and the rest are listed by ID, title and file, with how to see them. The list counts towards the limit, and is itself cut if it must be, with a count.
-- A cited record that is superseded leads to its replacement.
-- `--changed` uses files changed on this branch since it left the default branch, and in the working tree. Work out the default branch without the network, and say which was used. Every Git command starts from `git()` in `src/repo.rs`. Any Git command that compares files on disk can run a filter that the repository's config names, which `git()` does not stop (E-083). D-031 says how each filter is switched off, and why the first plan for it was wrong. Files that were only touched may be listed, which does no harm here.
-- A record that is invalid is never left out in silence: it is listed first, with the advice to run `check`.
-- `--all` includes retired records. `--json` gives each record with why it applies, within the same limit, and lists those left out.
-- If nothing applies, say so and exit with 0.
+- `loadline import <file>`: finds entries in headings, such as `### D-012. Title`, and in lists, such as `- **E-073. Title.**`, each with everything below it until the next. The type comes from the prefix.
+- Status from the section heading, such as Open, Closed or Fixed, matched with the statuses of the type. What cannot be matched is listed, never guessed in silence. Try it on this repository's own logs, whose edge cases say "Handled" and "Not handled" in the text.
+- IDs and text are kept exactly. Dates only if an entry has one line that is clearly a date.
+- The preview lists each record with its ID, title, status and size, then everything that could not be placed, with its lines, and entries whose ID a record has already.
+- New module `src/import.rs` for reading logs. Each entry is a value that part 3 writes.
 
-**Tests**: the order, the limit at its edges, a folder, a missing path, a path outside the repository, running from a subfolder, Windows separators, `--changed` with deleted and renamed files, no commits, on the default branch, detached and in a shallow clone.
+**Tests**: this repository's three logs in a temporary copy, both forms, entries in code blocks, nested lists, repeated IDs, tables, CRLF, a log of 5,000 entries, and a file that is not a log.
 
-**Acceptance criteria**: tests pass, output never goes over the limit, and nothing left out goes unmentioned.
+**Acceptance criteria**: every line of a log is in exactly one record or in the list of what could not be placed.
 
 **Existing tests affected**: none.
 
-## Part 4: `show` and `status`
+## Part 3: `import --write`
 
-**Status**: done
+**Status**: todo
 
-**Goal**: read records by ID, and see the state of the repository on one screen.
+**Goal**: the records of the preview, on disk.
 
 **Changes**
 
-- `loadline show <id>...` prints records whole, in the order asked. An unknown ID is named with the nearest, the others are still printed, and the exit code is 1.
-- `loadline status`: open records by ID and title, counts by type and status, and the files nearest or over their limits. Long lists are cut with a count.
-- `status` also counts records with no `paths` that nothing cites, because `context` never finds them (E-094).
-- `Records` has 17 methods. Look for ways to join some before adding more, for example `may_replace` with `successors`.
-- Fix B-003, and test that `context` does not say "Git lists no files" of a folder that a sparse checkout left out (`left_out == 0` in `look_at`).
-- Both take `--json`. An invalid record does not stop either, and the output says to run `check`.
+- `--write` creates the records with `Repo::write`, all or none. The original is never deleted or changed: the output says what to do with it, because until then its IDs are in two places (E-082).
+- Refuses if a record would have an ID that another one has, unless it is the same entry imported before, so that running it twice is safe.
+- Links in an entry are relative to the log. In the record they would break, so they are corrected, and each correction is listed.
+- Says afterwards what `check` finds, and that a `[records]` table turns the checks on.
 
-**Tests**: several IDs, unknown and duplicate IDs, no records, and many.
+**Tests**: running it twice, a failure half way, relative links and images, thousands of records, and that text is the same byte for byte apart from links.
 
-**Acceptance criteria**: tests pass, and the README describes both.
+**Acceptance criteria**: tests pass, and `check` passes on this repository's logs after `import --write` and the advice that it prints, in a temporary copy.
 
 **Existing tests affected**: none.
 
-## Part 5: `new` and `renumber`
+## Part 4: `init`
 
-**Status**: done
+**Status**: todo
 
-**Goal**: agents never have to choose an ID or remember the format. These are the first commands that write.
+**Goal**: one command from nothing to a passing `check`.
 
 **Changes**
 
-- `loadline new <type> "<title>"` with `--path`, `--status` and `--supersedes`, as in the specification. It takes the next ID above every record, and every citation in a Markdown file, in the working tree, so that IDs in a log that has not been imported are never given out again (E-082), and above every record in local and remote-tracking branches, without fetching. It prints the path, never overwrites a file, and never writes through a symlink or out of the repository.
-- The title is quoted whenever YAML would read it differently (E-070, E-071), and the result is read back before it is written.
-- The first status of the open group is the default. With `--supersedes` it is the first of the active group, and a status from another group is refused. `--supersedes` changes only the status of the old record. Every other byte stays. Positions count characters, not bytes (D-026).
-- A `--path` that matches nothing yet is allowed, with a warning that `check` will fail until it does.
-- `_template.md` in the type's folder replaces the body.
-- `loadline renumber <file>` gives a record the next free ID, renames it, and lists citations of the old ID for review. It refuses if no other record has the same ID, because every citation would then lead nowhere.
+- `loadline init` writes `loadline.toml` if there is none, one marked block of about ten lines in AGENTS.md, CLAUDE.md with `@AGENTS.md` if there is none, and the baseline. It is safe to run twice, never changes a person's text, and has `--dry-run`, which prints the same report.
+- The block tells agents to run `context` before changing code, `check` before committing, `new` to record something, and never to raise a limit without a person's agreement. It is updated between its marks only, and refused with an explanation if a mark is missing or doubled.
+- The first draft of the block is measured against the limit of AGENTS.md. If adding it takes the file over, the baseline has the new size, and the output says so.
+- Suggests the alias of the specification without setting it, and paths work through it from a subfolder (E-103).
 
-**Tests**: hostile titles, names that Windows reserves, two branches that take one ID, a template, CRLF records, a folder that is a symlink, and a write that fails half way.
+**Tests**: an empty repository, one with everything already there, AGENTS.md that is a symlink to CLAUDE.md and the other way round, CRLF, a block that somebody edited, running it twice, and `--dry-run` that changes nothing.
 
-**Acceptance criteria**: tests pass, and `check` passes straight after each command, unless the command said that it would not.
+**Acceptance criteria**: `check` passes straight after, in any repository that has no mistakes other than length.
 
 **Existing tests affected**: none.
 
-## Part 6: measure, document and release v0.2.0
+## Part 5: the hook
 
-**Status**: in progress. All built, and released when the PR with version 0.2.0 is merged. Then follow `after-release.yml`
+**Status**: todo
 
-**Goal**: v0.2.0 is out.
+**Goal**: `check` runs before each commit for whoever wants it.
 
 **Changes**
 
-- Try `context` on this repository's own logs, converted by hand in a temporary copy, and adjust the order and the limit. Record what that shows. A first try read well, but open edge cases marked "no plan to" came before decisions that the file cites.
-- Settle the names in the JSON of `context`, because they become public here. Until then they may change.
-- The README says in two places that records and `context` are not released yet. Remove that.
-- Measure every command on 5,000 files with 500 records.
-- Release notes for people. GitHub's generated ones only list pull requests, and cloud sessions may not edit a release. Keep the notes of the next version in a file that `release.yml` passes to `gh release create`, and stop in the `plan` job if they are missing.
-- README, ARCHITECTURE.md and the summary in `docs/completed_plan.md`. Set the version to 0.2.0.
+- `init --hook` installs a pre-commit hook. If there is a hook or a hook manager (`core.hooksPath`, Husky, pre-commit, Lefthook), it prints the line to add and changes nothing. `Repo::write` refuses to write into `.git`, so decide how this one exception is kept narrow.
+- Without Loadline on a machine, the hook prints a notice and lets the commit through. It finds both `loadline` and `gh loadline`.
+- It has to work with the shell that Git for Windows brings, in a linked worktree, and where Git sets `GIT_DIR` and `GIT_INDEX_FILE` (D-012, E-019, E-035).
+
+**Tests**: real commits with and without Loadline on the PATH, each hook manager, a worktree, and `--dry-run`.
+
+**Acceptance criteria**: a commit that takes AGENTS.md over its limit is stopped, and nothing else is.
+
+**Existing tests affected**: none.
+
+## Part 6: try it, document and release v0.3.0
+
+**Status**: todo
+
+**Goal**: v0.3.0 is out.
+
+**Changes**
+
+- Try `init` and `import` on public repositories with long agent files and logs, as for D-024, and fix what that shows.
+- Install to first useful output in under a minute, measured.
+- README, ARCHITECTURE.md, `docs/json.md`, `docs/releases/v0.3.0.md`, the summary in `docs/completed_plan.md`, and version 0.3.0.
 
 **Tests**: the release itself, and `after-release.yml`.
 
