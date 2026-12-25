@@ -398,11 +398,10 @@ fn is_abbreviation(text: &str) -> bool {
     word.split('.').all(is_letter) || ABBREVIATIONS.contains(&&*word.to_lowercase())
 }
 
-/// The word that a text ends with, without the marks before it. A long one is cut.
+/// The word that a text ends with, without the marks before it, as in `(e.g`.
 fn last_word(text: &str) -> &str {
-    let start = text.char_indices().rev().take(12);
-    let start = start.take_while(|(_, own)| !own.is_whitespace() && !"([*_`\"“".contains(*own));
-    start.last().map_or("", |(start, _)| &text[start..])
+    let word = text.rsplit(char::is_whitespace).next().unwrap_or_default();
+    word.trim_start_matches(|own: char| !own.is_alphanumeric())
 }
 
 /// Goes past what separates a title from the text after it, which says nothing.

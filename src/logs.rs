@@ -7,6 +7,7 @@ mod moved;
 mod preview;
 mod split;
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -188,7 +189,7 @@ fn give_status(
     entries: &mut [(Entry, FilePath)],
     status: &str,
 ) -> Result<bool, String> {
-    let lacking = without_status(types, entries.iter().map(|(own, _)| own));
+    let (lacking, level) = without_status(types, entries.iter().map(|(own, _)| own));
     let entries = entries.iter_mut().map(|(own, _)| own);
     for entry in entries.filter(|own| own.status.is_none()) {
         let own_type = &types[entry.record_type];
@@ -205,7 +206,7 @@ fn give_status(
                         "`{}` is not a status of the type `{}`. {}",
                         excerpt(status),
                         own_type.name,
-                        how_to_give_a_status(&lacking)
+                        how_to_give_a_status(&lacking, level)
                     )
                 }
             ));
@@ -274,11 +275,7 @@ fn find(repo: &Repo, records: &Records, typed: &Path) -> Result<(FilePath, Strin
         ));
     }
     let own = asked.real.as_ref().unwrap_or(&asked.path);
-    if repo
-        .nested()
-        .iter()
-        .any(|own_repo| own.as_ref().starts_with(own_repo))
-    {
+    if repo.nested_around(own).is_some() {
         return Err(format!(
             "{shown} is in another repository inside this one. Run this command there."
         ));
@@ -318,19 +315,21 @@ fn find(repo: &Repo, records: &Records, typed: &Path) -> Result<(FilePath, Strin
     Ok((path, text))
 }
 
-/// The types of the entries that have no status, in the order of the config.
+/// The types of the entries that have no status, in the order of the config, and the
+/// deepest level at which a heading above any of them can give it one.
 fn without_status<'t, 'e>(
     types: &'t [RecordType],
     entries: impl Iterator<Item = &'e Entry>,
-) -> Vec<&'t RecordType> {
+) -> (Vec<&'t RecordType>, u8) {
     let mut lacks = vec![false; types.len()];
-    for entry in entries {
-        lacks[entry.record_type] |= entry.status.is_none();
+    let mut level = u8::MAX;
+    for entry in entries.filter(|own| own.status.is_none()) {
+        lacks[entry.record_type] = true;
+        level = level.min(entry.section_level);
     }
     let types = types.iter().zip(lacks);
-    types
-        .filter_map(|(own, lacks)| lacks.then_some(own))
-        .collect()
+    let types = types.filter_map(|(own, lacks)| lacks.then_some(own));
+    (types.collect(), level)
 }
 
 /// The files with each ID, whether or not they can be read as records.
@@ -391,9 +390,13 @@ fn explain_no_entries(path: &FilePath, types: &[RecordType], split: &Split) -> S
             excerpt(id)
         )
     });
-    let stray = split.strays.first();
-    let stray = stray
-        .map(|Stray { id, line, place }| format!(" Line {line} has {}, but {place}.", excerpt(id)));
+    // The first of those that are most like an entry.
+    let stray = split.strays.iter().min_by_key(|own| Reverse(own.likeness));
+    let stray = stray.map(
+        |Stray {
+             id, line, place, ..
+         }| format!(" Line {line} has {}, but {place}.", excerpt(id)),
+    );
     format!(
         "{path} has no entries that could become records. An entry is a heading such as `### \
          {}-012. Title`, with its text below, or an item of a list such as `- **{}-073. Title.** \

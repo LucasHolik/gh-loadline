@@ -463,6 +463,19 @@ impl Outline {
         let events = Parser::new_ext(&text[start..], options()).into_offset_iter();
         for (event, range) in events {
             let range = start + range.start..start + range.end;
+            let place = match &event {
+                Event::Start(Tag::Table(_)) => Some("in a table"),
+                Event::Start(Tag::BlockQuote(_)) => Some("in a quote"),
+                Event::Start(Tag::CodeBlock(_)) => Some("in code"),
+                // A comment in a line of text may have lines of its own.
+                Event::Start(Tag::HtmlBlock) | Event::InlineHtml(_) => Some("in HTML"),
+                _ => None,
+            };
+            let last = found.set_apart.last().map_or(0, |(own, _)| own.end);
+            let place = place.filter(|_| range.start >= last);
+            found
+                .set_apart
+                .extend(place.map(|place| (range.clone(), place)));
             // Only what can be in a line of text goes on with it.
             match &event {
                 Event::Text(_)
@@ -539,18 +552,6 @@ impl Outline {
             found
                 .blocks
                 .extend(read.filter(|own| !is_item(own) || starts_with_text(own)));
-            let place = match &event {
-                Event::Start(Tag::Table(_)) => Some("in a table"),
-                Event::Start(Tag::BlockQuote(_)) => Some("in a quote"),
-                Event::Start(Tag::CodeBlock(_)) => Some("in code"),
-                Event::Start(Tag::HtmlBlock) => Some("in HTML"),
-                _ => None,
-            };
-            let last = found.set_apart.last().map_or(0, |(own, _)| own.end);
-            let place = place.filter(|_| range.start >= last);
-            found
-                .set_apart
-                .extend(place.map(|place| (range.clone(), place)));
             match event {
                 Event::Start(Tag::Item) => {
                     items += 1;

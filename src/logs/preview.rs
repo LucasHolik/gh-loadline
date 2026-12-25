@@ -18,8 +18,9 @@ pub const MOST_NAMED: usize = 20;
 /// The most corrections of links that are shown. Most logs have a few that come often.
 const MOST_CORRECTIONS: usize = 30;
 
-/// Says how all entries without a status can get one, given their types.
-pub fn how_to_give_a_status(types: &[&RecordType]) -> String {
+/// Says how all entries without a status can get one, given their types and the deepest
+/// level at which a heading can do that for all of them.
+pub fn how_to_give_a_status(types: &[&RecordType], level: u8) -> String {
     let Some((first, others)) = types.split_first() else {
         return String::new();
     };
@@ -33,7 +34,9 @@ pub fn how_to_give_a_status(types: &[&RecordType]) -> String {
     let settled = first.statuses.iter().find(|(own, _)| *own != Group::Open);
     let example = settled.or(first.statuses.first());
     let heading = format!(
-        "a heading such as `## {}` above those of the type `{}`",
+        "a heading such as `{} {}` above those of the type `{}`",
+        // One level is most often the title of the log.
+        "#".repeat(level.min(2).into()),
         excerpt(example.map_or("open", |(_, own)| own)),
         first.name
     );
@@ -167,7 +170,8 @@ impl Log {
     /// What keeps entries from becoming records, each with what to do.
     pub fn blockers(&self) -> Vec<String> {
         let mut found = Vec::new();
-        let lacking = without_status(&self.types, self.drafts.iter().map(|own| &own.entry));
+        let (lacking, level) =
+            without_status(&self.types, self.drafts.iter().map(|own| &own.entry));
         if !lacking.is_empty() {
             let own = self.drafts.iter();
             let number = own.filter(|own| own.entry.status.is_none()).count();
@@ -178,7 +182,7 @@ impl Log {
                 } else {
                     format!("{} entries have", thousands(number))
                 },
-                how_to_give_a_status(&lacking)
+                how_to_give_a_status(&lacking, level)
             ));
         }
         // One thing that is wrong with a folder keeps all records out of it.
@@ -447,13 +451,14 @@ impl Log {
             format!(
                 "{}: {}, {}",
                 in_words((own[0].line, own[own.len() - 1].line)),
-                list(own, |own| excerpt(&own.id)),
+                list_at_most(MOST_NAMED, own, |own| excerpt(&own.id)),
                 own[0].place
             )
         });
         add_list(
             text,
-            "IDs that have no entry in this log. If one should, start a heading or an item with it:",
+            "IDs that have no entry in this log. If one should, start a heading with it, or an \
+             item outside other entries:",
             strays.collect(),
         );
 

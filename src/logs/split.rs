@@ -2,7 +2,7 @@
 //! Every line is in exactly one of these.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
 use super::label::{Label, Labels, Start, Title, TitleKind};
@@ -19,8 +19,6 @@ const BEFORE_A_DATE: [&str; 10] = [
     "date", "dated", "decided", "accepted", "created", "recorded", "reported", "opened", "found",
     "added",
 ];
-/// The most bytes of a line that may be a date, and of a heading that may be a status.
-const LONGEST_LINE: usize = 300;
 
 /// A log in pieces, each list in the order of their places.
 #[derive(Default)]
@@ -28,7 +26,7 @@ pub struct Split {
     pub entries: Vec<Entry>,
     pub rest: Vec<Rest>,
     /// IDs that no entry has. In an entry, only those that a line starts with are here.
-    /// Each is here once.
+    /// Each is here once, at the place that is most like an entry.
     pub strays: Vec<Stray>,
     /// Prefixes that no type has, but that headings and items start with as if they
     /// were those of IDs.
@@ -43,6 +41,8 @@ pub struct Entry {
     pub title: Title,
     /// From the headings above it, or nothing if they do not say.
     pub status: Option<String>,
+    /// The deepest level at which a heading right above it can give it one.
+    pub section_level: u8,
     /// As `YYYY-MM-DD`.
     pub date: Option<String>,
     /// The text of the record, which may be empty.
@@ -85,9 +85,18 @@ pub enum RestKind {
 pub struct Stray {
     pub id: String,
     pub line: usize,
+    pub likeness: Likeness,
     /// Where it is instead of at the start of an entry, such as `in a table`. Safe to
     /// print.
     pub place: String,
+}
+
+/// How much the place of an ID is like the start of an entry, the least first.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Likeness {
+    Text,
+    Item,
+    Heading,
 }
 
 /// How often a prefix comes, with the first ID that has it.
@@ -100,7 +109,7 @@ pub struct Unknown {
 /// A heading above entries, which may say what their status is.
 struct Section {
     level: u8,
-    /// In lower case, without the marks around it. Empty if it is too long to be one.
+    /// In lower case, without the marks around it.
     name: String,
 }
 
@@ -123,6 +132,7 @@ enum Content<'t> {
         /// The position of its heading.
         block: usize,
         status: Option<String>,
+        section_level: u8,
     },
     Refused(String),
 }
@@ -203,6 +213,8 @@ impl<'t> Splitter<'t> {
                 {
                     Some(Content::Entry {
                         status: self.status(level, label.record_type),
+                        // A deeper one would be a part of the entry above.
+                        section_level: open.as_ref().map_or(level, |own| own.level.min(level)),
                         block: position,
                         label,
                     })
@@ -263,8 +275,18 @@ impl<'t> Splitter<'t> {
                 let is_whole = title.kind != TitleKind::Changed;
                 let after = if is_whole { after } else { block.text.start };
                 let status = self.status(u8::MAX, label.record_type);
-                let body = self.without_indent(block, after, range.end);
-                self.add_entry(&label, title, status, body, after..range.end, range);
+                let indent = self.indent(block);
+                self.add_entry(Entry {
+                    id: label.id.to_owned(),
+                    record_type: label.record_type,
+                    title,
+                    status,
+                    section_level: u8::MAX,
+                    date: self.date(after..range.end, indent),
+                    body: self.without_indent(block, indent, after, range.end),
+                    lines: self.numbers(&range),
+                    range,
+                });
             }
             Label::Refused(reason) | Label::Several(reason) => {
                 self.add_rest(self.whole_lines(&block.range), RestKind::Refused(reason));
@@ -295,13 +317,14 @@ impl<'t> Splitter<'t> {
     /// Adds a heading with everything below it up to this place.
     fn add_open(&mut self, open: Open<'t>, blocks: &[Block], end: usize) {
         let range = open.start..end;
-        let (label, block, status) = match open.content {
+        let (label, block, status, section_level) = match open.content {
             Content::Refused(reason) => return self.add_rest(range, RestKind::Refused(reason)),
             Content::Entry {
                 label,
                 block,
                 status,
-            } => (label, &blocks[block], status),
+                section_level,
+            } => (label, &blocks[block], status, section_level),
         };
         let (title, _) = label.title(self.text, block);
         let mut body = Vec::new();
@@ -329,32 +352,22 @@ impl<'t> Splitter<'t> {
             });
         }
         let about_it = open.body..open.first_below.unwrap_or(end);
-        self.add_entry(&label, title, status, body, about_it, range);
-    }
-
-    /// Adds an entry with these lines. A date is looked for only where the text is about
-    /// all of it.
-    fn add_entry(
-        &mut self,
-        label: &Start,
-        title: Title,
-        status: Option<String>,
-        body: Vec<Part>,
-        about_it: Range<usize>,
-        range: Range<usize>,
-    ) {
-        self.fill(range.start);
-        self.cursor = range.end;
-        let entry = Entry {
+        self.add_entry(Entry {
             id: label.id.to_owned(),
             record_type: label.record_type,
             title,
             status,
-            date: self.date(about_it),
+            section_level,
+            date: self.date(about_it, 0),
             body,
             lines: self.numbers(&range),
             range,
-        };
+        });
+    }
+
+    fn add_entry(&mut self, entry: Entry) {
+        self.fill(entry.range.start);
+        self.cursor = entry.range.end;
         self.split.entries.push(entry);
     }
 
@@ -434,35 +447,43 @@ impl<'t> Splitter<'t> {
         None
     }
 
-    /// The date of an entry, if exactly one of its lines clearly has it.
-    fn date(&self, range: Range<usize>) -> Option<String> {
+    /// The date of an entry, if exactly one of its lines clearly has it. The range is
+    /// the text that is about all of it, which starts at a column. What is further in,
+    /// in code or in HTML may be about something else.
+    fn date(&self, range: Range<usize>, indent: usize) -> Option<String> {
         let mut start = range.start;
         let first_text = range.end - self.text[range.clone()].trim_ascii_start().len();
         let mut dates = self.text[range].split_inclusive('\n').filter_map(|line| {
             let own = start;
             start += line.len();
             let is_first = (own..start).contains(&first_text);
-            date_in(line, is_first).filter(|_| !self.outline.is_in_fences(own))
+            let spaces = line.len() - line.trim_start_matches([' ', '\t']).len();
+            let is_about_it =
+                || columns(&line[..spaces]) <= indent && self.outline.set_apart(own).is_none();
+            date_in(line, is_first).filter(|_| is_about_it())
         });
         let first = dates.next()?;
         dates.next().is_none().then_some(first)
     }
 
-    /// The text of an item from a place on, without the spaces that only make it a part
-    /// of the item. What they would do to the rest, tabs included, stays the same.
-    fn without_indent(&self, block: &Block, start: usize, end: usize) -> Vec<Part> {
+    /// The column at which the text of an item starts.
+    fn indent(&self, block: &Block) -> usize {
         let line_start = self.line_start(block.text.start);
         let marker = &self.text[line_start..block.text.start];
         // A paragraph that starts below its marker does not show how wide that is.
         let is_below = block.range.start < line_start;
-        let indent = if is_below {
+        if is_below {
             let marker_start = self.line_start(block.range.start);
             let line = &self.text[marker_start..line_start];
             columns(line.trim_ascii_end()) + 1
         } else {
             columns(marker)
-        };
+        }
+    }
 
+    /// The text of an item from a place on, without the spaces that only make it a part
+    /// of the item. What they would do to the rest, tabs included, stays the same.
+    fn without_indent(&self, block: &Block, indent: usize, start: usize, end: usize) -> Vec<Part> {
         let mut parts: Vec<Part> = Vec::new();
         let mut line_start = start;
         for line in self.text[start..end].split_inclusive('\n') {
@@ -497,20 +518,31 @@ impl<'t> Splitter<'t> {
     }
 
     /// Finds the IDs that no entry has. Outside entries, any of them may have been meant
-    /// as one.
+    /// as one, above all in a heading, which a list of all entries may come before.
     fn find_strays(&mut self, blocks: &[Block]) {
         let Split { entries, rest, .. } = &self.split;
-        let mut known: HashSet<&str> = entries.iter().map(|own| own.id.as_str()).collect();
+        let known: HashSet<&str> = entries.iter().map(|own| own.id.as_str()).collect();
         let prefixes = self.types.iter().map(|own| own.prefix.clone()).collect();
-        let mut strays = Vec::new();
+        // With their places.
+        let mut strays: HashMap<&str, (usize, Stray)> = HashMap::new();
         for (place, id) in ids_in(self.text, &prefixes) {
             if known.contains(id) {
                 continue;
             }
-            let line = self.line_at(place);
+            let block = block_at(blocks, place);
             let before = entries.partition_point(|own| own.range.start <= place);
-            let entry = entries[..before].last();
-            let place = if let Some(entry) = entry.filter(|own| place < own.range.end) {
+            let entry = entries[..before].last().filter(|own| place < own.range.end);
+            let likeness = match block.filter(|_| entry.is_none()).map(|own| own.kind) {
+                Some(BlockKind::Heading(_)) => Likeness::Heading,
+                Some(_) => Likeness::Item,
+                None => Likeness::Text,
+            };
+            let found = strays.get(id);
+            if found.is_some_and(|(_, own)| own.likeness >= likeness) {
+                continue;
+            }
+            let line = self.line_at(place);
+            let words = if let Some(entry) = entry {
                 if !starts_line(&self.text[..place]) {
                     continue;
                 }
@@ -523,27 +555,29 @@ impl<'t> Splitter<'t> {
                     // The reason is with all of the line.
                     Some(first) if first == line => continue,
                     Some(first) => format!("below line {first}, which is not split"),
-                    None => self.explain_place(place, blocks).to_owned(),
+                    None => self.explain_place(place, block).to_owned(),
                 }
             };
-            known.insert(id);
-            strays.push(Stray {
+            let stray = Stray {
                 id: id.to_owned(),
                 line,
-                place,
-            });
+                likeness,
+                place: words,
+            };
+            strays.insert(id, (place, stray));
         }
-        self.split.strays = strays;
+        let mut strays: Vec<_> = strays.into_values().collect();
+        strays.sort_by_key(|(place, _)| *place);
+        self.split.strays = strays.into_iter().map(|(_, own)| own).collect();
     }
 
-    /// Where an ID is that starts no entry, and is not in one.
-    fn explain_place(&self, place: usize, blocks: &[Block]) -> &'static str {
+    /// Where an ID is that starts no entry, and is not in one, given the block whose
+    /// text has it.
+    fn explain_place(&self, place: usize, block: Option<&Block>) -> &'static str {
         if let Some(own) = self.outline.set_apart(place) {
             return own;
         }
-        let before = blocks.partition_point(|own| own.text.start <= place);
-        let block = blocks[..before].last();
-        let Some(block) = block.filter(|own| place < own.text.end) else {
+        let Some(block) = block else {
             return "not at the start of a heading or an item";
         };
         let marks = &self.text[block.text.start..place];
@@ -608,14 +642,18 @@ impl<'t> Splitter<'t> {
 
 impl Section {
     fn new(level: u8, name: &str) -> Self {
-        let name = if name.len() > LONGEST_LINE {
-            String::new()
-        } else {
-            let name = name.trim_matches(|own: char| !own.is_alphanumeric());
-            name.to_lowercase()
-        };
-        Self { level, name }
+        let name = name.trim_matches(|own: char| !own.is_alphanumeric());
+        Self {
+            level,
+            name: name.to_lowercase(),
+        }
     }
+}
+
+/// The heading or item whose text has this place.
+fn block_at(blocks: &[Block], place: usize) -> Option<&Block> {
+    let before = blocks.partition_point(|own| own.text.start <= place);
+    blocks[..before].last().filter(|own| place < own.text.end)
 }
 
 /// The IDs of entries with a heading that is not below that of another entry.
@@ -659,9 +697,6 @@ fn starts_line(before: &str) -> bool {
 /// With any other words, it may be when something ends or is due. A date alone says so
 /// little that only the first line of an entry may be one.
 fn date_in(line: &str, is_first: bool) -> Option<String> {
-    if line.len() > LONGEST_LINE {
-        return None;
-    }
     let line = line.replace(['*', '_', '`'], "");
     let line = line.trim();
     let line = line.strip_prefix(['-', '+']).unwrap_or(line).trim_start();
@@ -1082,6 +1117,11 @@ mod tests {
                 "Text",
             ),
             ("E-012: See (fig. 3). Text", "See (fig. 3)", "Text"),
+            (
+                "E-012: See [\u{201c}fig. 3. Text",
+                "See [\u{201c}fig. 3",
+                "Text",
+            ),
             ("E-012: Reads a.md. Text", "Reads a.md", "Text"),
             (
                 "E-012: Says \"a. B\" now. Text",
@@ -1218,6 +1258,56 @@ mod tests {
         assert_eq!(strays("D-001, D-002\n\nD-001").len(), 2);
     }
 
+    /// A list of all entries, or the text of another, may come before the heading that
+    /// has to be corrected.
+    #[test]
+    fn an_id_is_named_where_it_is_most_like_an_entry() {
+        const HEADING: &str = "after something else in a heading";
+        const ITEM: &str = "after something else in an item";
+        for (text, line, place) in [
+            (
+                "| ID |\n| - |\n| D-004 |\n\n- See D-004\n\n### A D-004\n### B D-004",
+                7,
+                HEADING,
+            ),
+            ("See D-004.\n\n- See D-004\n- Or D-004\n\nD-004", 3, ITEM),
+            (
+                "See D-004.\n\n```\n# D-004\n```",
+                1,
+                "not at the start of a heading or an item",
+            ),
+            (
+                "### D-001. A\n- D-004 replaces it\n### A D-004. B",
+                3,
+                HEADING,
+            ),
+            (
+                "### D-001. A\n- D-004 replaces it\n## B\n- A D-004",
+                4,
+                ITEM,
+            ),
+            // Not one in an entry, where no heading is more than text.
+            (
+                "See D-004.\n### D-001. A\n#### A D-004",
+                1,
+                "not at the start of a heading or an item",
+            ),
+            ("### A D-004\n### D-001. A\n- D-004: x", 1, HEADING),
+            (
+                "D-004\n## B-52 module\n### A D-004",
+                3,
+                "below line 2, which is not split",
+            ),
+        ] {
+            let expected = (line, "D-004".to_owned(), place.to_owned());
+            assert_eq!(strays(text), [expected], "{text:?}");
+        }
+        // They are still in the order of their lines.
+        let found = strays("D-004, D-005\n\n### A D-005\n\nD-006\n\n### A D-004\n");
+        let lines: Vec<_> = found.iter().map(|own| (own.0, &*own.1)).collect();
+        assert_eq!(lines, [(3, "D-005"), (5, "D-006"), (7, "D-004")]);
+    }
+
     /// The text of an entry may cite others anywhere.
     #[test]
     fn an_id_in_an_entry_is_named_only_if_it_starts_a_line_with_a_mark() {
@@ -1283,6 +1373,8 @@ mod tests {
         for start in [
             "D-001, D-002: Title",
             "D-001 and B-002",
+            "D-001 or B-002",
+            "**D-001** and **D-002**: x",
             "**D-001** / **D-002** x",
             "D-001 to D-050",
             "D-001 \u{2013} D-050",
@@ -1421,13 +1513,30 @@ mod tests {
             ("Review: 2026-12-24", None),
             ("It broke on 2026-12-24.", None),
             ("```\nDate: 2026-12-24\n```", None),
+            ("Text.\n\n    Date: 2026-12-24", None),
+            ("<!--\nDate: 2026-12-24\n-->", None),
+            ("Text <!--\nDate: 2026-12-24\n--> goes on.", None),
+            ("> Next review\nDate: 2026-12-24", None),
+            ("- Next review:\n  - Date: 2026-12-24", None),
+            ("- Next review:\n\n  Date: 2026-12-24", None),
+            ("Date: 2026-12-24\n- Review:\n  - Date: 2027-01-01", DAY),
         ] {
             for eol in ["\n", "\r\n"] {
                 let log = format!("### D-001. Title\n\n{text}\n").replace('\n', eol);
                 assert_eq!(split(&log).entries[0].date.as_deref(), expected, "{log:?}");
             }
         }
-        let item = "- **E-001. T.** Date: 2026-12-24\n";
-        assert_eq!(split(item).entries[0].date.as_deref(), DAY);
+        // The text of an item starts further in.
+        for (item, expected) in [
+            ("- **E-001. T.** Date: 2026-12-24", DAY),
+            ("- **E-001. T.**\n  Date: 2026-12-24", DAY),
+            ("- **E-001. T.** Text.\n\n  - Date: 2026-12-24", DAY),
+            ("10. **E-001. T.** Text.\n\n    Date: 2026-12-24", DAY),
+            ("-\t**E-001. T.** Text.\n\n\tDate: 2026-12-24", DAY),
+            ("- **E-001. T.**\n  - Review:\n    - Date: 2026-12-24", None),
+            ("- **E-001. T.**\n\n      Date: 2026-12-24", None),
+        ] {
+            assert_eq!(split(item).entries[0].date.as_deref(), expected, "{item:?}");
+        }
     }
 }

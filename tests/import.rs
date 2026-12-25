@@ -233,6 +233,37 @@ fn types_that_share_no_status_need_headings() {
     assert_lacks(&preview(&log, &more, &["--status", "Seen"]), &["To settle"]);
 }
 
+/// A heading that is deeper than an entry says nothing about it.
+#[test]
+fn the_heading_that_is_advised_gives_a_status_to_entries_of_any_level() {
+    for (log, line, mark) in [
+        ("# D-001. A\n# D-002. B\n", 0, "#"),
+        ("## D-001. A\n", 0, "##"),
+        ("#### D-001. A\n", 0, "##"),
+        ("- D-001: a\n", 0, "##"),
+        ("# Log\n- D-001: a\n# D-002. B\n", 1, "#"),
+        ("# D-001. A\n## D-002. B\n### D-003. C\n", 0, "#"),
+        // A deeper one would be a part of B-001, which has one.
+        ("# Fixed\n# B-001. A\n## D-002. B\n", 2, "#"),
+    ] {
+        let found = preview(log, &[], &[]);
+        let heading = format!("{mark} accepted");
+        let advice =
+            format!("add a heading such as `{heading}` above those of the type `decision`.");
+        assert_has(&found, &[&advice]);
+        let mut lines: Vec<_> = log.lines().collect();
+        lines.insert(line, &heading);
+        let found = preview(&lines.join("\n"), &[], &[]);
+        assert_has(&found, &["decision, accepted: "]);
+        assert_lacks(&found, &["To settle"]);
+    }
+    // The error with a status that not all have says the same.
+    let sandbox = Sandbox::new();
+    let repo = repo_with(&sandbox, "# D-001. A\n# B-001. B\n", &[]);
+    let run = import(&sandbox, &repo, &["log.md", "--status", "fixed"]);
+    assert_failure(&run, &["add a heading such as `# accepted` above"]);
+}
+
 #[test]
 fn types_of_the_config_have_their_own_ids_statuses_and_folders() {
     let config = "version = 1\n[records.risk]\nprefix = \"RISK\"\nfolder = \"docs/risks\"\n\
@@ -272,8 +303,8 @@ fn a_list_of_the_entries_does_not_repeat_them() {
     let expected = [
         "log.md has 2 entries",
         "  lines 2-3: - [D-001. A](#d-001-a)\n",
-        "IDs that have no entry in this log. If one should, start a heading or an item with it:\n  \
-         line 9: D-003, in the text of D-001\n",
+        "IDs that have no entry in this log. If one should, start a heading with it, or an \
+         item outside other entries:\n  line 9: D-003, in the text of D-001\n",
     ];
     assert_has(&found, &expected);
     assert_lacks(&found, &["too.", "To settle"]);
@@ -335,7 +366,7 @@ fn what_looks_like_an_entry_comes_before_the_other_lines() {
 Like entries, but not split:
   lines 6-8: `D-12` is not an ID, which is `D-` and 3 or more digits: ### D-12. Short
 
-IDs that have no entry in this log. If one should, start a heading or an item with it:
+IDs that have no entry in this log. If one should, start a heading with it, or an item outside other entries:
   line 13: D-002, in the text of D-001
 
 In no record, so only in the log:
@@ -350,8 +381,48 @@ fn an_id_that_a_record_has_is_not_missing_from_the_log() {
     let record = "---\nid: D-001\ntitle: Old\nstatus: open\n---\n";
     let log = "See D-001 and D-002.\n\n## Open\n### D-003. A\n";
     let found = preview(log, &[("docs/decisions/D-001-x.md", record)], &[]);
-    let expected = "it:\n  line 1: D-002, not at the start of a heading or an item\n";
+    let expected = "entries:\n  line 1: D-002, not at the start of a heading or an item\n";
     assert_has(&found, &[expected]);
+}
+
+/// An index at the top has the ID too, but the heading is what somebody has to correct.
+#[test]
+fn a_heading_that_is_almost_an_entry_is_named_before_what_mentions_it() {
+    let log = "# Bugs\n\n| ID | T |\n| -- | - |\n| B-001 | Crash |\n| B-002 | Slow |\n\n\
+               ## Open\n### \u{1f41b} B-001. Crash\n### B-003. C\n";
+    let expected = "entries:\n  line 6: B-002, in a table\n  line 9: B-001, after something else in \
+                    a heading\n\n";
+    assert_has(&preview(log, &[], &[]), &[expected]);
+}
+
+/// One reason is given of several: what is nearly an entry comes first, then one with a
+/// prefix that no type has, and then an ID somewhere else.
+#[test]
+fn a_log_without_entries_names_what_is_most_like_one() {
+    let sandbox = Sandbox::new();
+    let repo = repo_with(&sandbox, "", &[]);
+    for (log, expected) in [
+        (
+            "See D-001 first.\n\n- See D-001\n\n### Decision D-001: A\n### Decision D-002: B\n",
+            "Line 5 has D-001, but after something else in a heading.",
+        ),
+        (
+            "See D-001 first.\n\n- See D-002\n",
+            "Line 3 has D-002, but after something else in an item.",
+        ),
+        (
+            "### A D-001\n### ADR-001. A\n### D-12. B\n",
+            "On line 3, `D-12` is not an ID",
+        ),
+        (
+            "### A D-001\n### ADR-001. A\n",
+            "Line 2 starts with ADR-001",
+        ),
+    ] {
+        write(&repo, "log.md", log);
+        let run = import(&sandbox, &repo, &["log.md"]);
+        assert_failure(&run, &[expected]);
+    }
 }
 
 /// A table of hundreds of bugs needs no line for each.
@@ -362,9 +433,14 @@ fn ids_in_one_kind_of_place_share_a_line() {
         "## Open\n| ID | T |\n| -- | - |\n{rows}\n### \u{1f41b} B-001. A\n### [2024-01-02] B-002. B\n\n\
          - B-003: C\n"
     );
-    let expected = "with it:\n  lines 4-64: B-100, B-101, B-102 and 58 more, in a table\n  lines \
-                    66-67: B-001, B-002, after something else in a heading\n\n";
-    assert_has(&preview(&log, &[], &[]), &[expected]);
+    // As many as other lines name.
+    let named: Vec<_> = (100..120).map(|own| format!("B-{own}")).collect();
+    let expected = format!(
+        "entries:\n  lines 4-64: {} and 41 more, in a table\n  lines 66-67: B-001, B-002, after \
+         something else in a heading\n\n",
+        named.join(", ")
+    );
+    assert_has(&preview(&log, &[], &[]), &[&expected]);
 }
 
 /// Records that cannot be seen may have the ID of an entry.
@@ -600,6 +676,9 @@ fn hostile_logs_are_read_quickly() {
         format!("- D-001: a\n- {}{}", "~ ".repeat(250_000), ids(20_000)),
         format!("### D-001. a\n\n{}\n{}", "~ ".repeat(250_000), ids(20_000)),
         format!("### D-001. a\n{}x", "\n".repeat(500_000)),
+        format!("### D-001. a\n\n{}", "Date: *x* ".repeat(200_000)),
+        format!("## {}\n- D-001: a\n", "Open ".repeat(200_000)),
+        format!("## a {}\n### D-001. a\n", "D-003 ".repeat(200_000)),
         format!(
             "### D-001. a\n{}",
             (0..1_000)
