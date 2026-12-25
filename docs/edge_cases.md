@@ -27,7 +27,7 @@ Entries that are not handled say in which phase that is expected, if any.
 - **E-016. Untracked files.** Included unless ignored by Git, because agents load them too. Handled: `only_untracked_files_can_be_ignored`.
 - **E-017. No entry files at all.** Says so and exits 0. Handled: `no_entry_files_is_fine`.
 - **E-018. Git running a program named in the repository's own config.** `core.fsmonitor` can name one, and in a partial clone, fetching a missing object can run one, or a hook. All of this is switched off for every Git command. Handled: the tests in `programs_named_in_the_config`.
-- **E-019. Running inside a Git hook, where GIT_DIR is set.** The same result as outside one (D-012). Handled: `git_dir_from_a_hook_does_not_change_the_result`. The files on disk are measured, not the staged content. Phase 3 decides whether the hook needs more.
+- **E-019. Running inside a Git hook, where GIT_DIR is set.** The same result as outside one (D-012). Handled: `git_dir_from_a_hook_does_not_change_the_result`. The files on disk are measured, not the staged content. The hook of phase 3 keeps it so, and CI checks what was committed.
 - **E-030. Git changing the wording of its errors.** Only `not a git repository (or any` is relied on, checked with Git 2.43, 2.55 and 2.56. If it changes, users still see Git's own message and exit code 2. Handled: `outside_a_repository_is_an_error`.
 - **E-031. Untracked files in a folder that cannot be read.** Git leaves them out with only a warning. Whatever Git prints while it succeeds is passed on as a note, without relying on its words. Handled: `a_folder_that_cannot_be_read_is_noted`, `an_ignore_file_that_cannot_be_read_is_noted`.
 - **E-032. A path through a folder link that Windows checked out as a file.** Reported as broken rather than followed. Not handled, low priority.
@@ -90,8 +90,6 @@ Entries that are not handled say in which phase that is expected, if any.
 - **E-126. crates.io cannot be reached while CI runs.** The job for release notes fails on every PR, and says that this is not about the change. Not handled, no plan to.
 
 ## Records
-
-Numbers in brackets are parts of phase 2 in `docs/plan.md`.
 
 - **E-070. A title with a colon, such as `title: Use a: b`.** Not valid YAML. The error says to put quotes around it. Handled in `check`: `frontmatter_that_is_not_valid_names_the_line`. When writing: `any_title_is_read_back_as_it_was_given`.
 - **E-071. A title with a hash, such as `title: Fix #12`.** YAML silently reads only `Fix`. A warning names what was lost. Handled in `check`: `a_title_cut_at_a_hash_is_a_warning`. When writing: the same test as E-070.

@@ -45,7 +45,7 @@ Make your own decisions on design, dependencies, scope, interfaces and plans. Do
 - Keep the default suite quick enough to run after every part. Slow tests and benchmarks go behind `#[ignore]` with the reason, and reports say whether they were run.
 - Git's behaviour and wording change between versions, and CI has a newer Git than cloud sessions. Do not depend on its exact words. A recent Git from conda-forge lets you run the suite against both locally: `scripts/verify.sh <folder with that git>`.
 - Tests run on Linux, macOS and Windows. Avoid hard-coded separators, line-ending assumptions and shell scripts. A test that needs one platform is marked and skipped elsewhere, with the reason.
-- Before a part is done, run `scripts/verify.sh`, which runs the full suite, formatting and clippy in under a minute. Runs in other checkouts wait for it, so that tests with a time bound get a fair share of the machine. Then CI runs the same on every PR for all three platforms. Do not add `[skip ci]`.
+- Before a part is done, run `scripts/verify.sh`, which runs the full suite, formatting and clippy in under a minute. On Linux, runs in other checkouts wait for it, so that tests with a time bound get a fair share of the machine. Then CI runs the same on every PR for all three platforms. Do not add `[skip ci]`.
 
 ## 4. The implement/review loop
 
