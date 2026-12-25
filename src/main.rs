@@ -126,8 +126,8 @@ enum Command {
         /// The record to change, which should be the newer of the two
         file: PathBuf,
     },
-    /// Show which records a long Markdown log of decisions, bugs or edge cases would become, without
-    /// writing anything
+    /// Split a long Markdown log of decisions, bugs or edge cases into records. Shows what they would
+    /// be, and writes them only with --write
     #[command(after_help = IMPORT_EXIT_CODES, after_long_help = IMPORT_HELP)]
     Import {
         /// The log, a Markdown file
@@ -135,6 +135,9 @@ enum Command {
         /// The status of every entry that the headings of the log give none
         #[arg(long)]
         status: Option<String>,
+        /// Write the records, all or none. The log stays as it is
+        #[arg(long)]
+        write: bool,
     },
     /// Print records whole, given their IDs, with what replaced them
     #[command(after_help = SHOW_EXIT_CODES)]
@@ -205,14 +208,17 @@ checkout left it out.
 Exit codes: 0 done, or there was nothing to do, perhaps with notes on stderr, 2 wrong usage, a
 mistake in loadline.toml or loadline-baseline.toml, or a failure.";
 
-const IMPORT_EXIT_CODES: &str = "Exit codes: 0 the entries of the log are listed, 2 it has none, \
-                                 wrong usage, a mistake in loadline.toml, or a failure.";
+const IMPORT_EXIT_CODES: &str = "Exit codes: 0 the entries are listed or, with --write, all of \
+                                 them are records now, 2 the log has none, --write found something \
+                                 to settle first, wrong usage, a mistake in loadline.toml or \
+                                 loadline-baseline.toml, or a failure.";
 
 /// What `import --help` says after the options.
 const IMPORT_HELP: &str = "\
 Examples:
   loadline import docs/decisions.md
   loadline import docs/edge_cases.md --status handled
+  loadline import docs/edge_cases.md --status handled --write
 
 An entry is a heading that starts with an ID, such as `### D-012. Title`, with everything below it,
 or an item of a list, such as `- **E-073. Title.** Text`. The ID says of which type the record is.
@@ -221,8 +227,14 @@ An entry gets its status from the headings above it: the nearest one that is a s
 such as `## Open`. `## Closed` right above it stands for accepted decisions and fixed bugs. Nothing
 else is guessed. Every line of the log that no record would have is listed.
 
-Exit codes: 0 the entries of the log are listed, 2 it has none, wrong usage, a mistake in
-loadline.toml, or a failure.";
+With --write, each entry becomes a file with exactly its text, apart from links, which are corrected
+for the new folder. The log is never changed. An entry that is a record already, with the same text,
+is skipped, so running this twice is safe. If there is a loadline-baseline.toml, records over their
+limits get an entry in it.
+
+Exit codes: 0 the entries are listed or, with --write, all of them are records now, 2 the log has
+none, --write found something to settle first, wrong usage, a mistake in loadline.toml or
+loadline-baseline.toml, or a failure.";
 
 const CONTEXT_EXIT_CODES: &str = "Exit codes: 0 whether or not a record applies, 2 wrong usage, a \
                                   mistake in loadline.toml or loadline-baseline.toml, or a \
@@ -318,7 +330,11 @@ fn main() -> ExitCode {
             };
             (false, change(renumber))
         }
-        Command::Import { file, status } => (false, import(&file, status.as_deref())),
+        Command::Import {
+            file,
+            status,
+            write,
+        } => (false, import(&file, status.as_deref(), write)),
         Command::Show { ids, json } => (json, show(&ids, json)),
         Command::Baseline => (false, change(baseline::lower)),
         Command::Status { json } => (json, show_status(json)),
@@ -400,7 +416,12 @@ fn show(ids: &[String], json: bool) -> Outcome {
     Ok((output, code))
 }
 
-fn import(file: &Path, status: Option<&str>) -> Outcome {
+fn import(file: &Path, status: Option<&str>, write: bool) -> Outcome {
+    if write {
+        return change(|repo, config, records| {
+            logs::read(repo, config, records, file, status)?.write(repo, config, records)
+        });
+    }
     let own = Workspace::open()?;
     let log = logs::read(&own.repo, &own.config, &own.records, file, status)?;
     Ok((Some(log.to_text()), 0))

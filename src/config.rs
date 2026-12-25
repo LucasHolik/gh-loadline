@@ -19,7 +19,7 @@ use crate::repo::{FilePath, ReadError, Repo};
 use crate::text::{excerpt, nearest, printable};
 use source::{Format, Source, explain_unquoted, in_order, positive};
 
-pub use baseline::{Baseline, Entry as BaselineEntry, FILE as BASELINE_FILE};
+pub use baseline::{Baseline, Entry as BaselineEntry, FILE as BASELINE_FILE, line_for};
 pub use source::ConfigError;
 
 /// The path of the config from the top of the repository.
@@ -41,10 +41,19 @@ pub const DEFAULT_RECORD_LIMIT: usize = 1_500;
 pub struct Config {
     /// For each listed file that has one.
     limits: HashMap<FilePath, Limit>,
+    rules: Rules,
     records: RecordRules,
     baseline: Option<Baseline>,
     findings: Vec<Finding>,
     has_file: bool,
+}
+
+/// Every limit that the config sets and every default, by their positions.
+struct Rules {
+    keys: Patterns,
+    /// Whether the user set it, and its tokens. Between equally specific ones, that of
+    /// the user wins, then the lower.
+    limits: Vec<(bool, Reverse<usize>)>,
 }
 
 /// The `[records]` table, or what stands in for it.
@@ -117,7 +126,8 @@ impl Config {
         let baseline = Baseline::load(repo)?;
         let has_file = settings.is_some();
         let settings = settings.unwrap_or_default();
-        let (limits, matched) = apply(repo, &settings.limits)?;
+        let rules = Rules::new(&settings.limits)?;
+        let (limits, matched) = rules.apply(repo);
         let mut findings = if has_file {
             review(repo, &settings, &matched)
         } else {
@@ -126,6 +136,7 @@ impl Config {
         findings.extend(baseline.as_ref().and_then(|own| own.explain_ignored(repo)));
         Ok(Self {
             limits,
+            rules,
             records: settings.records.unwrap_or_else(|| RecordRules {
                 types: default_types(),
                 limit: None,
@@ -140,6 +151,11 @@ impl Config {
     /// wins.
     pub fn limit_for(&self, path: &FilePath) -> Option<Limit> {
         self.limits.get(path).copied()
+    }
+
+    /// The limit that would apply to a file that does not exist yet.
+    pub fn limit_for_new(&self, path: &FilePath) -> Option<Limit> {
+        self.rules.limit_for(path).0
     }
 
     /// The files that were over their limits before anyone checked them, if the
@@ -157,6 +173,12 @@ impl Config {
     /// repository has not asked for its records to be checked (D-027).
     pub fn record_limit(&self) -> Option<usize> {
         self.records.limit
+    }
+
+    /// The same settings, but with a `[records]` table, if there is none.
+    pub fn with_records_checked(mut self) -> Self {
+        self.records.limit.get_or_insert(DEFAULT_RECORD_LIMIT);
+        self
     }
 
     /// Settings that may not do what their author meant.
@@ -243,49 +265,58 @@ pub fn default_types() -> Vec<RecordType> {
     ]
 }
 
-/// Finds the limit of each listed file, and which entries match any file, by
-/// their position. One pass gives both, because matching is the slow part.
-fn apply(
-    repo: &Repo,
-    entries: &[Entry],
-) -> Result<(HashMap<FilePath, Limit>, HashSet<usize>), ConfigError> {
-    let in_any_folder = entry::NAMES.map(|name| format!("**/{name}"));
-    let defaults = in_any_folder
-        .iter()
-        .map(String::as_str)
-        .chain([entry::COPILOT_FILE])
-        .map(|key| (key, DEFAULT_LIMIT, false));
-    let own = entries
-        .iter()
-        .map(|entry| (entry.key.as_str(), entry.tokens, true));
-    // Between equally specific ones, that of the user wins, then the lower.
-    let (keys, rules): (Vec<_>, Vec<_>) = own
-        .chain(defaults)
-        .map(|(key, tokens, is_from_user)| (key, (is_from_user, Reverse(tokens))))
-        .unzip();
-    let keys = Patterns::new(keys).map_err(|problem| {
-        let message = format!("has globs that cannot be used: {problem}. Use shorter ones.");
-        ConfigError::new(FILE, None, message)
-    })?;
+impl Rules {
+    fn new(entries: &[Entry]) -> Result<Self, ConfigError> {
+        let in_any_folder = entry::NAMES.map(|name| format!("**/{name}"));
+        let defaults = in_any_folder
+            .iter()
+            .map(String::as_str)
+            .chain([entry::COPILOT_FILE])
+            .map(|key| (key, DEFAULT_LIMIT, false));
+        let own = entries
+            .iter()
+            .map(|entry| (entry.key.as_str(), entry.tokens, true));
+        let (keys, limits): (Vec<_>, Vec<_>) = own
+            .chain(defaults)
+            .map(|(key, tokens, is_from_user)| (key, (is_from_user, Reverse(tokens))))
+            .unzip();
+        let keys = Patterns::new(keys).map_err(|problem| {
+            let message = format!("has globs that cannot be used: {problem}. Use shorter ones.");
+            ConfigError::new(FILE, None, message)
+        })?;
+        Ok(Self { keys, limits })
+    }
 
-    let mut limits = HashMap::new();
-    let mut matched = HashSet::new();
-    for path in repo.files() {
-        let matches = keys.matching(path);
+    /// The limit for a file, and the positions of all entries that match it.
+    fn limit_for(&self, path: &FilePath) -> (Option<Limit>, impl Iterator<Item = usize> + use<>) {
+        let matches = self.keys.matching(path);
         // The baseline grows with the repository, and no agent has to read it.
         let is_baseline = path.as_ref() == Path::new(BASELINE_FILE);
-        let rules = matches.iter().map(|&(index, own)| (own, rules[index]));
+        let rules = matches
+            .iter()
+            .map(|&(index, own)| (own, self.limits[index]));
         let rules = rules.filter(|(own, _)| !is_baseline || own.is_exact());
-        if let Some((specificity, (_, Reverse(tokens)))) = rules.max() {
-            let limit = Limit {
+        let limit = rules
+            .max()
+            .map(|(specificity, (_, Reverse(tokens)))| Limit {
                 tokens,
                 is_exact: specificity.is_exact(),
-            };
-            limits.insert(path.clone(), limit);
-        }
-        matched.extend(matches.into_iter().map(|(index, _)| index));
+            });
+        (limit, matches.into_iter().map(|(index, _)| index))
     }
-    Ok((limits, matched))
+
+    /// Finds the limit of each listed file, and which entries match any file, by their
+    /// position. One pass gives both, because matching is the slow part.
+    fn apply(&self, repo: &Repo) -> (HashMap<FilePath, Limit>, HashSet<usize>) {
+        let mut limits = HashMap::new();
+        let mut matched = HashSet::new();
+        for path in repo.files() {
+            let (limit, matches) = self.limit_for(path);
+            limits.extend(limit.map(|limit| (path.clone(), limit)));
+            matched.extend(matches);
+        }
+        (limits, matched)
+    }
 }
 
 /// Finds settings that may not do what their author meant.

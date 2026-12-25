@@ -159,11 +159,34 @@ pub enum Content<'a> {
 }
 
 /// Writes a file with these fields and this body. If the body has Windows line
-/// endings, so does all of it.
+/// endings, so does all of it. See `write_exactly`.
+pub fn write<'n>(fields: &[(&'n str, Content)], body: &str) -> Result<String, &'n str> {
+    let body = body.trim_start_matches(['\r', '\n']);
+    let end = line_end(body).unwrap_or("\n");
+    let mut body = body.replace("\r\n", "\n");
+    if end == "\r\n" {
+        body = body.replace('\n', end);
+    }
+    write_exactly(fields, &body, end)
+}
+
+/// What the first line of a text ends with, if it has an end.
+pub fn line_end(text: &str) -> Option<&'static str> {
+    let first = text.split_inclusive('\n').next()?;
+    let ends = ["\r\n", "\n"];
+    ends.into_iter().find(|&end| first.ends_with(end))
+}
+
+/// Writes a file with these fields, whose lines end like this, and exactly this body,
+/// which gets such an end only if its last line has none.
 ///
 /// The result has been read back. If a field would not come back exactly as given,
 /// such as text with a control character, the error is its name.
-pub fn write<'n>(fields: &[(&'n str, Content)], body: &str) -> Result<String, &'n str> {
+pub fn write_exactly<'n>(
+    fields: &[(&'n str, Content)],
+    body: &str,
+    line_end: &str,
+) -> Result<String, &'n str> {
     let mut text = format!("{FENCE}\n");
     for (name, content) in fields {
         match content {
@@ -178,17 +201,15 @@ pub fn write<'n>(fields: &[(&'n str, Content)], body: &str) -> Result<String, &'
         }
     }
     text.push_str(&format!("{FENCE}\n"));
-    let body = body.trim_start_matches(['\r', '\n']);
-    if !body.is_empty() {
-        text.push('\n');
-        text.push_str(&body.replace("\r\n", "\n"));
-        if !text.ends_with('\n') {
-            text.push('\n');
-        }
+    if line_end != "\n" {
+        text = text.replace('\n', line_end);
     }
-    let first_line = body.split_inclusive('\n').next().unwrap_or_default();
-    if first_line.ends_with("\r\n") {
-        text = text.replace('\n', "\r\n");
+    if !body.is_empty() {
+        text.push_str(line_end);
+        text.push_str(body);
+        if !text.ends_with('\n') {
+            text.push_str(line_end);
+        }
     }
 
     let Some(Ok(read)) = split(&text).map(|document| document.fields()) else {

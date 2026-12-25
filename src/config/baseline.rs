@@ -129,11 +129,75 @@ impl Baseline {
         }])
     }
 
+    /// The text of the file, which `with` changes.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The text of the file with an entry for each of these files, which must have none,
+    /// with its size. Everything else stays as it is. The error is safe to print.
+    pub fn with(&self, new: &[(&FilePath, usize)]) -> Result<String, String> {
+        let text = &self.text;
+        let is_table = |line: &str| {
+            let line = line.split('#').next().unwrap_or_default();
+            line.split_ascii_whitespace().collect::<String>() == "[files]"
+        };
+        let line_end = if text.contains("\r\n") { "\r\n" } else { "\n" };
+        // After the last entry, or else after the line that starts the table.
+        let mut place = 0;
+        let mut lines = text.split_inclusive('\n');
+        let after = match self.entries.iter().map(|own| own.value.end).max() {
+            Some(last) => text[last..].find('\n').map(|end| last + end + 1),
+            None => lines.find_map(|line| {
+                place += line.len();
+                (line.ends_with('\n') && is_table(line)).then_some(place)
+            }),
+        };
+        let (before, rest) = text.split_at(after.unwrap_or(text.len()));
+        let mut changed = before.to_owned();
+        if !before.is_empty() && !before.ends_with('\n') {
+            changed.push_str(line_end);
+        }
+        if self.entries.is_empty() && after.is_none() && !text.lines().any(is_table) {
+            changed.push_str(line_end);
+            changed.push_str("[files]");
+            changed.push_str(line_end);
+        }
+        for (path, tokens) in new {
+            changed.push_str(&line_for(path, *tokens));
+            changed.push_str(line_end);
+        }
+        changed.push_str(rest);
+
+        let found = parse(changed.as_bytes(), |_| true).unwrap_or_default();
+        let expected = self.entries.iter().map(|own| (&own.path, own.tokens));
+        let expected = expected.chain(new.iter().copied());
+        if !expected.eq(found.iter().map(|own| (&own.path, own.tokens))) {
+            return Err(format!(
+                "{FILE} is written in a way to which Loadline cannot add an entry. {ONE_LINE_EACH}"
+            ));
+        }
+        Ok(changed)
+    }
+
     /// The comment on the line of an entry, which goes with it. Safe to print.
     pub fn comment_of(&self, entry: &Entry) -> Option<String> {
         let rest = self.text[entry.value.end..].lines().next()?.trim();
         rest.starts_with('#').then(|| printable(rest))
     }
+}
+
+/// The line for a file, without its end.
+pub fn line_for(path: &FilePath, tokens: usize) -> String {
+    let mut key = String::new();
+    for letter in path.exact().chars() {
+        match letter {
+            '"' | '\\' => key.extend(['\\', letter]),
+            _ if letter.is_control() => key.push_str(&format!("\\u{:04X}", u32::from(letter))),
+            _ => key.push(letter),
+        }
+    }
+    format!("\"{key}\" = {tokens}")
 }
 
 const ONE_LINE_EACH: &str = "Write each entry on a line of its own below `[files]`, such as \

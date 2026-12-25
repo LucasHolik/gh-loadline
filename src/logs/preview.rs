@@ -1,17 +1,22 @@
 //! Describes to a person which records a log would become, and what would be left.
 
+use std::collections::HashMap;
 use std::fmt::Write;
 
 use super::label::TitleKind;
+use super::moved::Note;
 use super::split::RestKind;
 use super::{Clash, Draft, Log, without_status};
-use crate::config::{Group, RecordType};
+use crate::config::{BASELINE_FILE, Group, RecordType};
 use crate::records::SUPERSEDED;
+use crate::repo::FilePath;
 use crate::text::{count, excerpt, list, list_at_most, list_in_words, printable, thousands};
 
 /// The most IDs or lines that a sentence names. The rest are counted, and each of these
 /// records says the same in its own line.
-const MOST_NAMED: usize = 20;
+pub const MOST_NAMED: usize = 20;
+/// The most corrections of links that are shown. Most logs have a few that come often.
+const MOST_CORRECTIONS: usize = 30;
 
 /// Says how all entries without a status can get one, given their types.
 pub fn how_to_give_a_status(types: &[&RecordType]) -> String {
@@ -53,37 +58,55 @@ impl Log {
     /// What would be written, one line for each record, and all that needs attention.
     /// It is safe to print.
     pub fn to_text(&self) -> String {
+        let (new, old) = (self.drafts.len(), self.imported.len());
         let mut text = format!(
-            "{} has {} that would become {}. Nothing was written.",
+            "{} has {}. Nothing was written.",
             self.path,
-            if self.drafts.len() == 1 {
-                "1 entry".to_owned()
-            } else {
-                format!("{} entries", thousands(self.drafts.len()))
-            },
-            if self.drafts.len() == 1 {
-                "a record"
-            } else {
-                "records"
+            match (new, old) {
+                (0, 1) => "1 entry, which is a record already".to_owned(),
+                (0, _) => format!("{}, which are all records already", entries(old)),
+                (1, 0) => "1 entry that would become a record".to_owned(),
+                (_, 0) => format!("{} that would become records", entries(new)),
+                _ => format!(
+                    "{}, of which {} would become {}",
+                    entries(new + old),
+                    thousands(new),
+                    if new == 1 { "a record" } else { "records" }
+                ),
             }
         );
-        self.add_records(&mut text);
-        add_list(
-            &mut text,
-            "To settle before it can be split:",
-            self.blockers(),
-        );
-        add_list(&mut text, "To know:", self.remarks());
-        self.add_rest(&mut text);
-        for gap in &self.gaps {
-            let _ = write!(text, "\n\n{gap}");
-        }
+        self.add_records(&mut text, true);
+        let blockers = self.blockers();
+        let is_ready = blockers.is_empty();
+        add_list(&mut text, "To settle before it can be split:", blockers);
+        let mut remarks = self.explain_long();
+        remarks.extend(self.explain_superseded());
+        remarks.extend(self.explain_ignored());
+        self.add_what_to_know(&mut text, remarks);
+        text.push_str("\n\n");
+        text.push_str(match (new, is_ready) {
+            (0, _) => "There is nothing to write.",
+            (_, true) => "To write the records, add --write to the same command.",
+            _ => "Once that is settled, add --write to the same command to write the records.",
+        });
         text
     }
 
+    /// Adds what is the same before and after the records are written, after these
+    /// remarks.
+    pub fn add_what_to_know(&self, text: &mut String, mut remarks: Vec<String>) {
+        remarks.extend(self.remarks());
+        add_list(text, "To know:", remarks);
+        self.add_corrections(text);
+        self.add_rest(text);
+        for gap in &self.gaps {
+            let _ = write!(text, "\n\n{gap}");
+        }
+    }
+
     /// Lists the records of each type and status in the order of the config, first
-    /// those without a status.
-    fn add_records(&self, text: &mut String) {
+    /// those without a status. Without their names, there is one line for each status.
+    pub fn add_records(&self, text: &mut String, has_names: bool) {
         let mut groups: Vec<Vec<&Draft>> = Vec::new();
         let starts: Vec<usize> = self
             .types
@@ -111,14 +134,15 @@ impl Log {
                 Some(status) => excerpt(status),
                 None => "no status".to_owned(),
             };
+            text.push_str(if has_names { "\n\n" } else { "\n  " });
             let _ = write!(
                 text,
-                "\n\n{}, {status}: {} in {}",
+                "{}, {status}: {} in {}",
                 own_type.name,
                 thousands(group.len()),
                 excerpt(&own_type.folder)
             );
-            for draft in group {
+            for draft in group.iter().filter(|_| has_names) {
                 let name = draft.path.as_ref().file_name().unwrap_or_default();
                 let _ = write!(
                     text,
@@ -126,7 +150,7 @@ impl Log {
                     printable(&name.to_string_lossy()),
                     excerpt(&draft.entry.title.text),
                     count(draft.tokens, "token"),
-                    if draft.tokens > self.limit {
+                    if draft.is_over() {
                         ", over the limit"
                     } else {
                         ""
@@ -140,8 +164,8 @@ impl Log {
         }
     }
 
-    /// What keeps entries from becoming records.
-    fn blockers(&self) -> Vec<String> {
+    /// What keeps entries from becoming records, each with what to do.
+    pub fn blockers(&self) -> Vec<String> {
         let mut found = Vec::new();
         let lacking = without_status(&self.types, self.drafts.iter().map(|own| &own.entry));
         if !lacking.is_empty() {
@@ -157,13 +181,15 @@ impl Log {
                 how_to_give_a_status(&lacking)
             ));
         }
-        for Draft {
-            entry, path, clash, ..
-        } in &self.drafts
-        {
-            let line = entry.lines.0;
-            let id = excerpt(&entry.id);
-            found.extend(clash.as_ref().map(|clash| match clash {
+        // One thing that is wrong with a folder keeps all records out of it.
+        let mut folders: Vec<(&str, Vec<&Draft>)> = Vec::new();
+        for draft in &self.drafts {
+            let Some(clash) = &draft.clash else {
+                continue;
+            };
+            let line = draft.entry.lines.0;
+            let id = excerpt(&draft.entry.id);
+            found.push(match clash {
                 Clash::Repeated(first) => format!(
                     "{id} on line {line} is on line {first} too. Give one of them another ID in \
                      the log, and correct what cites it."
@@ -176,12 +202,90 @@ impl Log {
                     )
                 }
                 Clash::Blocked(reason) => format!(
-                    "{id} on line {line} would become {path}, but {reason}. Move or correct that \
-                     first."
+                    "{id} on line {line} would become {}, but {reason}. Move or correct that \
+                     first.",
+                    draft.path
                 ),
-            }));
+                Clash::BlockedFolder(reason) => {
+                    match folders.iter_mut().find(|(own, _)| own == reason) {
+                        Some((_, drafts)) => drafts.push(draft),
+                        None => folders.push((reason, vec![draft])),
+                    }
+                    continue;
+                }
+            });
         }
+        found.extend(folders.into_iter().map(|(reason, drafts)| {
+            format!(
+                "{} cannot be written. {} {reason}",
+                count(drafts.len(), "record"),
+                drafts[0].path
+            )
+        }));
         found
+    }
+
+    /// The records that are over their limits, and what happens to them.
+    fn explain_long(&self) -> Vec<String> {
+        let long: Vec<_> = self.drafts.iter().filter(|own| own.is_over()).collect();
+        let Some(first) = long.first() else {
+            return Vec::new();
+        };
+        let are = match long.len() {
+            1 => "1 is".to_owned(),
+            more => format!("{} are", thousands(more)),
+        };
+        let is_same = long.iter().all(|own| own.limit == first.limit);
+        vec![
+            if is_same {
+                let ids = list_at_most(MOST_NAMED, &long, |own| excerpt(&own.entry.id));
+                let limit = count(first.limit, "token");
+                format!("{are} over the limit of {limit} for a record: {ids}.")
+            } else {
+                let ids = list_at_most(MOST_NAMED, &long, |own| {
+                    format!("{} ({})", excerpt(&own.entry.id), thousands(own.limit))
+                });
+                format!("{are} over the limits that loadline.toml sets for these files: {ids}.")
+            },
+            if self.has_baseline {
+                format!(
+                    "Each of these gets an entry in {BASELINE_FILE}, because the text was there \
+                     before. It may stay as long as it is then, but not grow."
+                )
+            } else {
+                format!(
+                    "`loadline check` fails on those that are too long once it looks at records. \
+                     If they should stay as they are, create {BASELINE_FILE} with the line `version \
+                     = 1` first. Then --write adds their sizes to it."
+                )
+            },
+        ]
+    }
+
+    fn explain_superseded(&self) -> Option<String> {
+        let superseded: Vec<_> = self
+            .drafts
+            .iter()
+            .filter(|own| own.lacks_successor)
+            .collect();
+        (!superseded.is_empty()).then(|| {
+            format!(
+                "`loadline check` fails on a record that is {SUPERSEDED} until the one that \
+                 replaced it has its ID in `supersedes`, which has to be added by hand: {}.",
+                list_at_most(MOST_NAMED, &superseded, |own| excerpt(&own.entry.id))
+            )
+        })
+    }
+
+    fn explain_ignored(&self) -> Option<String> {
+        let paths = &self.ignored;
+        (!paths.is_empty()).then(|| {
+            format!(
+                "Git ignores {}, so nobody else would get what is written there. Correct the \
+                 .gitignore first.",
+                list_in_words(paths, FilePath::to_string)
+            )
+        })
     }
 
     /// What somebody may not expect.
@@ -191,25 +295,15 @@ impl Log {
         let find = |is_meant: &dyn Fn(&Draft) -> bool| -> Vec<&Draft> {
             self.drafts.iter().filter(|own| is_meant(own)).collect()
         };
-        let long = find(&|own| own.tokens > self.limit);
-        if !long.is_empty() {
+        if !self.imported.is_empty() && !self.drafts.is_empty() {
             found.push(format!(
-                "{} over the limit of {} for a record: {}.",
-                if long.len() == 1 {
-                    "1 is".to_owned()
+                "{} already, with the same text, and stay as they are: {}.",
+                if self.imported.len() == 1 {
+                    "1 entry is a record".to_owned()
                 } else {
-                    format!("{} are", thousands(long.len()))
+                    format!("{} are records", entries(self.imported.len()))
                 },
-                count(self.limit, "token"),
-                ids(&long)
-            ));
-        }
-        let superseded = find(&|own| own.lacks_successor);
-        if !superseded.is_empty() {
-            found.push(format!(
-                "`loadline check` fails on a record that is {SUPERSEDED} until the one that \
-                 replaced it has its ID in `supersedes`, which has to be added by hand: {}.",
-                ids(&superseded)
+                list_at_most(MOST_NAMED, &self.imported, |own| excerpt(own))
             ));
         }
         let changed = find(&|own| own.entry.title.kind == TitleKind::Changed);
@@ -232,6 +326,7 @@ impl Log {
                 "--status changes nothing, because the headings give every entry one.".to_owned(),
             );
         }
+        found.extend(self.explain_links());
         for (prefix, own) in &self.split.unknown {
             // One alone is more likely something like `RFC-2119`.
             if own.number > 1 {
@@ -245,6 +340,89 @@ impl Log {
             }
         }
         found
+    }
+
+    /// What somebody has to know about links, one line for each kind of thing.
+    fn explain_links(&self) -> Vec<String> {
+        let explain = |note| match note {
+            Note::LeadsToLog => {
+                "These links lead to the log itself, so they lead nowhere once it is gone"
+            }
+            Note::Added => {
+                "What defines these is elsewhere in the log, so the text of the record ends with a \
+                 copy of it"
+            }
+            Note::OwnDefinition => {
+                "The log defines each of these more than once, and there only the first counts. In \
+                 the record its own does, which leads elsewhere"
+            }
+            Note::Footnote => {
+                "These footnotes are elsewhere in the log. Copy them to the records by hand"
+            }
+            Note::Html => "These links are in HTML, where they are not corrected. Do that by hand",
+            Note::NotCorrected => "These links cannot be corrected. Do that by hand",
+            Note::ReadsDifferently => {
+                "Without the rest of the log, each of these becomes a link or is no longer one. \
+                 Compare the records with the log"
+            }
+        };
+        let mut kinds: Vec<Note> = self
+            .drafts
+            .iter()
+            .flat_map(|own| own.moved.notes.iter().map(|(note, _)| *note))
+            .collect();
+        kinds.sort_unstable();
+        kinds.dedup();
+        let kinds = kinds.into_iter().map(|kind| {
+            let found = self.drafts.iter().filter_map(|own| {
+                let notes = own.moved.notes.iter().filter(|(note, _)| *note == kind);
+                let links: Vec<_> = notes.map(|(_, link)| link).collect();
+                let id = excerpt(&own.entry.id);
+                (!links.is_empty()).then(|| format!("{id} ({})", list(&links, |own| excerpt(own))))
+            });
+            let found: Vec<_> = found.collect();
+            format!(
+                "{}: {}.",
+                explain(kind),
+                list_at_most(MOST_NAMED, &found, String::clone)
+            )
+        });
+        kinds.collect()
+    }
+
+    /// Shows how links are corrected, each way once.
+    fn add_corrections(&self, text: &mut String) {
+        let mut found: Vec<(&(String, String), usize)> = Vec::new();
+        let mut positions = HashMap::new();
+        for own in self.drafts.iter().flat_map(|own| &own.moved.corrected) {
+            let position = *positions.entry(own).or_insert(found.len());
+            match found.get_mut(position) {
+                Some((_, times)) => *times += 1,
+                None => found.push((own, 1)),
+            }
+        }
+        if found.is_empty() {
+            return;
+        }
+        let _ = write!(
+            text,
+            "\n\nLinks are relative to the log, so these are corrected for the records:"
+        );
+        for ((old, new), times) in found.iter().take(MOST_CORRECTIONS) {
+            let _ = write!(text, "\n  {} becomes {}", excerpt(old), excerpt(new));
+            if *times > 1 {
+                let _ = write!(text, " ({} times)", thousands(*times));
+            }
+        }
+        if found.len() > MOST_CORRECTIONS {
+            let more = &found[MOST_CORRECTIONS..];
+            let _ = write!(
+                text,
+                "\n  and {} more, {} in all",
+                thousands(more.len()),
+                count(found.iter().map(|(_, times)| times).sum(), "link")
+            );
+        }
     }
 
     /// Lists the lines that belong to no record, starting with those that may have been
@@ -308,6 +486,20 @@ impl Log {
         let own = self.text[range.clone()].trim();
         let own = own.trim_start_matches('\u{feff}');
         excerpt(own.lines().next().unwrap_or_default().trim_end())
+    }
+}
+
+impl Draft {
+    pub fn is_over(&self) -> bool {
+        self.tokens > self.limit
+    }
+}
+
+/// Such as `2 entries`.
+pub fn entries(number: usize) -> String {
+    match number {
+        1 => "1 entry".to_owned(),
+        _ => format!("{} entries", thousands(number)),
     }
 }
 

@@ -12,6 +12,8 @@ use crate::text::is_unsafe;
 /// Longer than any system allows. No link leads there, and Git is not asked.
 const LONGEST_PATH: usize = 4_096;
 const LONGEST_NAME: usize = 255;
+/// How many folders at the start of a link are looked at to shorten it.
+const MOST_FOLDERS_CUT: usize = 20;
 
 /// Everything that a path can lead to. Paths are bytes from the top with forward
 /// slashes, because only text has the same meaning on every platform.
@@ -26,6 +28,14 @@ pub struct Targets<'r> {
     nested: HashSet<&'r [u8]>,
     /// Made only if something is missing.
     names: OnceCell<Names<'r>>,
+}
+
+/// Where the text of a relative link leads, whether or not anything is there.
+#[derive(Debug, PartialEq)]
+pub struct Place {
+    /// How many folders above the top this starts.
+    above: usize,
+    parts: Vec<Vec<u8>>,
 }
 
 /// What a path leads to. Each path here is from the top, after following links to
@@ -95,24 +105,14 @@ impl<'r> Targets<'r> {
     /// not a relative path, such as a web address or only a heading, or is far too
     /// long to be one.
     pub fn of_link(&self, document: &FilePath, destination: &str) -> Option<Target> {
-        let path = path_of(destination);
-        if path.is_empty() || path.len() > LONGEST_PATH || has_scheme(path) {
+        if path_of(destination).len() > LONGEST_PATH {
             return None;
         }
-        let path = decode(path);
-        // Windows takes a backslash for a slash, as in the name of a server.
-        if path.starts_with(b"/") || path.starts_with(b"\\") {
-            return None;
+        let place = Place::of_link(document, destination)?;
+        if place.above > 0 {
+            return Some(Target::Outside);
         }
-        let folder = document.as_ref().parent().and_then(path_to_bytes)?;
-        let mut parts: Vec<&[u8]> = Vec::new();
-        for part in parts_of(folder).chain(parts_of(&path)) {
-            if part != b".." {
-                parts.push(part);
-            } else if parts.pop().is_none() {
-                return Some(Target::Outside);
-            }
-        }
+        let parts: Vec<_> = place.parts.iter().map(Vec::as_slice).collect();
         Some(self.walk(&parts, false))
     }
 
@@ -216,6 +216,62 @@ impl<'r> Targets<'r> {
     }
 }
 
+impl Place {
+    /// Reads a link in a document as `Targets::of_link` does. Nothing if it is not a
+    /// relative path.
+    pub fn of_link(document: &FilePath, destination: &str) -> Option<Self> {
+        let path = path_of(destination);
+        if path.is_empty() || has_scheme(path) {
+            return None;
+        }
+        let path = decode(path);
+        // Windows takes a backslash for a slash, as in the name of a server.
+        if path.starts_with(b"/") || path.starts_with(b"\\") {
+            return None;
+        }
+        let mut place = Self::folder_of(document)?;
+        parts_of(&path).for_each(|part| place.go_to(part));
+        Some(place)
+    }
+
+    /// Whether this is the path of a file from the top.
+    pub fn is(&self, path: &FilePath) -> bool {
+        let path = path_to_bytes(path.as_ref()).unwrap_or_default();
+        self.above == 0 && self.parts.iter().map(Vec::as_slice).eq(parts_of(path))
+    }
+
+    fn folder_of(document: &FilePath) -> Option<Self> {
+        let folder = document.as_ref().parent().and_then(path_to_bytes)?;
+        Some(Self {
+            above: 0,
+            parts: parts_of(folder).map(<[u8]>::to_vec).collect(),
+        })
+    }
+
+    fn go_to(&mut self, part: &[u8]) {
+        if part != b".." {
+            self.parts.push(part.to_vec());
+        } else if self.parts.pop().is_none() {
+            self.above += 1;
+        }
+    }
+
+    /// Writes the path that leads here from a folder that is not above the top, with a
+    /// slash at its end unless it is empty.
+    fn from(&self, folder: &Self) -> String {
+        let pairs = folder.parts.iter().zip(&self.parts);
+        let shared = pairs.take_while(|(own, other)| own == other).count();
+        // Above the top, the way is through the top.
+        let shared = if self.above == 0 { shared } else { 0 };
+        let mut path = "../".repeat(folder.parts.len() - shared + self.above);
+        for part in &self.parts[shared..] {
+            path.push_str(&encode(part));
+            path.push('/');
+        }
+        path
+    }
+}
+
 impl Names<'_> {
     fn nearest_to(&self, Missing(path): &Missing) -> Reason {
         let path = path_to_bytes(path).unwrap_or_default();
@@ -257,6 +313,63 @@ impl Missing {
 /// The part of a link that is a path, before any heading or query.
 fn path_of(destination: &str) -> &str {
     destination.split(['#', '?']).next().unwrap_or_default()
+}
+
+/// Finds how to change a relative link for a document in another folder, so that it leads
+/// to the same place: how many bytes to remove from its start, and what to write there.
+/// All that is after its first folders stays as it is written, which `written` has with
+/// Markdown's own escapes. What to write needs none, nor angle brackets.
+///
+/// A link to only a heading gets the path of the first document. Nothing if there is
+/// nothing to change.
+pub fn moved(
+    destination: &str,
+    written: &str,
+    from: &FilePath,
+    to: &FilePath,
+) -> Option<(usize, String)> {
+    let mut folder = Place::folder_of(from)?;
+    let new_folder = Place::folder_of(to)?;
+    let path = path_of(destination);
+    if path.is_empty() {
+        let name = from.as_ref().file_name().map(Path::new);
+        let name = encode(name.and_then(path_to_bytes)?);
+        return (!destination.is_empty()).then(|| (0, folder.from(&new_folder) + &name));
+    }
+    let place = Place::of_link(from, destination)?;
+    if folder == new_folder {
+        return None;
+    }
+    let mut shortest = (0, folder.from(&new_folder));
+    let mut cut = 0;
+    // Folders at the start may not be needed any more, as in `../decisions/D-012.md` from
+    // `docs/decisions`.
+    for part in path.split('/').take(MOST_FOLDERS_CUT) {
+        let is_plain = |letter: char| letter.is_alphanumeric() || "-_.~% ".contains(letter);
+        let has_slash = path[cut + part.len()..].starts_with('/');
+        let name = decode(part);
+        let is_folder = has_slash || matches!(&*name, b"." | b"..");
+        cut += part.len() + usize::from(has_slash);
+        let is_as_written = written.get(..cut) == Some(&destination[..cut]);
+        if name.is_empty() || !part.chars().all(is_plain) || !is_folder || !is_as_written {
+            break;
+        }
+        if &*name != b"." {
+            folder.go_to(&name);
+        }
+        let mut start = folder.from(&new_folder);
+        if !has_slash {
+            start.pop();
+            start.extend(start.is_empty().then_some('.'));
+        }
+        // Without a folder before it, the rest may be a web address or empty.
+        let leads_there =
+            Place::of_link(to, &format!("{start}{}", &destination[cut..])).as_ref() == Some(&place);
+        if leads_there && start.len() + shortest.0 < shortest.1.len() + cut {
+            shortest = (cut, start);
+        }
+    }
+    Some(shortest)
 }
 
 /// Writes a link that leads from a document to a file, given its path from the top,

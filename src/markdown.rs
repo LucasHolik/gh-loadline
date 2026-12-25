@@ -1,9 +1,13 @@
 //! Finds the links in a Markdown file, the parts of it that are code, and where its
 //! headings and list items are. Reads Markdown as GitHub does.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
-use pulldown_cmark::{CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{
+    BrokenLink, BrokenLinkCallback, CodeBlockKind, Event, LinkType, OffsetIter, Options, Parser,
+    Tag, TagEnd,
+};
 
 use crate::frontmatter;
 
@@ -119,6 +123,269 @@ impl Markdown {
     pub fn is_destination(&self, place: usize) -> bool {
         holds(&self.linked, place) && !holds(&self.shown, place)
     }
+}
+
+/// Every link and image in a text, with the place in the text that says where it leads,
+/// for whoever changes that. A bare address, such as `<me@example.com>`, is not here.
+#[derive(Default)]
+pub struct Links {
+    /// In the order of their places.
+    pub uses: Vec<Use>,
+    /// What the text has of these, in order. Without any that comes after another with
+    /// the same label, because it has no effect.
+    pub definitions: Vec<Definition>,
+    /// Where a footnote is referred to, with its label.
+    pub footnotes: Vec<(String, usize)>,
+    /// Where each label of a footnote is defined.
+    pub footnote_places: HashMap<String, usize>,
+    /// Pieces of HTML, in which a link is not Markdown.
+    pub html: Vec<Range<usize>>,
+}
+
+/// A link or an image.
+pub struct Use {
+    /// All of it, with its text.
+    pub range: Range<usize>,
+    pub is_image: bool,
+    /// Where it leads, without Markdown's own escapes.
+    pub destination: String,
+    pub title: String,
+    pub source: Source,
+}
+
+/// What says where a link leads.
+pub enum Source {
+    /// The link itself, at this place, if that could be found.
+    Inline(Option<Range<usize>>),
+    /// The definition in this text that starts at this place, with the label that the
+    /// link has.
+    Here(String, usize),
+    /// A definition with this label in the text that this one is a part of.
+    Elsewhere(String),
+}
+
+/// What says where all links with a label lead, as in `[label]: a.md "title"`.
+pub struct Definition {
+    pub label: String,
+    pub destination: String,
+    pub title: String,
+    /// All of it.
+    pub range: Range<usize>,
+    /// The destination as it is written, without angle brackets, if it could be found.
+    pub place: Option<Range<usize>>,
+}
+
+/// Finds what defines a label in a text.
+pub struct Definitions<'t> {
+    text: &'t str,
+    start: usize,
+    // Its map alone knows which labels are the same.
+    parser: OffsetIter<'t>,
+}
+
+impl<'t> Definitions<'t> {
+    /// Reads all but the frontmatter.
+    pub fn of(text: &'t str) -> Self {
+        let start = start_of_markdown(text);
+        let parser = Parser::new_ext(&text[start..], options()).into_offset_iter();
+        Self {
+            text,
+            start,
+            parser,
+        }
+    }
+
+    pub fn get(&self, label: &str) -> Option<Definition> {
+        let found = self.parser.reference_definitions().get(label)?;
+        let start = self.start;
+        let range = start + found.span.start..start + found.span.end;
+        let title = found.title.as_deref();
+        Some(Definition::new(self.text, range, label, &found.dest, title))
+    }
+}
+
+impl Links {
+    /// Reads all but the frontmatter.
+    pub fn of(text: &str) -> Self {
+        let start = start_of_markdown(text);
+        let parser = Parser::new_ext(&text[start..], options());
+        Self::read(text, start, parser.into_offset_iter())
+    }
+
+    /// Reads a text without frontmatter that is a part of another, in which there may be
+    /// more definitions.
+    pub fn of_part(text: &str, whole: Option<&Definitions>) -> Self {
+        let find = |link: BrokenLink| {
+            let found = whole?.get(&link.reference)?;
+            Some((found.destination.into(), found.title.into()))
+        };
+        let parser = Parser::new_with_broken_link_callback(text, options(), Some(find));
+        Self::read(text, 0, parser.into_offset_iter())
+    }
+
+    fn read<'t, F: BrokenLinkCallback<'t>>(
+        text: &str,
+        start: usize,
+        mut events: OffsetIter<'t, F>,
+    ) -> Self {
+        let mut found = Self::default();
+        // The position of each link that is open, unless it is a bare address, and where
+        // the last thing in it ends.
+        let mut open: Vec<(Option<usize>, usize)> = Vec::new();
+        while let Some((event, range)) = events.next() {
+            let range = start + range.start..start + range.end;
+            if let Event::End(TagEnd::Link | TagEnd::Image) = &event {
+                let (position, end) = open.pop().unwrap_or_default();
+                if let Some(own) = position.map(|own| &mut found.uses[own])
+                    && let Source::Inline(place) = &mut own.source
+                {
+                    *place = inline_place(text, end..own.range.end, &own.destination);
+                }
+            }
+            if let Some((_, end)) = open.last_mut() {
+                *end = range.end.max(*end);
+            }
+            let is_image = matches!(event, Event::Start(Tag::Image { .. }));
+            match event {
+                Event::Html(_) | Event::InlineHtml(_) => found.html.push(range),
+                Event::FootnoteReference(label) => {
+                    found.footnotes.push((label.to_lowercase(), range.start));
+                }
+                Event::Start(Tag::FootnoteDefinition(label)) => {
+                    let label = label.to_lowercase();
+                    found.footnote_places.entry(label).or_insert(range.start);
+                }
+                Event::Start(
+                    Tag::Link {
+                        link_type,
+                        dest_url,
+                        title,
+                        id,
+                    }
+                    | Tag::Image {
+                        link_type,
+                        dest_url,
+                        title,
+                        id,
+                    },
+                ) => {
+                    let source = match link_type {
+                        LinkType::Autolink | LinkType::Email => None,
+                        LinkType::Inline | LinkType::WikiLink { .. } => Some(Source::Inline(None)),
+                        _ => {
+                            let own = events.reference_definitions().get(&id);
+                            let place = own.map(|own| start + own.span.start);
+                            Some(match place {
+                                Some(place) => Source::Here(id.into_string(), place),
+                                None => Source::Elsewhere(id.into_string()),
+                            })
+                        }
+                    };
+                    open.push((source.is_some().then_some(found.uses.len()), range.start));
+                    found.uses.extend(source.map(|source| Use {
+                        range,
+                        is_image,
+                        destination: dest_url.into_string(),
+                        title: title.into_string(),
+                        source,
+                    }));
+                }
+                _ => {}
+            }
+        }
+        let definitions = events.reference_definitions().iter();
+        found.definitions = definitions
+            .map(|(label, own)| {
+                let range = start + own.span.start..start + own.span.end;
+                Definition::new(text, range, label, &own.dest, own.title.as_deref())
+            })
+            .collect();
+        found.definitions.sort_by_key(|own| own.range.start);
+        found
+    }
+}
+
+impl Definition {
+    fn new(
+        text: &str,
+        range: Range<usize>,
+        label: &str,
+        destination: &str,
+        title: Option<&str>,
+    ) -> Self {
+        let own = &text[range.clone()];
+        // The label may have brackets with a backslash before them.
+        let mut is_escaped = false;
+        let end = own.find(|letter| {
+            let is_end = letter == ']' && !is_escaped;
+            is_escaped = letter == '\\' && !is_escaped;
+            is_end
+        });
+        let place = end
+            .filter(|&end| own[end..].starts_with("]:"))
+            .and_then(|end| destination_at(text, range.start + end + 2..range.end))
+            .filter(|place| may_be(&text[place.clone()], destination));
+        Self {
+            label: label.to_owned(),
+            destination: destination.to_owned(),
+            title: title.unwrap_or_default().to_owned(),
+            range,
+            place,
+        }
+    }
+}
+
+/// Finds the destination in the end of a link, after its text.
+fn inline_place(text: &str, end: Range<usize>, destination: &str) -> Option<Range<usize>> {
+    let marks = text[end.clone()].match_indices("](");
+    let mut places = marks.filter_map(|(mark, _)| {
+        let place = destination_at(text, end.start + mark + 2..end.end)?;
+        let rest = text[place.end..end.end].trim_start_matches('>');
+        let is_all = rest.starts_with(|own: char| own == ')' || own.is_ascii_whitespace());
+        (is_all && may_be(&text[place.clone()], destination)).then_some(place)
+    });
+    places.next()
+}
+
+/// Whether this may be how a destination is written. With Markdown's own escapes, only
+/// reading it can tell.
+fn may_be(written: &str, destination: &str) -> bool {
+    written == destination || written.contains(['\\', '&'])
+}
+
+/// The place of the destination that comes first in a range, without angle brackets.
+fn destination_at(text: &str, range: Range<usize>) -> Option<Range<usize>> {
+    let own = &text[range.clone()];
+    let mut start = own.len() - own.trim_ascii_start().len();
+    if own[..start].contains(['\n', '\r']) {
+        // In a quote, the next line starts with its mark.
+        let is_mark = |letter: char| letter == '>' || letter.is_ascii_whitespace();
+        start = own.len() - own.trim_start_matches(is_mark).len();
+    }
+    let is_in_brackets = own[start..].starts_with('<');
+    start += usize::from(is_in_brackets);
+    let mut depth = 0;
+    let mut is_escaped = false;
+    let end = own[start..].find(|letter: char| {
+        if std::mem::take(&mut is_escaped) && letter.is_ascii_punctuation() {
+            return false;
+        }
+        match letter {
+            '\\' => is_escaped = true,
+            '>' if is_in_brackets => return true,
+            _ if is_in_brackets => {}
+            '(' => depth += 1,
+            ')' if depth == 0 => return true,
+            ')' => depth -= 1,
+            _ => return letter <= ' ',
+        }
+        false
+    });
+    let end = match end {
+        None if is_in_brackets => return None,
+        end => end.unwrap_or(own.len() - start),
+    };
+    Some(range.start + start..range.start + start + end)
 }
 
 fn options() -> Options {

@@ -270,3 +270,37 @@ fn citations_of_five_thousand_superseded_records_are_checked_quickly() {
     // Finding the end of the chain for each citation takes ten times as long.
     assert!(time < 5 * MOST, "{time:?}");
 }
+
+/// Every entry has links to correct and a definition to copy. Each file must reach the
+/// disk, which takes most of the time and depends on the computer.
+#[test]
+#[ignore = "a benchmark, which writes 5,000 files and needs a computer that is not busy"]
+fn a_log_of_five_thousand_entries_becomes_records_quickly() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    let mut log = "[spec]: spec.md\n\n## Closed\n\n".to_owned();
+    for number in 1_000..6_000 {
+        let other = 1_000 + (number * 7) % 5_000;
+        log.push_str(&format!(
+            "### D-{number}. Title of {number}\n\nSee [a](spec.md#x), [b][spec] and \
+             [c](#d-{other}-title), which D-{other} says.\n\n"
+        ));
+    }
+    write(&repo, "docs/log.md", log);
+    write(&repo, "docs/spec.md", "x");
+    write(&repo, "loadline.toml", "version = 1\n[records]\n");
+    for (args, most, expected) in [
+        (&[][..], MOST, "would become records"),
+        (&["--write"], 10 * MOST, "5,000 records from"),
+        (&["--write"], MOST, "are records already"),
+    ] {
+        let args = [&["import", "docs/log.md"], args].concat();
+        let started = Instant::now();
+        let run = run(&mut sandbox.loadline(&repo, &args));
+        let time = started.elapsed();
+        assert!(run.stdout.contains(expected), "{run:?}");
+        eprintln!("`loadline {}` took {time:?}", args.join(" "));
+        assert!(time < most, "{args:?}: {time:?}");
+    }
+    assert_eq!(check(&sandbox, &repo).code, Some(0));
+}

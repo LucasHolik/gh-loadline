@@ -69,6 +69,8 @@ In no record, so only in the log:
 
 The headings of the log and its sections, and what separates entries, are in no record either \
                     (lines 1, 5, 9, 17).
+
+To write the records, add --write to the same command.
 ";
     assert_eq!(preview(log, &[], &[]), expected);
     // The sizes ignore the line endings too.
@@ -87,6 +89,8 @@ edge-case, handled: 2 in docs/edge-cases
 
 In no record, so only in the log:
   line 5: After.
+
+To write the records, add --write to the same command.
 ";
     assert_eq!(preview(log, &[], &["--status", "handled"]), expected);
 }
@@ -611,15 +615,15 @@ fn hostile_logs_are_read_quickly() {
 }
 
 #[test]
-fn the_help_shows_what_an_entry_is_and_does_not_promise_to_write() {
+fn the_help_shows_what_an_entry_is_and_how_to_write() {
     let sandbox = Sandbox::new();
     let run = import(&sandbox, &sandbox.path(""), &["--help"]);
     let expected = [
         "### D-012. Title",
         "- **E-073. Title.** Text",
         "--status",
+        "--write",
         "Exit codes: 0",
     ];
     assert_has(&run.stdout, &expected);
-    assert_lacks(&run.stdout, &["--write"]);
 }

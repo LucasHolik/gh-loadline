@@ -125,6 +125,13 @@ impl Repo {
         Ok(())
     }
 
+    /// Why no file can be created in the folder of this path, whatever its name, as far
+    /// as this shows without trying. It continues a sentence that starts with the path,
+    /// ends with what to do, and is safe to print.
+    pub fn explain_folder(&self, path: &FilePath) -> Option<String> {
+        self.check_folders(path.as_ref()).err()
+    }
+
     /// Finds out whether a step can be taken, without changing anything. The error
     /// continues a sentence that starts with the path, and ends with what to do.
     fn check_step(&self, step: &Step) -> Result<(), String> {
@@ -215,7 +222,10 @@ impl Repo {
                 ));
             }
             if !kind.is_dir() {
-                return Err(format!("needs a folder at {shown}, but that is a file."));
+                return Err(format!(
+                    "needs a folder at {shown}, but that is a file. Move it, or set another \
+                     folder in loadline.toml."
+                ));
             }
             let is_there = |name: &str| full.join(name).symlink_metadata().is_ok();
             // A submodule that is not checked out is an empty folder. A repository

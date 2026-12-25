@@ -1,0 +1,835 @@
+//! What `loadline import --write` makes of a log, in temporary repositories.
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::fmt::Write;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+use common::{Run, Sandbox, assert_failure, check, run, write};
+
+const TABLE: &str = "version = 1\n[records]\n";
+const LOG: &str = "docs/log.md";
+
+fn import(sandbox: &Sandbox, repo: &Path, args: &[&str]) -> Run {
+    run(&mut sandbox.loadline(repo, &[&["import", LOG], args].concat()))
+}
+
+/// A repository with a log in `docs`.
+fn repo_with(sandbox: &Sandbox, log: &str, more: &[(&str, &str)]) -> PathBuf {
+    let repo = sandbox.repo("repo");
+    write(&repo, LOG, log);
+    for (path, text) in more {
+        write(&repo, path, text);
+    }
+    repo
+}
+
+/// Writes the records of a log, about which `check` must have nothing new to say.
+#[track_caller]
+fn written(sandbox: &Sandbox, repo: &Path, args: &[&str]) -> String {
+    let log = fs::read(repo.join(LOG)).unwrap();
+    let run = import(sandbox, repo, &[args, &["--write"]].concat());
+    assert_eq!((run.code, run.stderr.as_str()), (Some(0), ""), "{run:?}");
+    assert_eq!(fs::read(repo.join(LOG)).unwrap(), log);
+    run.stdout
+}
+
+/// Every file but those of Git, with its contents.
+fn snapshot(repo: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    let mut folders = vec![repo.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.symlink_metadata().unwrap().is_dir() {
+                if path.file_name().unwrap() != ".git" {
+                    // An empty one counts too.
+                    found.insert(path.clone(), Vec::new());
+                    folders.push(path);
+                }
+            } else {
+                found.insert(path.clone(), fs::read(path).unwrap_or_default());
+            }
+        }
+    }
+    found
+}
+
+/// Asserts that this fails with each of these, and changes nothing.
+#[track_caller]
+fn assert_refused(sandbox: &Sandbox, repo: &Path, args: &[&str], expected: &[&str]) {
+    let before = snapshot(repo);
+    let run = import(sandbox, repo, &[args, &["--write"]].concat());
+    assert_failure(&run, expected);
+    assert!(snapshot(repo) == before, "{run:?}");
+}
+
+#[track_caller]
+fn assert_has(text: &str, expected: &[&str]) {
+    for part in expected {
+        assert!(text.contains(part), "{part:?} is not in {text}");
+    }
+}
+
+#[track_caller]
+fn assert_lacks(text: &str, unexpected: &[&str]) {
+    for part in unexpected {
+        assert!(!text.contains(part), "{part:?} is in {text}");
+    }
+}
+
+fn read(repo: &Path, path: &str) -> String {
+    fs::read_to_string(repo.join(path)).unwrap()
+}
+
+#[test]
+fn every_entry_becomes_a_file_with_its_text() {
+    let log = "# Log\n\n## Closed\n\n### D-001. Use: `Git`\n\nWhy.  \n\n\n- **Date**: 2026-12-24\n\n---\n\n\
+               ### B-002. Crash\n\n## Open\n\n### B-003. Hang\nLine\n";
+    let sandbox = Sandbox::new();
+    let repo = repo_with(&sandbox, log, &[("loadline.toml", TABLE)]);
+    let expected = "\
+3 records from docs/log.md written:
+  decision, accepted: 1 in docs/decisions
+  bug, open: 1 in docs/bugs
+  bug, fixed: 1 in docs/bugs
+
+The headings of the log and its sections, and what separates entries, are in no record either \
+                    (lines 1, 3, 12, 16).
+
+What to do next:
+1. Look at the records, then delete docs/log.md. It has not changed, so its IDs are in two places \
+                    until then, and what is in no record would be lost. Links to it lead nowhere \
+                    from then on. `git grep --untracked -nF log.md` finds what mentions it, and \
+                    `loadline check` names those in records, entry files and Markdown files with \
+                    a limit.
+2. Run `loadline check`, and commit the new files.
+";
+    assert_eq!(written(&sandbox, &repo, &[]), expected);
+    assert_eq!(
+        read(&repo, "docs/decisions/D-001-use-git.md"),
+        "---\nid: D-001\ntitle: \"Use: `Git`\"\nstatus: accepted\ndate: 2026-12-24\n---\n\nWhy.  \n\n\n\
+         - **Date**: 2026-12-24\n"
+    );
+    assert_eq!(
+        read(&repo, "docs/bugs/B-002-crash.md"),
+        "---\nid: B-002\ntitle: Crash\nstatus: fixed\n---\n"
+    );
+    assert_eq!(
+        read(&repo, "docs/bugs/B-003-hang.md"),
+        "---\nid: B-003\ntitle: Hang\nstatus: open\n---\n\nLine\n"
+    );
+    fs::remove_file(repo.join(LOG)).unwrap();
+    assert_eq!(check(&sandbox, &repo).code, Some(0));
+}
+
+/// The log may come from two systems. Only what is new gets one kind of line ending.
+#[test]
+fn line_endings_stay_as_they_are() {
+    let log = "## Closed\n\n### D-001. A\r\n\r\na\r\nb\nc\r\n\r\n### D-002. B\n\na\nb\r\n\n### D-003. C\r\n\n";
+    let sandbox = Sandbox::new();
+    let repo = repo_with(&sandbox, log, &[]);
+    written(&sandbox, &repo, &[]);
+    let fields =
+        |id: &str, title: &str| format!("---\nid: {id}\ntitle: {title}\nstatus: accepted\n---\n");
+    for (path, expected) in [
+        (
+            "docs/decisions/D-001-a.md",
+            (fields("D-001", "A") + "\n").replace('\n', "\r\n") + "a\r\nb\nc\r\n",
+        ),
+        (
+            "docs/decisions/D-002-b.md",
+            fields("D-002", "B") + "\na\nb\r\n",
+        ),
+        // Like the first line of the log.
+        ("docs/decisions/D-003-c.md", fields("D-003", "C")),
+    ] {
+        assert_eq!(read(&repo, path), expected, "{path}");
+    }
+}
+
+/// Links are correct if `check` finds none that is broken once the log is gone.
+#[test]
+fn links_lead_where_they_led_before() {
+    let log = "[spec]: spec.md \"The spec\"\n\n## Closed\n\n### D-001. A\n\n\
+               [a](spec.md#x), ![b](img/b%20c.png), [c][spec], [d](../src/a.rs), [e](#d-002-b),\n\
+               [f](log.md#d-002), `[g](spec.md)` and [h](https://example.com/spec.md).\n\n\
+               ### D-002. B\n\nSee [a](#d-001-a).\n";
+    let sandbox = Sandbox::new();
+    let more = [
+        ("loadline.toml", TABLE),
+        ("docs/spec.md", "# X\n"),
+        ("docs/img/b c.png", "x"),
+        ("src/a.rs", ""),
+    ];
+    let repo = repo_with(&sandbox, log, &more);
+    let preview = import(&sandbox, &repo, &[]).stdout;
+    let text = written(&sandbox, &repo, &[]);
+    let corrections = "\
+Links are relative to the log, so these are corrected for the records:
+  spec.md#x becomes ../spec.md#x
+  img/b%20c.png becomes ../img/b%20c.png
+  spec.md becomes ../spec.md
+  ../src/a.rs becomes ../../src/a.rs
+  #d-002-b becomes D-002-b.md
+  log.md#d-002 becomes D-002-b.md
+  #d-001-a becomes D-001-a.md
+";
+    // Nothing about the result is a surprise.
+    assert_has(&preview, &[corrections, "D-001 ([spec])"]);
+    assert_has(&text, &[corrections, "D-001 ([spec])"]);
+    let record = read(&repo, "docs/decisions/D-001-a.md");
+    let expected = "\n\n[a](../spec.md#x), ![b](../img/b%20c.png), [c][spec], [d](../../src/a.rs), \
+                    [e](D-002-b.md),\n[f](D-002-b.md), `[g](spec.md)` and \
+                    [h](https://example.com/spec.md).\n\n[spec]: ../spec.md \"The spec\"\n";
+    assert!(record.ends_with(expected), "{record}");
+    fs::remove_file(repo.join(LOG)).unwrap();
+    let run = check(&sandbox, &repo);
+    assert_eq!((run.code, run.stderr.as_str()), (Some(0), ""), "{run:?}");
+    assert_lacks(&run.stdout, &["warning"]);
+}
+
+/// Many links that are corrected in the same way share a line, and the rest are counted.
+#[test]
+fn hundreds_of_corrections_do_not_bury_the_rest() {
+    let mut log = "## Closed\n".to_owned();
+    for number in 100..400 {
+        let _ = write!(
+            log,
+            "### D-{number}. A\n\n[a](spec.md) [b](b{number}.md) [c](#top)\n\n"
+        );
+    }
+    let sandbox = Sandbox::new();
+    let repo = repo_with(&sandbox, &log, &[]);
+    let text = import(&sandbox, &repo, &[]).stdout;
+    let expected = [
+        "\n  spec.md becomes ../spec.md (300 times)\n",
+        "\n  and 272 more, 900 links in all\n",
+        "once it is gone: D-100 (#top), D-101 (#top)",
+        "D-119 (#top) and 280 more.\n",
+    ];
+    assert_has(&text, &expected);
+}
+
+#[test]
+fn running_it_twice_changes_nothing() {
+    let log = "## Closed\n\n### D-001. A\n\n[a](#d-002) [b](b.md)\n\n### D-002. B\n";
+    let sandbox = Sandbox::new();
+    let repo = repo_with(&sandbox, log, &[]);
+    written(&sandbox, &repo, &[]);
+    // What somebody adds to a record is not in the log, and Git may change line endings.
+    let path = "docs/decisions/D-001-a.md";
+    let own = read(&repo, path);
+    let own = own.replace("status: accepted", "status: superseded\npaths: src");
+    let own = own
+        .replace("title: A", "title: Another")
+        .replace('\n', "\r\n");
+    write(&repo, path, own);
+    let before = snapshot(&repo);
+    let expected = "All 2 entries of docs/log.md are records already, with the same text. There was \
+                    nothing to write.\n";
+    assert_eq!(written(&sandbox, &repo, &[]), expected);
+    let preview = import(&sandbox, &repo, &[]);
+    let expected = "docs/log.md has 2 entries, which are all records already. Nothing was written.";
+    assert_has(&preview.stdout, &[expected, "There is nothing to write."]);
+    assert!(snapshot(&repo) == before);
+
+    // A new entry is the only one that is written.
+    let more = "\n### D-003. C\n\nSee [a](#d-001).\n";
+    write(&repo, LOG, log.to_owned() + more);
+    let preview = import(&sandbox, &repo, &[]).stdout;
+    let expected = [
+        "docs/log.md has 3 entries, of which 1 would become a record. Nothing was written.",
+        "2 entries are records already, with the same text, and stay as they are: D-001, D-002.",
+    ];
+    assert_has(&preview, &expected);
+    let text = written(&sandbox, &repo, &[]);
+    assert_has(&text, &["1 record from docs/log.md written:", expected[1]]);
+    let mut after = snapshot(&repo);
+    let new = after
+        .remove(&repo.join("docs/decisions/D-003-c.md"))
+        .unwrap();
+    assert!(
+        String::from_utf8(new)
+            .unwrap()
+            .ends_with("See [a](D-001-a.md).\n")
+    );
+    after.remove(&repo.join(LOG));
+    let mut before = before;
+    before.remove(&repo.join(LOG));
+    assert!(after == before);
+}
+
+/// A record that somebody renamed or moved is still the one with the ID.
+#[test]
+fn a_record_that_was_renamed_is_still_the_same() {
+    let log = "## Closed\n\n### D-001. A\n\n[b](b.md)\n";
+    let sandbox = Sandbox::new();
+    let repo = repo_with(&sandbox, log, &[]);
+    written(&sandbox, &repo, &[]);
+    let folder = repo.join("docs/decisions");
+    fs::rename(folder.join("D-001-a.md"), folder.join("D-001-other.md")).unwrap();
+    assert_has(&written(&sandbox, &repo, &[]), &["is a record already"]);
+}
+
+#[test]
+fn a_record_with_another_text_is_a_clash() {
+    let log = "## Closed\n\n### D-001. A\n\nText.\n\n### D-002. B\n";
+    let sandbox = Sandbox::new();
+    let repo = repo_with(&sandbox, log, &[]);
+    written(&sandbox, &repo, &[]);
+    write(
+        &repo,
+        LOG,
+        log.replace("Text.", "Other text.") + "\n### D-003. C\n",
+    );
+    let expected = "D-001 on line 3 is the ID of docs/decisions/D-001-a.md already. If they are the \
+                    same, remove one of them. If not, give the entry another ID in the log, and \
+                    correct what cites it.";
+    assert_has(&import(&sandbox, &repo, &[]).stdout, &[expected]);
+    assert_refused(&sandbox, &repo, &[], &["nothing was written", expected]);
+    // The first way out that it names works.
+    fs::remove_file(repo.join("docs/decisions/D-001-a.md")).unwrap();
+    assert_has(
+        &written(&sandbox, &repo, &[]),
+        &["2 records from docs/log.md"],
+    );
+}
+
+#[test]
+fn nothing_is_written_until_everything_is_settled() {
+    let log = "### D-001. A\n\n### D-002. B\n\n### D-002. C\n\n### B-001. D\n";
+    let sandbox = Sandbox::new();
+    let more = [("docs/bugs/B-001-d.md/x", "")];
+    let repo = repo_with(&sandbox, log, &more);
+    let expected = [
+        "nothing was written, because this has to be settled in docs/log.md first:",
+        "4 entries have no status",
+        "D-002 on line 5 is on line 3 too. Give one of them another ID",
+        "B-001 on line 7 would become docs/bugs/B-001-d.md, but it is a folder. Move or correct",
+        "Without a status: D-001 on line 1, D-002 on line 3, D-002 on line 5, B-001 on line 7.",
+    ];
+    assert_refused(&sandbox, &repo, &[], &expected);
+    // Everything else is right, so one alone is enough to stop it.
+    write(&repo, LOG, log.replace("### D-002. C", "### D-003. C"));
+    let args = ["--status", "open"];
+    assert_refused(&sandbox, &repo, &args, &["B-001 on line 7 would become"]);
+    fs::remove_dir_all(repo.join("docs/bugs")).unwrap();
+    written(&sandbox, &repo, &args);
+}
+
+/// Hundreds of mistakes would push the first line off the screen.
+#[test]
+fn a_long_list_of_what_to_settle_is_cut_short() {
+    let log = "## Closed\n".to_owned() + &"### D-001. A\n".repeat(100);
+    let sandbox = Sandbox::new();
+    let repo = repo_with(&sandbox, &log, &[]);
+    let expected = "And 79 more, which the same command without --write lists.";
+    assert_refused(&sandbox, &repo, &[], &[expected]);
+    let run = import(&sandbox, &repo, &["--write"]);
+    assert_eq!(run.stderr.lines().count(), 22, "{run:?}");
+}
+
+#[test]
+fn text_that_belongs_to_no_entry_does_not_stop_it() {
+    let log = "Intro.\n\n## Closed\n\n### D-001. A\n\n### Notes\n\nMore.\n";
+    let sandbox = Sandbox::new();
+    let repo = repo_with(&sandbox, log, &[]);
+    let expected = "In no record, so only in the log:\n  line 1: Intro.\n";
+    assert_has(&written(&sandbox, &repo, &[]), &[expected]);
+}
+
+mod folders {
+    use super::*;
+
+    const ONE: &str = "## Closed\n### D-001. A\n\n### D-002. B\n";
+
+    #[test]
+    fn a_file_in_the_place_of_a_folder_is_named_once() {
+        let sandbox = Sandbox::new();
+        let repo = repo_with(&sandbox, ONE, &[("docs/decisions", "x")]);
+        let expected = "2 records cannot be written. docs/decisions/D-001-a.md needs a folder at \
+                        docs/decisions, but that is a file. Move it, or set another folder in \
+                        loadline.toml.";
+        assert_has(&import(&sandbox, &repo, &[]).stdout, &[expected]);
+        assert_refused(&sandbox, &repo, &[], &[expected]);
+        let config = "version = 1\n[records.decision]\nfolder = \"adr/new\"\n";
+        write(&repo, "loadline.toml", config);
+        written(&sandbox, &repo, &[]);
+        assert!(repo.join("adr/new/D-002-b.md").is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_is_never_followed() {
+        use std::os::unix::fs::symlink;
+
+        let sandbox = Sandbox::new();
+        let repo = repo_with(&sandbox, ONE, &[]);
+        fs::create_dir(sandbox.path("outside")).unwrap();
+        for target in [sandbox.path("outside"), PathBuf::from("..")] {
+            symlink(target, repo.join("docs/decisions")).unwrap();
+            let expected = "docs/decisions/D-001-a.md is in docs/decisions, which is a symlink, and \
+                            Loadline never writes through one.";
+            assert_has(&import(&sandbox, &repo, &[]).stdout, &[expected]);
+            assert_refused(&sandbox, &repo, &[], &[expected]);
+            fs::remove_file(repo.join("docs/decisions")).unwrap();
+        }
+        assert_eq!(fs::read_dir(sandbox.path("outside")).unwrap().count(), 0);
+    }
+
+    /// Where letter case makes no difference, the records would get into a folder that
+    /// Loadline does not look in.
+    #[test]
+    fn a_folder_with_other_letter_case_is_not_used() {
+        let sandbox = Sandbox::new();
+        let repo = repo_with(&sandbox, ONE, &[("docs/Decisions/x.txt", "")]);
+        if repo.join("docs/decisions").exists() {
+            let expected = "the name of that folder is docs/Decisions on disk";
+            assert_refused(&sandbox, &repo, &[], &[expected]);
+        } else {
+            written(&sandbox, &repo, &[]);
+            assert!(repo.join("docs/decisions/D-001-a.md").is_file());
+        }
+    }
+
+    #[test]
+    fn files_that_git_ignores_are_named() {
+        let sandbox = Sandbox::new();
+        let repo = repo_with(&sandbox, ONE, &[(".gitignore", "docs/decisions\n")]);
+        let expected = "Git ignores docs/decisions/D-001-a.md and docs/decisions/D-002-b.md, so";
+        assert_has(&import(&sandbox, &repo, &[]).stdout, &[expected]);
+        let run = import(&sandbox, &repo, &["--write"]);
+        assert_eq!(run.code, Some(0), "{run:?}");
+        let expected = format!("warning: {expected} Loadline will not see them");
+        assert_has(&run.stderr, &[&expected]);
+        assert_eq!(run.stderr.lines().count(), 1, "{run:?}");
+        assert_lacks(&run.stdout, &["Git ignores"]);
+    }
+}
+
+/// Windows gives some names to devices, whatever comes after them, and no system takes
+/// very long ones.
+#[test]
+fn titles_that_make_bad_names_are_no_problem() {
+    let mut log = "## Closed\n".to_owned();
+    let long = "Lange Wörter ".repeat(100);
+    let titles = [
+        "CON",
+        "nul.txt",
+        "a/b\\c:d*?",
+        "..",
+        "日本",
+        long.trim_end(),
+    ];
+    for (index, title) in titles.iter().enumerate() {
+        let _ = write!(log, "### D-00{index}. {title}\n\nText {index}.\n\n");
+    }
+    let sandbox = Sandbox::new();
+    let repo = repo_with(&sandbox, &log, &[("loadline.toml", TABLE)]);
+    written(&sandbox, &repo, &[]);
+    let names = fs::read_dir(repo.join("docs/decisions")).unwrap();
+    let names: Vec<_> = names.map(|own| own.unwrap().file_name()).collect();
+    assert_eq!(names.len(), titles.len(), "{names:?}");
+    let is_short = |name: &std::ffi::OsString| name.len() < 100;
+    assert!(names.iter().all(is_short), "{names:?}");
+    assert_has(&written(&sandbox, &repo, &[]), &["All 6 entries"]);
+    assert_eq!(check(&sandbox, &repo).code, Some(0));
+}
+
+mod baseline {
+    use super::*;
+
+    const FILE: &str = "loadline-baseline.toml";
+
+    /// The first and the last entry are too long, the second is just short enough.
+    fn log() -> String {
+        // `---`, the ID, title and status with their names, `---` and a blank line.
+        let start = "---\nid: D-002\ntitle: B\nstatus: accepted\n---\n\n";
+        let fits = "x".repeat(4 * 1_500 - start.len() - 1);
+        format!(
+            "## Closed\n### D-001. A\n\n{fits}xx\n\n### D-002. B\n\n{fits}\n\n### D-003. C\n\n{fits}{fits}\n"
+        )
+    }
+
+    #[test]
+    fn long_records_get_an_entry() {
+        let sandbox = Sandbox::new();
+        let old =
+            "# Ours.\r\nversion = 1\r\n\r\n[files]\r\n\"CLAUDE.md\" = 5000 # soon\r\n# End.\r\n";
+        let long = "x".repeat(20_000);
+        let more = [
+            (FILE, old),
+            ("loadline.toml", TABLE),
+            ("CLAUDE.md", long.as_str()),
+        ];
+        let repo = repo_with(&sandbox, &log(), &more);
+        let preview = import(&sandbox, &repo, &[]).stdout;
+        let expected = [
+            "2 are over the limit of 1,500 tokens for a record: D-001, D-003.",
+            "Each of these gets an entry in loadline-baseline.toml",
+        ];
+        assert_has(&preview, &expected);
+        let text = written(&sandbox, &repo, &[]);
+        let expected = "Over their limits: D-001 (1,501 tokens), D-003 (2,989 tokens). \
+                        loadline-baseline.toml has entries for them now.";
+        assert_has(&text, &[expected]);
+        let new = old.replace(
+            "# soon\r\n",
+            "# soon\r\n\"docs/decisions/D-001-a.md\" = 1501\r\n\
+             \"docs/decisions/D-003-c.md\" = 2989\r\n",
+        );
+        assert_eq!(read(&repo, FILE), new);
+        assert_eq!(check(&sandbox, &repo).code, Some(0));
+        // Nothing is left to do, so it has no reason to change.
+        written(&sandbox, &repo, &[]);
+        assert_eq!(read(&repo, FILE), new);
+    }
+
+    /// The preview names this file, which has no table yet.
+    #[test]
+    fn a_file_with_only_a_version_is_enough() {
+        let sandbox = Sandbox::new();
+        let repo = repo_with(&sandbox, &log(), &[("loadline.toml", TABLE)]);
+        let preview = import(&sandbox, &repo, &[]).stdout;
+        assert_has(
+            &preview,
+            &["create loadline-baseline.toml with the line `version = 1` first"],
+        );
+        write(&repo, FILE, "version = 1");
+        written(&sandbox, &repo, &[]);
+        let expected = "version = 1\n\n[files]\n\"docs/decisions/D-001-a.md\" = 1501\n\
+                        \"docs/decisions/D-003-c.md\" = 2989\n";
+        assert_eq!(read(&repo, FILE), expected);
+        assert_eq!(check(&sandbox, &repo).code, Some(0));
+    }
+
+    /// The file may be what other people hold to, so nobody gets one without asking.
+    #[test]
+    fn without_a_file_the_lines_for_it_are_printed() {
+        let sandbox = Sandbox::new();
+        let repo = repo_with(&sandbox, &log(), &[("loadline.toml", TABLE)]);
+        let text = written(&sandbox, &repo, &[]);
+        assert!(!repo.join(FILE).exists());
+        assert_eq!(check(&sandbox, &repo).code, Some(1));
+        write(&repo, FILE, lines_after(&text, "with these lines:"));
+        assert_eq!(check(&sandbox, &repo).code, Some(0));
+    }
+
+    #[test]
+    fn a_limit_of_the_config_for_the_path_counts() {
+        let sandbox = Sandbox::new();
+        let config = "version = 1\n[records]\nlimit = 2000\n[limits]\n\"docs/**/D-001*\" = 10\n";
+        let more = [("loadline.toml", config), (FILE, "version = 1\n[files]\n")];
+        let repo = repo_with(&sandbox, &log(), &more);
+        let preview = import(&sandbox, &repo, &[]).stdout;
+        assert_has(&preview, &["D-001 (10), D-003 (2,000)"]);
+        written(&sandbox, &repo, &[]);
+        assert_eq!(read(&repo, FILE).lines().count(), 4);
+        assert_eq!(check(&sandbox, &repo).code, Some(0));
+    }
+
+    /// Records and entries are one change.
+    #[test]
+    fn a_file_that_cannot_be_changed_stops_everything() {
+        let sandbox = Sandbox::new();
+        let more = [(FILE, "version = 1\nfiles = { \"a.md\" = 9 }\n")];
+        let repo = repo_with(&sandbox, &log(), &more);
+        let expected = [
+            FILE,
+            "Write each entry on a line of its own",
+            "Nothing was changed.",
+        ];
+        assert_refused(&sandbox, &repo, &[], &expected);
+        write(&repo, FILE, "version = 1\n");
+        let permissions = fs::metadata(repo.join(FILE)).unwrap().permissions();
+        let mut read_only = permissions.clone();
+        read_only.set_readonly(true);
+        fs::set_permissions(repo.join(FILE), read_only).unwrap();
+        let expected = [FILE, "is read-only", "Nothing was changed."];
+        assert_refused(&sandbox, &repo, &[], &expected);
+        // Windows cannot remove the folder otherwise.
+        fs::set_permissions(repo.join(FILE), permissions).unwrap();
+    }
+}
+
+/// The lines with more indent that come after a line with this end.
+fn lines_after(text: &str, end: &str) -> String {
+    let mut lines = text.lines().skip_while(|own| !own.ends_with(end)).skip(1);
+    let first = lines.find(|own| !own.is_empty()).unwrap();
+    let rest = lines.take_while(|own| !own.is_empty());
+    let lines = std::iter::once(first).chain(rest);
+    lines
+        .map(|own| own.trim_start().to_owned() + "\n")
+        .collect()
+}
+
+mod next_steps {
+    use super::*;
+
+    /// Everything that it says is done exactly as it says. The log is like those of this
+    /// repository.
+    #[test]
+    fn following_every_step_makes_check_pass() {
+        let long = "word ".repeat(2_000);
+        let log = format!(
+            "# Decisions\n\nWhat we chose. See the [spec](spec.md).\n\n## Open\n\n### D-004. Later\n\n\
+             ## Closed\n\n### D-001. Old\n\n- **Date**: 2026-12-24\n- **Status**: superseded by \
+             D-002.\n\n### D-002. New\n\nReplaces D-001. See [spec](spec.md), [D-003](#d-003-long) \
+             and D-099.\n\n### D-003. Long\n\n{long}\n"
+        );
+        let log = log.replace("### D-001", "## Superseded\n\n### D-001");
+        let log = log.replace("### D-002", "## Accepted\n\n### D-002");
+        let sandbox = Sandbox::new();
+        let more = [
+            ("docs/spec.md", "x\n"),
+            ("CLAUDE.md", "See [decisions](docs/log.md).\n"),
+        ];
+        let repo = repo_with(&sandbox, &log, &more);
+        let text = written(&sandbox, &repo, &[]);
+        // Before the first step, `check` does not look.
+        assert_eq!(check(&sandbox, &repo).code, Some(0));
+        let first = "1. Create loadline.toml at the top of the repository with these lines";
+        assert_has(&text, &[first]);
+        write(
+            &repo,
+            "loadline.toml",
+            lines_after(&text, "citations and links:"),
+        );
+
+        let named = lines_after(&text, "fails from then on:");
+        let failed = check(&sandbox, &repo).stdout;
+        for line in named.lines() {
+            assert_has(&failed, &[line]);
+        }
+        assert_has(&named, &["D-002-new.md:7: this cites D-099"]);
+        assert_eq!(named.lines().count(), 1, "{named}");
+        let new = "docs/decisions/D-002-new.md";
+        let own = read(&repo, new).replace("D-099", "`D-099`");
+
+        assert_has(
+            &text,
+            &["`supersedes: [D-001]`", "D-001: its text names D-002\n"],
+        );
+        write(
+            &repo,
+            new,
+            own.replacen("\n---", "\nsupersedes: [D-001]\n---", 1),
+        );
+        let baseline = lines_after(&text, "with these lines:");
+        write(&repo, "loadline-baseline.toml", baseline);
+        let run = check(&sandbox, &repo);
+        assert_eq!(run.code, Some(0), "{run:?}");
+
+        let command = "`git grep --untracked -nF log.md`";
+        assert_has(&text, &[command, "then delete docs/log.md"]);
+        let arguments: Vec<_> = command.trim_matches('`').split(' ').skip(1).collect();
+        assert_has(&sandbox.git(&repo, &arguments), &["CLAUDE.md:1:"]);
+        fs::remove_file(repo.join(LOG)).unwrap();
+        assert_has(
+            &check(&sandbox, &repo).stdout,
+            &["CLAUDE.md:1: the link to docs/log.md"],
+        );
+        write(&repo, "CLAUDE.md", "See [decisions](docs/decisions).\n");
+        let run = check(&sandbox, &repo);
+        assert_eq!((run.code, run.stderr.as_str()), (Some(0), ""), "{run:?}");
+        assert_lacks(&run.stdout, &["warning", "note"]);
+    }
+
+    #[test]
+    fn a_config_without_the_table_gets_only_a_line() {
+        let config = "version = 1\n[limits]\n\"a.md\" = 10\n";
+        let sandbox = Sandbox::new();
+        let more = [("loadline.toml", config), ("a.md", "x")];
+        let repo = repo_with(&sandbox, "## Closed\n### D-001. A\n", &more);
+        let text = written(&sandbox, &repo, &[]);
+        assert_has(
+            &text,
+            &["1. Add this line at the end of loadline.toml, and"],
+        );
+        let table = lines_after(&text, "citations and links:");
+        assert_eq!(table, "[records]\n");
+        write(&repo, "loadline.toml", config.to_owned() + &table);
+        assert_eq!(check(&sandbox, &repo).code, Some(0));
+    }
+
+    /// What `check` finds is said at once if it looks at records already, but not what
+    /// the steps explain better.
+    #[test]
+    fn what_check_finds_is_a_warning() {
+        let log = "## Superseded\n### D-001. A\n\nSee D-050.\n\n### D-002. B\n";
+        let sandbox = Sandbox::new();
+        let repo = repo_with(&sandbox, log, &[("loadline.toml", TABLE)]);
+        let run = import(&sandbox, &repo, &["--write"]);
+        assert_eq!(run.code, Some(0), "{run:?}");
+        assert_has(
+            &run.stderr,
+            &["now finds what it did not find before", "cites D-050"],
+        );
+        assert_lacks(&run.stderr, &["no record supersedes it"]);
+        let expected = "`supersedes: [D-001]`, with every ID that it replaced:\n     D-001: its text \
+                        names D-050\n     D-002: its text names no other\n";
+        assert_has(&run.stdout, &[expected]);
+    }
+}
+
+/// Copies what `import` and `check` need of this repository.
+fn this_repository(sandbox: &Sandbox) -> PathBuf {
+    let repo = sandbox.repo("copy");
+    let top = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut folders = vec![PathBuf::new()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(top.join(&folder)).unwrap() {
+            let entry = entry.unwrap();
+            let path = folder.join(entry.file_name());
+            // In a worktree, `.git` is a file.
+            if ["target", ".git"].iter().any(|own| path == Path::new(own)) {
+                continue;
+            }
+            if entry.file_type().unwrap().is_dir() {
+                folders.push(path);
+            } else if entry.file_type().unwrap().is_file() {
+                write(&repo, &path, fs::read(entry.path()).unwrap());
+            }
+        }
+    }
+    repo
+}
+
+/// The logs change with the project, so this says nothing about what is in them: only that
+/// it can all be written, and that the steps name every error of `check`.
+#[test]
+fn the_logs_of_this_repository_become_records() {
+    let sandbox = Sandbox::new();
+    let repo = this_repository(&sandbox);
+    // An entry may be too long one day.
+    if !repo.join("loadline-baseline.toml").exists() {
+        write(&repo, "loadline-baseline.toml", "version = 1\n");
+    }
+    let mut text = String::new();
+    for (name, status) in [
+        ("decisions", "accepted"),
+        ("bugs", "fixed"),
+        ("edge_cases", "handled"),
+    ] {
+        let path = format!("docs/{name}.md");
+        let args = ["import", &path, "--status", status, "--write"];
+        let run = run(&mut sandbox.loadline(&repo, &args));
+        assert_eq!(run.code, Some(0), "{run:?}");
+        text = run.stdout;
+    }
+    let config = read(&repo, "loadline.toml");
+    if text.contains("Add this line at the end of loadline.toml") {
+        let table = lines_after(&text, "citations and links:");
+        write(&repo, "loadline.toml", config + &table);
+    }
+    for name in ["decisions", "bugs", "edge_cases"] {
+        fs::remove_file(repo.join(format!("docs/{name}.md"))).unwrap();
+    }
+    let run = check(&sandbox, &repo);
+    let errors = run.stdout.lines().filter(|own| own.starts_with("error: "));
+    let explained = |own: &&str| text.contains(*own) || own.contains("no record supersedes it");
+    let left: Vec<_> = errors.filter(|own| !explained(own)).collect();
+    assert_eq!(left, [""; 0], "{text}");
+}
+
+mod failures {
+    use super::*;
+
+    /// Two people or agents may run it at the same moment. Only one of them writes.
+    #[test]
+    fn two_at_once_write_everything_once() {
+        let mut log = "## Closed\n".to_owned();
+        for number in 100..400 {
+            let _ = write!(log, "### D-{number}. A\n\nText {number}.\n\n");
+        }
+        let sandbox = Sandbox::new();
+        let repo = repo_with(&sandbox, &log, &[]);
+        let start = |_| {
+            let mut command = sandbox.loadline(&repo, &["import", LOG, "--write"]);
+            let command = command.stdout(Stdio::piped()).stderr(Stdio::piped());
+            command.spawn().unwrap()
+        };
+        let running: Vec<_> = (0..4).map(start).collect();
+        let runs = running
+            .into_iter()
+            .map(|own| Run::from(own.wait_with_output().unwrap()));
+        let mut writers = 0;
+        for run in runs {
+            match run.code {
+                Some(0) => writers += usize::from(run.stdout.contains("300 records from")),
+                // Some of the files were there already.
+                Some(2) => assert_has(&run.stderr, &["D-", "docs/"]),
+                _ => panic!("{run:?}"),
+            }
+        }
+        assert_eq!(writers, 1);
+        assert_has(&written(&sandbox, &repo, &[]), &["All 300 entries"]);
+        let files = fs::read_dir(repo.join("docs/decisions")).unwrap();
+        assert_eq!(files.count(), 300);
+    }
+
+    /// Runs it where no file may have more than 1 KiB, as if the disk were full half way
+    /// through a longer one.
+    #[cfg(unix)]
+    #[test]
+    fn a_disk_that_is_full_half_way_leaves_nothing_behind() {
+        let long = "x".repeat(10_000);
+        let log = format!("## Closed\n### B-001. A\n\n### D-001. A\n\n### D-002. B\n\n{long}\n");
+        let sandbox = Sandbox::new();
+        let repo = repo_with(&sandbox, &log, &[]);
+        let before = snapshot(&repo);
+        let script = "trap '' XFSZ; ulimit -f 2; exec \"$@\"";
+        let mut command = sandbox.command("sh", &repo);
+        command.args(["-c", script, "sh", env!("CARGO_BIN_EXE_loadline")]);
+        let run = run(command.args(["import", LOG, "--write"]));
+        let expected = ["D-002-b.md could not be created", "Nothing was changed."];
+        assert_failure(&run, &expected);
+        assert!(snapshot(&repo) == before, "{run:?}");
+        written(&sandbox, &repo, &[]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_without_permission_is_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let log = "## Closed\n### B-001. A\n\n### D-001. A\n";
+        let sandbox = Sandbox::new();
+        let repo = repo_with(&sandbox, log, &[("docs/decisions/x.md", "")]);
+        let folder = repo.join("docs/decisions");
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+        if fs::write(folder.join("probe"), "").is_ok() {
+            eprintln!("skipped, because permissions do not stop root from writing");
+        } else {
+            let expected = ["D-001-a.md could not be created", "Nothing was changed."];
+            assert_refused(&sandbox, &repo, &[], &expected);
+        }
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+/// Each record is compared with its entry, and links in it with all others.
+#[test]
+fn thousands_of_records_are_no_problem() {
+    let mut log = "## Closed\n\n".to_owned();
+    for number in 1_000..3_000 {
+        let next = 1_000 + (number + 1) % 2_000;
+        let _ = write!(
+            log,
+            "### D-{number}. A\n\nSee [b](#d-{next}) and D-{next}.\n\n"
+        );
+    }
+    let sandbox = Sandbox::new();
+    let repo = repo_with(&sandbox, &log, &[("loadline.toml", TABLE)]);
+    let started = Instant::now();
+    let text = written(&sandbox, &repo, &[]);
+    // It is about what to do, not a list of every record.
+    assert!(text.len() < 5_000, "{text}");
+    assert_has(&written(&sandbox, &repo, &[]), &["All 2,000 entries"]);
+    assert!(started.elapsed() < Duration::from_secs(60));
+}

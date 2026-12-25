@@ -2,7 +2,7 @@
 
 use std::cmp::Ordering;
 
-use crate::config::{Config, Limit};
+use crate::config::{Config, DEFAULT_RECORD_LIMIT, Limit};
 use crate::entry;
 use crate::imports::{Imports, Load};
 use crate::json::Value;
@@ -35,6 +35,14 @@ pub struct Measured {
 /// records.
 pub fn limit_for(config: &Config, records: &Records, path: &FilePath) -> Option<Limit> {
     config.limit_for(path).or_else(|| records.limit_for(path))
+}
+
+/// The limit in tokens that a record will have at a path where there is no file yet,
+/// once records are checked.
+pub fn limit_for_new_record(config: &Config, path: &FilePath) -> usize {
+    let own = config.limit_for_new(path).map(|own| own.tokens);
+    own.or(config.record_limit())
+        .unwrap_or(DEFAULT_RECORD_LIMIT)
 }
 
 /// Goes through every file that has a limit, in the order of their paths, with that
