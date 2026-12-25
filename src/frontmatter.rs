@@ -109,6 +109,20 @@ pub fn is_conflict(line: &str) -> bool {
         .any(|mark| line.starts_with(mark))
 }
 
+impl Node {
+    /// The text of a value, or of each item in a list, without any that is not text.
+    pub fn texts(&self) -> impl Iterator<Item = &str> {
+        let nodes = match &self.value {
+            Value::List(items) => items.as_slice(),
+            _ => std::slice::from_ref(self),
+        };
+        nodes.iter().filter_map(|node| match &node.value {
+            Value::Text(own) => Some(own.text.as_str()),
+            _ => None,
+        })
+    }
+}
+
 /// Writes text as a YAML value in quotes.
 pub fn quote(text: &str) -> String {
     if text.contains(['"', '\\']) {
@@ -216,7 +230,8 @@ pub fn write<'n>(fields: &[(&'n str, Content)], body: &str) -> Result<String, &'
 }
 
 /// Changes the text of one field of a file. Every other byte stays, whether or not
-/// it is valid UTF-8, and so do quotes around the old text.
+/// it is valid UTF-8, and so do quotes around the old text. Text in a block that
+/// starts with `|` or `>` loses that form.
 ///
 /// The result has been read back, and only that field reads differently. Nothing if
 /// this cannot be done, such as when the field is not there exactly once.
@@ -237,6 +252,10 @@ pub fn replace_text(contents: &[u8], name: &str, new: &str) -> Option<Vec<u8>> {
         return None;
     };
     let old = text[place.clone()].trim_end_matches(['\r', '\n']);
+    // A comment after the `|` or `>` would go with it.
+    if old.starts_with(['|', '>']) && old.contains('#') {
+        return None;
+    }
     let is_simple = !new.contains(['"', '\'', '\\']);
     let written = match old.chars().next() {
         Some(quote @ ('"' | '\'')) if is_simple => format!("{quote}{new}{quote}"),

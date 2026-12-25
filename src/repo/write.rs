@@ -44,8 +44,17 @@ struct Step<'a> {
     path: &'a FilePath,
     before: Option<&'a [u8]>,
     after: Option<&'a [u8]>,
-    /// Those of a new file, unless they are the usual ones.
+    /// Those that the file had under another name. A new one gets the usual ones.
     permissions: Option<Permissions>,
+}
+
+/// What Loadline created on the way and nobody asked for, as full paths.
+#[derive(Default)]
+struct Made {
+    /// Unfinished and temporary files, which must go whatever happens.
+    files: Vec<PathBuf>,
+    /// Folders that a file needs, which stay unless the change fails.
+    folders: Vec<PathBuf>,
 }
 
 impl Repo {
@@ -57,24 +66,24 @@ impl Repo {
     pub fn write(&self, changes: &[Change]) -> Result<(), String> {
         let mut steps = Vec::new();
         for change in changes {
-            let step = |path, before, after| Step {
-                path,
-                before,
-                after,
-                permissions: None,
+            let permissions = match change {
+                Change::Rename { from, .. } => permissions_of(&self.root.join(from)).ok(),
+                _ => None,
+            };
+            let mut add = |path, before, after| {
+                steps.push(Step {
+                    path,
+                    before,
+                    after,
+                    permissions: permissions.clone(),
+                });
             };
             match *change {
-                Change::Create { path, new } => steps.push(step(path, None, Some(new))),
-                Change::Replace { path, old, new } => {
-                    steps.push(step(path, Some(old), Some(new)));
-                }
+                Change::Create { path, new } => add(path, None, Some(new)),
+                Change::Replace { path, old, new } => add(path, Some(old), Some(new)),
                 Change::Rename { from, to, old, new } => {
-                    let known = self.root.join(from).symlink_metadata();
-                    steps.push(Step {
-                        permissions: known.ok().map(|known| known.permissions()),
-                        ..step(to, None, Some(new))
-                    });
-                    steps.push(step(from, Some(old), None));
+                    add(to, None, Some(new));
+                    add(from, Some(old), None);
                 }
             }
         }
@@ -84,12 +93,12 @@ impl Repo {
                 .map_err(|reason| format!("{} {reason} Nothing was changed.", step.path))?;
         }
 
-        let mut folders = Vec::new();
+        let mut made = Made::default();
         for (index, step) in steps.iter().enumerate() {
-            let Err(error) = self.take_step(step, &mut folders) else {
+            let Err(error) = self.take_step(step, &mut made) else {
                 continue;
             };
-            let kept = self.undo(&steps[..index], &folders);
+            let kept = self.undo(&steps[..index], made);
             let mut message = format!(
                 "{} could not be {}: {}.",
                 step.path,
@@ -174,10 +183,6 @@ impl Repo {
     /// Checks every folder on the way to a path, as far as they exist. The error is
     /// like that of `check_step`.
     fn check_folders(&self, path: &Path) -> Result<(), String> {
-        let is_git = |part: &Component| {
-            let name = part.as_os_str();
-            name.eq_ignore_ascii_case(".git")
-        };
         let mut parts = path.components().peekable();
         let is_plain = |part: Component| matches!(part, Component::Normal(_)) && !is_git(&part);
         if parts.peek().is_none() || !path.components().all(is_plain) {
@@ -191,6 +196,12 @@ impl Repo {
             folder.push(part);
             let full = self.root.join(&folder);
             let shown = FilePath::from_the_top(&folder);
+            if cfg!(windows) && is_special_on_windows(&part.as_os_str().to_string_lossy()) {
+                return Err(format!(
+                    "is in {shown}, but on Windows no folder can have a name with a colon, or one \
+                     that ends in a dot or space. Set another in loadline.toml."
+                ));
+            }
             let kind = match full.symlink_metadata() {
                 Ok(metadata) => metadata.file_type(),
                 Err(error) if is_absent(&error) => break,
@@ -221,39 +232,50 @@ impl Repo {
             }
             // Whatever the names say, this is where it would be written.
             let real = full.canonicalize().map_err(|error| cannot(&error))?;
-            let Ok(real) = real.strip_prefix(&self.root) else {
-                return Err(format!("is in {shown}, which leads out of the repository."));
-            };
-            if differs_in_case(real, &folder) {
-                return Err(format!(
-                    "is in {shown}, but the name of that folder is {} on disk. Write it with the \
-                     same upper and lower case letters.",
-                    FilePath::from_the_top(real)
-                ));
-            }
+            self.check_real(&folder, &real)?;
         }
         Ok(())
     }
 
-    /// Takes one step. If it fails, it leaves no file behind, but `folders` has those
-    /// that it created.
-    fn take_step(&self, step: &Step, folders: &mut Vec<PathBuf>) -> io::Result<()> {
+    /// Checks where a folder really is, given its path from the top and in full. The
+    /// error is like that of `check_step`.
+    fn check_real(&self, folder: &Path, real: &Path) -> Result<(), String> {
+        let shown = FilePath::from_the_top(folder);
+        let Ok(real) = real.strip_prefix(&self.root) else {
+            return Err(format!("is in {shown}, which leads out of the repository."));
+        };
+        // Such as `GIT~1`, which is another name for it on Windows.
+        if real.components().any(|part| is_git(&part)) {
+            return Err(format!(
+                "is in {shown}, which is a folder of Git's own. Set another in loadline.toml."
+            ));
+        }
+        if differs_in_case(real, folder) {
+            return Err(format!(
+                "is in {shown}, but the name of that folder is {} on disk. Write it with the \
+                 same upper and lower case letters.",
+                FilePath::from_the_top(real)
+            ));
+        }
+        Ok(())
+    }
+
+    /// Takes one step. If it fails, `made` has everything that it leaves behind.
+    fn take_step(&self, step: &Step, made: &mut Made) -> io::Result<()> {
         let path = self.root.join(step.path);
         match (step.before, step.after) {
             (None, Some(new)) => {
-                self.create_folders(step.path.as_ref(), folders)?;
-                create(&path, new, step.permissions.as_ref())
+                self.create_folders(step.path.as_ref(), &mut made.folders)?;
+                create(&path, new, step.permissions.as_ref(), &mut made.files)
             }
             (Some(old), Some(new)) => {
-                let permissions = path.symlink_metadata()?.permissions();
-                let temporary = create_next_to(&path, new, &permissions)?;
-                let replaced = self
-                    .check_unchanged(step.path.as_ref(), old)
-                    .and_then(|()| fs::rename(&temporary, &path));
-                if replaced.is_err() {
-                    let _ = fs::remove_file(&temporary);
-                }
-                replaced
+                let permissions = permissions_of(&path)?;
+                let temporary = create_next_to(&path, new, &permissions, &mut made.files)?;
+                made.files.push(temporary.clone());
+                self.check_unchanged(step.path.as_ref(), old)?;
+                fs::rename(&temporary, &path)?;
+                made.files.pop();
+                Ok(())
             }
             (Some(old), None) => {
                 self.check_unchanged(step.path.as_ref(), old)?;
@@ -287,18 +309,20 @@ impl Repo {
         self.check_folders(path).map_err(io::Error::other)
     }
 
-    /// Undoes steps that were taken, the last one first. Returns what is left of
-    /// them, safe to print.
-    fn undo(&self, steps: &[Step], folders: &[PathBuf]) -> Vec<String> {
+    /// Undoes steps that were taken, the last one first, and removes what was made on
+    /// the way. Returns what is left, safe to print.
+    fn undo(&self, steps: &[Step], mut made: Made) -> Vec<String> {
+        // This comes first, because the disk may be full.
+        let _ = remove_files(&mut made.files);
         let mut left = Vec::new();
         for step in steps.iter().rev() {
             let back = Step {
                 path: step.path,
                 before: step.after,
                 after: step.before,
-                permissions: None,
+                permissions: step.permissions.clone(),
             };
-            if let Err(error) = self.take_step(&back, &mut Vec::new()) {
+            if let Err(error) = self.take_step(&back, &mut made) {
                 let what = match (step.before, step.after) {
                     (None, _) => "was created",
                     (_, None) => "was removed",
@@ -308,12 +332,33 @@ impl Repo {
                 left.push(format!("{} {what} ({error})", step.path));
             }
         }
-        for folder in folders.iter().rev() {
-            // It is only empty if nobody else has used it.
-            let _ = fs::remove_dir(folder);
+        let mut stays = remove_files(&mut made.files);
+        for folder in made.folders.into_iter().rev() {
+            match fs::remove_dir(&folder) {
+                // Somebody else has used it, or what is in it is named already.
+                Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => {}
+                Err(error) if !is_absent(&error) => stays.push((folder, error)),
+                _ => {}
+            }
         }
+        left.extend(stays.into_iter().map(|(path, error)| {
+            let path = FilePath::from_the_top(path.strip_prefix(&self.root).unwrap_or(&path));
+            let error = printable(&error.to_string());
+            format!("{path} was left behind ({error})")
+        }));
         left
     }
+}
+
+/// Whether a part of a path is the folder that belongs to Git.
+fn is_git(part: &Component) -> bool {
+    part.as_os_str().eq_ignore_ascii_case(".git")
+}
+
+/// Whether Windows takes the name of a folder for another one, as `docs.` for `docs`,
+/// or for a part of a file, as `docs:x`.
+fn is_special_on_windows(name: &str) -> bool {
+    name.contains(':') || name.ends_with(['.', ' '])
 }
 
 /// Such as "cannot be looked at: permission denied."
@@ -324,23 +369,60 @@ fn cannot(error: &io::Error) -> String {
     )
 }
 
-/// Creates a file that must not exist, or leaves nothing.
-fn create(path: &Path, contents: &[u8], permissions: Option<&Permissions>) -> io::Result<()> {
-    // This never follows a symlink, not even one that leads nowhere.
-    let file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    let written = fill(file, contents, permissions);
-    if written.is_err() {
-        let _ = fs::remove_file(path);
-    }
-    written
+/// Removes these files as far as it can, and returns those that stay, with why.
+fn remove_files(files: &mut Vec<PathBuf>) -> Vec<(PathBuf, io::Error)> {
+    let mut stay = Vec::new();
+    files.retain(|file| match fs::remove_file(file) {
+        Err(error) if !is_absent(&error) => {
+            stay.push((file.clone(), error));
+            true
+        }
+        _ => false,
+    });
+    stay
 }
 
-/// Writes a file, and closes it once it is safely on disk.
+/// What a file that takes the place of this one is to allow: who may read, write or
+/// run it, and nothing beyond that, such as running it as its owner.
+fn permissions_of(path: &Path) -> io::Result<Permissions> {
+    let permissions = path.symlink_metadata()?.permissions();
+    #[cfg(unix)]
+    let permissions = {
+        use std::os::unix::fs::PermissionsExt;
+        Permissions::from_mode(permissions.mode() & 0o777)
+    };
+    Ok(permissions)
+}
+
+/// Creates a file that must not exist, and closes it once it is safely on disk. If
+/// that fails half way, `unfinished` has its path.
+fn create(
+    path: &Path,
+    contents: &[u8],
+    permissions: Option<&Permissions>,
+    unfinished: &mut Vec<PathBuf>,
+) -> io::Result<()> {
+    let mut options = OpenOptions::new();
+    // This never follows a symlink, not even one that leads nowhere.
+    options.write(true).create_new(true);
+    // Nobody else may open it before it has its own permissions.
+    #[cfg(unix)]
+    if permissions.is_some() {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(path)?;
+    unfinished.push(path.to_owned());
+    fill(file, contents, permissions)?;
+    unfinished.pop();
+    Ok(())
+}
+
 fn fill(mut file: File, contents: &[u8], permissions: Option<&Permissions>) -> io::Result<()> {
-    file.write_all(contents)?;
     if let Some(permissions) = permissions {
         file.set_permissions(permissions.clone())?;
     }
+    file.write_all(contents)?;
     match file.sync_all() {
         // Some file systems cannot do this.
         Err(error)
@@ -356,11 +438,16 @@ fn fill(mut file: File, contents: &[u8], permissions: Option<&Permissions>) -> i
 }
 
 /// Creates a temporary file in the folder of another one, and returns its path.
-fn create_next_to(path: &Path, contents: &[u8], permissions: &Permissions) -> io::Result<PathBuf> {
+fn create_next_to(
+    path: &Path,
+    contents: &[u8],
+    permissions: &Permissions,
+    unfinished: &mut Vec<PathBuf>,
+) -> io::Result<PathBuf> {
     for number in 1..=MOST_NAMES {
         let name = format!(".loadline-{}-{number}.tmp", process::id());
         let temporary = path.with_file_name(name);
-        match create(&temporary, contents, Some(permissions)) {
+        match create(&temporary, contents, Some(permissions), unfinished) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             result => return result.map(|()| temporary),
         }
@@ -559,7 +646,7 @@ mod tests {
         };
         // Somebody has changed the one, and removed the other.
         assert_eq!(
-            repo.undo(&[created(&a), created(&b)], &[]),
+            repo.undo(&[created(&a), created(&b)], Made::default()),
             [
                 "docs/b.md was created (something else changed it just now)",
                 "docs/a.md was created (something else changed it just now)",
@@ -569,5 +656,171 @@ mod tests {
             fs::read_to_string(repo.root.join("docs/a.md")).unwrap(),
             "old"
         );
+    }
+
+    /// Neither may what was made on the way. A folder stands in for a file that cannot
+    /// be removed.
+    #[test]
+    fn what_cannot_be_removed_is_said() {
+        let (_folder, repo) = sandbox();
+        let full = |path: &str| repo.root.join(path);
+        fs::create_dir(full("docs/empty")).unwrap();
+        fs::write(full("docs/half.tmp"), "").unwrap();
+        let made = Made {
+            files: vec![full("docs/half.tmp"), full("docs"), full("docs/gone")],
+            folders: vec![full("docs"), full("docs/empty")],
+        };
+        let left = repo.undo(&[], made);
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert!(left[0].starts_with("docs was left behind ("), "{left:?}");
+        assert!(!full("docs/half.tmp").exists() && !full("docs/empty").exists());
+    }
+
+    #[test]
+    fn a_temporary_file_is_known_until_it_has_its_name() {
+        let (_folder, repo) = sandbox();
+        let a = path("docs/a.md");
+        let step = |before| Step {
+            path: &a,
+            before: Some(before),
+            after: Some(b"new"),
+            permissions: None,
+        };
+        let mut made = Made::default();
+        assert!(repo.take_step(&step(b"other"), &mut made).is_err());
+        assert_eq!(made.files.len(), 1);
+        assert!(made.files[0].is_file());
+        assert_eq!(repo.undo(&[], made), [""; 0]);
+        assert_eq!(state(&repo).len(), 2);
+        let mut made = Made::default();
+        repo.take_step(&step(b"old"), &mut made).unwrap();
+        assert_eq!(made.files, [""; 0].map(PathBuf::from));
+    }
+
+    /// Names on disk can differ from those in a path, and only some systems allow it.
+    #[test]
+    fn a_folder_is_judged_by_where_it_really_is() {
+        let (folder, repo) = sandbox();
+        for (own, real, expected) in [
+            ("GIT~1/x", ".git/x", Some("which is a folder of Git's own")),
+            ("a/x", "sub/.Git", Some("which is a folder of Git's own")),
+            (
+                "docs",
+                "Docs",
+                Some("the name of that folder is Docs on disk"),
+            ),
+            ("DOCUME~1", "documents", None),
+            ("docs", "docs", None),
+        ] {
+            let result = repo.check_real(Path::new(own), &repo.root.join(real));
+            match (result, expected) {
+                (Err(error), Some(expected)) => assert!(error.contains(expected), "{error}"),
+                (result, expected) => assert_eq!(result.err().as_deref(), expected, "{own}"),
+            }
+        }
+        let outside = folder.path().canonicalize().unwrap();
+        let error = repo.check_real(Path::new("docs"), &outside).unwrap_err();
+        assert!(
+            error.contains("which leads out of the repository"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn names_that_windows_changes_are_known() {
+        for name in ["docs.", "docs ", "...", "docs:x", "C:"] {
+            assert!(is_special_on_windows(name), "{name:?}");
+        }
+        for name in ["docs", ".docs", "do cs", "a.b", "日本"] {
+            assert!(!is_special_on_windows(name), "{name:?}");
+        }
+        if cfg!(windows) {
+            let (_folder, repo) = sandbox();
+            let own = path("docs./b.md");
+            let create = Change::Create {
+                path: &own,
+                new: b"new",
+            };
+            assert_refused(&repo, &[create], "on Windows no folder can have a name");
+        }
+    }
+
+    #[cfg(unix)]
+    mod permissions {
+        use std::os::unix::fs::PermissionsExt;
+
+        use super::*;
+
+        fn mode(repo: &Repo, path: &str) -> u32 {
+            let metadata = repo.root.join(path).metadata().unwrap();
+            metadata.permissions().mode() & 0o7777
+        }
+
+        fn set_mode(repo: &Repo, path: &str, mode: u32) {
+            fs::set_permissions(repo.root.join(path), Permissions::from_mode(mode)).unwrap();
+        }
+
+        /// Somebody who opens it too early could read all that comes later.
+        #[test]
+        fn a_private_file_is_private_from_the_start() {
+            let (_folder, repo) = sandbox();
+            set_mode(&repo, "docs/a.md", 0o600);
+            let folder = repo.root.join("docs");
+            let new = vec![b'x'; 16 << 20];
+            let a = path("docs/a.md");
+            let change = Change::Replace {
+                path: &a,
+                old: b"old",
+                new: &new,
+            };
+            let is_done = std::sync::atomic::AtomicBool::new(false);
+            let order = std::sync::atomic::Ordering::SeqCst;
+            let seen = std::thread::scope(|scope| {
+                let watcher = scope.spawn(|| {
+                    let mut seen = std::collections::HashSet::new();
+                    while !is_done.load(order) {
+                        for entry in fs::read_dir(&folder).unwrap().flatten() {
+                            if let Ok(metadata) = entry.path().symlink_metadata() {
+                                seen.insert(metadata.permissions().mode() & 0o777);
+                            }
+                        }
+                    }
+                    seen
+                });
+                let written = repo.write(&[change]);
+                is_done.store(true, order);
+                written.unwrap();
+                watcher.join().unwrap()
+            });
+            assert_eq!(seen, [0o600].into());
+        }
+
+        /// The new contents are not what somebody trusted to run as its owner.
+        #[test]
+        fn only_reading_writing_and_running_are_kept() {
+            let (_folder, repo) = sandbox();
+            set_mode(&repo, "docs/a.md", 0o4751);
+            let (a, b) = (path("docs/a.md"), path("docs/b.md"));
+            let replace = Change::Replace {
+                path: &a,
+                old: b"old",
+                new: b"new",
+            };
+            repo.write(&[replace]).unwrap();
+            assert_eq!(mode(&repo, "docs/a.md"), 0o751);
+            let rename = || Change::Rename {
+                from: &a,
+                to: &b,
+                old: b"new",
+                new: b"newer",
+            };
+            // Undoing it gives them back.
+            let create = Change::Create { path: &b, new: b"" };
+            let error = repo.write(&[rename(), create]).unwrap_err();
+            assert!(error.contains("Nothing was changed."), "{error}");
+            assert_eq!(mode(&repo, "docs/a.md"), 0o751);
+            repo.write(&[rename()]).unwrap();
+            assert_eq!(mode(&repo, "docs/b.md"), 0o751);
+        }
     }
 }

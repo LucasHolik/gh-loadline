@@ -109,7 +109,8 @@ enum Command {
         /// one
         #[arg(long)]
         status: Option<String>,
-        /// A record that this one replaces, whose status becomes superseded. Repeat it for more
+        /// A record that this one replaces, whose status becomes superseded, and whose paths this
+        /// one takes over unless --path is given. Repeat it for more
         #[arg(long, value_name = "ID")]
         supersedes: Vec<String>,
     },
@@ -132,8 +133,9 @@ Examples:
   loadline new decision \"Keep sessions in a database\" --supersedes D-012
 
 The ID is one above the highest that a record has, here or in any branch in this clone, or that a
-Markdown file mentions. Nothing is fetched, staged or overwritten. Only the path of the new file goes
-to stdout. A _template.md in the folder of the type replaces the text below the frontmatter.
+Markdown file here mentions. Files in other branches count only by their names. Nothing is fetched,
+staged or overwritten. Only the path of the new file goes to stdout. A _template.md in the folder of
+the type replaces the text below the frontmatter.
 
 Exit codes: 0 the record was written, perhaps with warnings on stderr, 2 wrong usage, a mistake in
 loadline.toml, or a failure.";
@@ -192,8 +194,8 @@ struct Failure {
     line: Option<usize>,
 }
 
-/// What a command prints, and its exit code.
-type Outcome = Result<(String, u8), Failure>;
+/// What a command still has to print, if anything, and its exit code.
+type Outcome = Result<(Option<String>, u8), Failure>;
 
 fn main() -> ExitCode {
     let (json, outcome) = match Cli::parse().command {
@@ -238,7 +240,7 @@ fn main() -> ExitCode {
         }
     };
     let (output, code) = match outcome {
-        Ok((output, code)) => (Some(output), code),
+        Ok(done) => done,
         Err(failure) => {
             print_error(&failure.message);
             let output = json.then(|| failure.to_json().to_string());
@@ -264,7 +266,8 @@ fn check(strict: bool, json: bool) -> Outcome {
     } else {
         report.to_string()
     };
-    Ok((output, if report.passed() { 0 } else { PROBLEMS_FOUND }))
+    let code = if report.passed() { 0 } else { PROBLEMS_FOUND };
+    Ok((Some(output), code))
 }
 
 fn find_context(question: &Question, limit: usize, json: bool) -> Outcome {
@@ -277,10 +280,12 @@ fn find_context(question: &Question, limit: usize, json: bool) -> Outcome {
     } else {
         context.to_text(limit)
     };
-    Ok((output, 0))
+    Ok((Some(output), 0))
 }
 
-/// Runs a command that writes, and prints what is not its result to stderr.
+/// Runs a command that writes, and prints its result, and all else to stderr. If the
+/// result cannot be printed, it goes to stderr too, so that nobody makes the change
+/// again.
 fn change(work: impl FnOnce(&Repo, &Config, &Records) -> Result<Written, String>) -> Outcome {
     let repo = Repo::discover()?;
     let config = Config::load(&repo)?;
@@ -289,7 +294,13 @@ fn change(work: impl FnOnce(&Repo, &Config, &Records) -> Result<Written, String>
     for note in notes {
         let _ = writeln!(io::stderr(), "{note}");
     }
-    Ok((output, 0))
+    write_to_stdout(&output).map_err(|error| {
+        format!(
+            "the change was made, so do not run this again, but its result could not be written \
+             to stdout: {error}. It is:\n{output}"
+        )
+    })?;
+    Ok((None, 0))
 }
 
 impl Failure {
@@ -337,11 +348,16 @@ fn print_error(message: &str) {
 /// Writes to stdout. Unlike `println!`, it does not panic if the reader has
 /// gone away, as in `loadline check | head -0`.
 fn print(output: &str) -> Result<(), String> {
-    let mut stdout = io::stdout().lock();
-    match writeln!(stdout, "{output}").and_then(|()| stdout.flush()) {
+    match write_to_stdout(output) {
         Err(error) if error.kind() != io::ErrorKind::BrokenPipe => Err(format!(
             "could not write the report: {error}. Check where the output is being sent."
         )),
         _ => Ok(()),
     }
+}
+
+fn write_to_stdout(output: &str) -> io::Result<()> {
+    let mut stdout = io::stdout().lock();
+    writeln!(stdout, "{output}")?;
+    stdout.flush()
 }

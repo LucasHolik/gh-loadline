@@ -7,12 +7,15 @@ use std::path::Path;
 use std::process::Stdio;
 use std::thread;
 
-use super::{DiscoverError, Repo, git, is_absent, lines, run_git};
+use super::{DiscoverError, MAX_SIZE, Repo, git, is_absent, lines, run_git};
 use crate::text::{list_in_words, printable};
 
 /// How often Git may stop at an object that it lacks and be started again. Some
 /// versions do so in a partial clone, and starting it is slow.
 const MOST_STARTS: usize = 20;
+/// How many folders below the one asked about may be in each other. Git is started
+/// once for each level, and a branch from a stranger can have any number of them.
+const MOST_LEVELS: usize = 50;
 
 /// The names of files in a folder and those below it.
 #[derive(Default)]
@@ -27,7 +30,7 @@ pub struct Names {
 
 /// Folders to look at next, by the object that holds each: how many parts of the
 /// path have been followed, and the branches that have it, by their position.
-type Folders = HashMap<(String, usize), Vec<usize>>;
+type Folders = HashMap<(String, usize), HashSet<usize>>;
 
 /// The names of branches, and the last commit of each with their positions.
 type Branches = (Vec<String>, HashMap<String, Vec<usize>>);
@@ -79,9 +82,12 @@ impl Names {
         let mut seen = HashSet::new();
         let mut next: Folders = commits
             .into_iter()
-            .map(|(commit, own)| ((format!("{commit}^{{tree}}"), 0), own))
+            .map(|(commit, own)| ((format!("{commit}^{{tree}}"), 0), HashSet::from_iter(own)))
             .collect();
-        while !next.is_empty() {
+        for _ in 0..=parts.len() + MOST_LEVELS {
+            if next.is_empty() {
+                break;
+            }
             let folders: Vec<_> = std::mem::take(&mut next).into_iter().collect();
             let questions: Vec<_> = folders.iter().map(|((tree, _), _)| &**tree).collect();
             read_trees(&questions, |index, tree| {
@@ -113,6 +119,17 @@ impl Names {
             })
             .map_err(|error| DiscoverError::Io("run Git", error))?;
             seen.extend(next.keys().cloned());
+        }
+        let mut too_deep: Vec<_> = next.into_values().flatten().collect();
+        if !too_deep.is_empty() {
+            too_deep.sort_unstable();
+            too_deep.dedup();
+            self.gaps.push(format!(
+                "Some folders in {} are more than {MOST_LEVELS} deep in {}, and were not looked at, \
+                 so a record there may have this ID too.",
+                printable(folder),
+                list_in_words(&too_deep, |&index| printable(&branches[index]))
+            ));
         }
         let mut unreadable: Vec<_> = unreadable.into_iter().collect();
         unreadable.sort_unstable();
@@ -260,7 +277,8 @@ fn read_until_git_stops(
 }
 
 /// Reads one answer: a line, and what the object holds if there is one. Nothing if
-/// Git has stopped.
+/// Git has stopped, or must be stopped because the object is not a folder, whatever
+/// the one above it says, or is larger than any file that Loadline reads.
 fn read_answer(answers: &mut impl BufRead) -> Option<Option<Tree>> {
     let mut line = Vec::new();
     answers.read_until(b'\n', &mut line).ok()?;
@@ -272,6 +290,9 @@ fn read_answer(answers: &mut impl BufRead) -> Option<Option<Tree>> {
         return Some(None);
     };
     let size: u64 = size.parse().ok()?;
+    if kind != "tree" || size > MAX_SIZE {
+        return None;
+    }
     let mut contents = Vec::new();
     // It ends with a new line.
     answers.take(size + 1).read_to_end(&mut contents).ok()?;
@@ -279,8 +300,35 @@ fn read_answer(answers: &mut impl BufRead) -> Option<Option<Tree>> {
         return None;
     }
     contents.pop();
-    Some((kind == "tree").then_some(Tree {
+    Some(Some(Tree {
         contents,
         hash_length: object.len() / 2,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct MustNotBeRead;
+
+    impl Read for MustNotBeRead {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            panic!("this was read");
+        }
+    }
+
+    /// A folder in a branch may lead to an object of any kind and size.
+    #[test]
+    fn only_a_folder_of_a_sensible_size_is_read() {
+        let too_large = format!("{} tree {}\n", "0".repeat(40), MAX_SIZE + 1);
+        let blob = format!("{} blob 100\n", "0".repeat(40));
+        for header in [too_large, blob] {
+            let mut answers = BufReader::new(header.as_bytes().chain(MustNotBeRead));
+            assert!(read_answer(&mut answers).is_none(), "{header}");
+        }
+        let small = format!("{} tree 2\nab\n", "0".repeat(40));
+        let tree = read_answer(&mut small.as_bytes()).unwrap().unwrap();
+        assert_eq!(tree.contents, b"ab");
+    }
 }

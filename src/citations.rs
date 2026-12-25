@@ -28,6 +28,14 @@ pub struct Citation {
     pub times: usize,
 }
 
+/// An ID that a text uses in any way, once for each place.
+pub struct Use<'t> {
+    pub id: &'t str,
+    pub line: usize,
+    /// Whether it would only be an example with backticks around it.
+    pub can_be_code: bool,
+}
+
 impl<'r> Citations<'r> {
     pub fn new(records: &'r Records) -> Self {
         Self::with_prefixes(records, records.prefixes())
@@ -105,21 +113,25 @@ impl<'r> Citations<'r> {
         places.map(|(place, _)| place).collect()
     }
 
-    /// Every ID that a text uses in any way, with its line, so that none of them is
-    /// given to a new record. Unlike for `in_text`, this includes the frontmatter
+    /// Every ID that a text uses in any way, so that none of them is given to a new
+    /// record. Unlike for `in_text`, this includes the frontmatter
     /// and own ID of a record, links to files, and code in a heading, which a log may
     /// have for each entry. Other code and web addresses do not count.
-    pub fn in_use<'t>(&self, path: &FilePath, text: &'t str) -> Vec<(&'t str, usize)> {
+    pub fn in_use<'t>(&self, path: &FilePath, text: &'t str) -> Vec<Use<'t>> {
         let mut ids = self.ids(text, 0).peekable();
         let is_markdown = path.is_markdown() && ids.peek().is_some();
         let markdown = is_markdown.then(|| Markdown::parse(text));
         let links = markdown.as_ref().map_or(&[][..], |own| &own.links);
         let linked = self.in_links(links, |link, _| link.destination.contains("://"));
+        let start = body_start(text);
         let mut words = Words::new(text);
         let mut urls = Urls::new(text);
         let mut lines = Lines::new(text);
         let mut found = Vec::new();
         for (place, id) in ids {
+            let can_be_code = markdown.as_ref().is_some_and(|markdown| {
+                place >= start && !markdown.is_heading(place) && !markdown.is_destination(place)
+            });
             let is_code = markdown.as_ref().is_some_and(|markdown| {
                 (markdown.is_code(place) || words.is_in_backticks(place, markdown))
                     && !markdown.is_heading(place)
@@ -127,7 +139,11 @@ impl<'r> Citations<'r> {
             let is_elsewhere =
                 linked.get(id).is_some_and(|links| holds(links, place)) || urls.hold(place);
             if !is_code && !is_elsewhere {
-                found.push((id, lines.at(place)));
+                found.push(Use {
+                    id,
+                    line: lines.at(place),
+                    can_be_code,
+                });
             }
         }
         found

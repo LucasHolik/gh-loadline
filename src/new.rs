@@ -1,14 +1,17 @@
 //! The `new` command: writes a record with the next free ID.
 
+use std::cell::Cell;
+use std::iter;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::config::{Config, Group, RecordType};
 use crate::findings::{Finding, Kind};
-use crate::frontmatter::{self, Content};
-use crate::next_id;
+use crate::frontmatter::{self, Content, Document, Field};
+use crate::next_id::{self, Mention};
 use crate::patterns::{self, Mistake, Patterns};
 use crate::records::{Record, Records, SUPERSEDED};
+use crate::references;
 use crate::repo::{Change, FilePath, ReadError, Repo};
 use crate::text::{count, excerpt, is_unsafe, list_at_most, list_in_words, nearest, printable};
 use crate::writing::{self, Target, Written};
@@ -50,16 +53,8 @@ pub fn create(
     let own_type = find_type(config, &request.record_type)?;
     let title = clean_title(&request.title)?;
     let status = choose_status(own_type, request)?;
-    let mut paths = Vec::new();
-    let mut unmatched = Vec::new();
-    for path in &request.paths {
-        if paths.contains(path) {
-            continue;
-        }
-        if let Some(meant) = review_pattern(repo, path)? {
-            unmatched.push((path, meant));
-        }
-        paths.push(path.clone());
+    for pattern in &request.paths {
+        check_pattern(repo, pattern)?;
     }
     let mut supersedes: Vec<String> = Vec::new();
     let mut replaced = Vec::new();
@@ -69,9 +64,10 @@ pub fn create(
             supersedes.push(id.clone());
         }
     }
-    let (body, mut notes) = find_body(repo, own_type)?;
+    let template = find_template(repo, own_type, status)?;
 
     let next = next_id::find(repo, records, own_type)?;
+    let (paths, path_notes) = choose_paths(request, &replaced, &next.id);
     let date = today();
     let mut fields = vec![
         ("id", Content::Text(&next.id)),
@@ -81,7 +77,7 @@ pub fn create(
     fields.extend(date.as_deref().map(|date| ("date", Content::Date(date))));
     fields.push(("paths", Content::List(&paths)));
     fields.push(("supersedes", Content::List(&supersedes)));
-    let text = frontmatter::write(&fields, &body).map_err(|name| {
+    let text = frontmatter::write(&fields, &template.body).map_err(|name| {
         format!(
             "the {name} has something that YAML cannot hold, such as an unusual character. Write \
              it without that. Nothing was changed."
@@ -103,20 +99,28 @@ pub fn create(
             new: old.changed.as_deref()?,
         })
     }));
-
-    let exact = path.exact();
-    let is_known = |finding: &Finding| {
-        finding.kind() == Kind::PatternMatchesNothing
-            && finding.path() == Some(&*exact)
-            && !unmatched.is_empty()
-    };
     let target = Target {
         id: &next.id,
         path: &path,
         old_path: None,
     };
+    // An entry of a log looks like a citation of nothing once a record has its prefix.
+    let is_warning = Cell::new(false);
+    let is_known = |finding: &Finding| {
+        let follows = next.follows.as_ref();
+        let is_it = finding.kind() == Kind::CitationMissingElsewhere
+            && follows.is_some_and(|mention| is_about(finding.message(), mention));
+        is_warning.set(is_warning.get() || is_it);
+        is_it
+    };
     let found = writing::write((repo, config, records), &target, &changes, is_known)?;
 
+    let mut notes = template.notes;
+    notes.extend(next.follows.as_ref().and_then(|mention| {
+        // An error says enough, and that there is something to do.
+        let is_error = found.iter().any(|note| is_about(note, mention));
+        (!is_error).then(|| explain_mention(mention, is_warning.get(), &path))
+    }));
     notes.extend(next.notes);
     for old in replaced.iter().filter(|old| old.changed.is_none()) {
         notes.push(format!(
@@ -125,29 +129,116 @@ pub fn create(
             old.record.id, next.id
         ));
     }
-    for (pattern, meant) in unmatched {
-        let fails = if config.record_limit().is_some() {
-            " Until one does, `loadline check` fails."
-        } else {
-            ""
-        };
-        let meant = meant.map(|meant| {
-            format!(
-                " If you meant \"{}\", correct it in {path}.",
-                printable(&meant)
-            )
-        });
-        notes.push(format!(
-            "warning: no file matches \"{}\" yet.{fails}{}",
-            excerpt(pattern),
-            meant.unwrap_or_default()
-        ));
-    }
+    notes.extend(path_notes);
+    let hints = explain_unmatched(repo, config, &paths, &path, &found);
     notes.extend(found);
+    notes.extend(hints);
     Ok(Written {
         output: path.to_string(),
         notes,
     })
+}
+
+/// Whether text has a finding about this mention.
+fn is_about(text: &str, mention: &Mention) -> bool {
+    let start = format!(
+        "{}:{}: this cites {}",
+        mention.path, mention.line, mention.id
+    );
+    let mut found = text.split(&start).skip(1);
+    // It may be the start of a longer ID.
+    found.any(|rest| !rest.starts_with(|next: char| next.is_ascii_digit()))
+}
+
+/// Explains why the ID of a new record follows a mention.
+fn explain_mention(mention: &Mention, is_warning: bool, path: &FilePath) -> String {
+    let mut note = mention.explain();
+    if is_warning {
+        note.push_str(" `loadline check` warns about it all the same.");
+    }
+    if mention.can_be_code {
+        note.push_str(&format!(
+            " If it does not mean a record, put backticks around it wherever a Markdown file has \
+             it, delete {path} and run this command again."
+        ));
+    }
+    note
+}
+
+/// Finds the patterns for a new record: those that were given, or else those of the
+/// records that it replaces, which would apply to nothing otherwise.
+fn choose_paths(request: &Request, replaced: &[Old], id: &str) -> (Vec<String>, Vec<String>) {
+    let mut paths: Vec<String> = Vec::new();
+    let mut notes = Vec::new();
+    let mut add = |pattern: &String| {
+        if !paths.contains(pattern) {
+            paths.push(pattern.clone());
+        }
+    };
+    if !request.paths.is_empty() {
+        request.paths.iter().for_each(add);
+        return (paths, notes);
+    }
+    let mut from = Vec::new();
+    for Old { record, .. } in replaced {
+        for pattern in &record.paths {
+            match patterns::check(&pattern.text) {
+                Ok(()) => {
+                    add(&pattern.text);
+                    if from.last() != Some(&&record.id) {
+                        from.push(&record.id);
+                    }
+                }
+                Err(Mistake { problem, next_step }) => notes.push(format!(
+                    "warning: {id} does not take over \"{}\" from {}, because it {problem} {}",
+                    excerpt(&pattern.text),
+                    record.id,
+                    printable(&next_step)
+                )),
+            }
+        }
+    }
+    if !paths.is_empty() {
+        notes.push(format!(
+            "note: {id} takes over the `paths` of {}: {}.",
+            list_in_words(&from, |id| (*id).clone()),
+            list_at_most(MOST_NAMED, &paths, |path| format!("\"{}\"", excerpt(path)))
+        ));
+    }
+    (paths, notes)
+}
+
+/// Says which patterns of a new record match nothing, now that it is written, unless
+/// `found` does, and what they may have meant.
+fn explain_unmatched(
+    repo: &Repo,
+    config: &Config,
+    paths: &[String],
+    path: &FilePath,
+    found: &[String],
+) -> Vec<String> {
+    let mut notes = Vec::new();
+    for pattern in paths {
+        // The record itself is a file too.
+        let is_own = Patterns::new([&**pattern]).is_ok_and(|own| !own.matching(path).is_empty());
+        if is_own || matches_a_file(repo, pattern) {
+            continue;
+        }
+        let shown = excerpt(pattern);
+        let meant = suggest(repo, pattern).map(|meant| format!("\"{}\"", printable(&meant)));
+        let meant = meant.filter(|meant| !found.iter().any(|note| note.contains(meant)));
+        let hint = meant.map(|meant| format!(" If you meant {meant}, correct it in {path}."));
+        // The check explains why, where it looks at records.
+        if config.record_limit().is_none() {
+            notes.push(format!(
+                "warning: no file that Git lists matches \"{shown}\" yet.{}",
+                hint.unwrap_or_default()
+            ));
+        } else if let Some(hint) = hint {
+            notes.push(format!("note: \"{shown}\" matches no file.{hint}"));
+        }
+    }
+    notes
 }
 
 fn find_type<'c>(config: &'c Config, name: &str) -> Result<&'c RecordType, String> {
@@ -276,6 +367,9 @@ fn supersede<'r>(
             let mut ids = records.all().iter().map(|own| own.id.as_str());
             let meant = ids.find(|own| is_same_number(own, id));
             let next_step = match meant {
+                _ if id.contains([',', ' ']) => "Repeat the option for each one, as in \
+                                                 `--supersedes D-001 --supersedes D-002`."
+                    .to_owned(),
                 Some(meant) => format!("Did you mean {meant}?"),
                 None => "Correct the ID after --supersedes.".to_owned(),
             };
@@ -305,10 +399,7 @@ fn supersede<'r>(
             old_type.name
         ));
     }
-    let contents = repo.read(&record.file).map_err(|error| {
-        let (reason, next_step) = error.explain();
-        format!("{} cannot be read: {reason}. {next_step}", record.file)
-    })?;
+    let contents = writing::read(repo, &record.file)?;
     if record.status == SUPERSEDED {
         let all = records.all().iter();
         let newer: Vec<_> = all
@@ -353,42 +444,43 @@ fn is_same_number(id: &str, typed: &str) -> bool {
         && number.trim_start_matches('0') == typed.trim_start_matches('0')
 }
 
-/// Checks a pattern for `paths`. One that would never match a file as it is written
-/// is an error. One that matches nothing yet gives what may have been meant, if
-/// anything.
-fn review_pattern(repo: &Repo, typed: &str) -> Result<Option<Option<String>>, String> {
-    let matches = |pattern: &str| {
-        patterns::check(pattern).is_ok()
-            && Patterns::new([pattern]).is_ok_and(|own| {
-                let mut files = repo.files().iter().chain(repo.left_out());
-                files.any(|file| !own.matching(file).is_empty())
-            })
-    };
+/// Refuses a pattern for `paths` that would never match a file as it is written.
+fn check_pattern(repo: &Repo, typed: &str) -> Result<(), String> {
     let shown = excerpt(typed);
     if let Err(Mistake { problem, next_step }) = patterns::check(typed) {
-        let next_step = match suggest(repo, typed, matches) {
+        let next_step = match suggest(repo, typed) {
             Some(meant) => format!("Did you mean \"{}\"?", printable(&meant)),
             None => printable(&next_step),
         };
         return Err(format!("\"{shown}\" after --path {problem} {next_step}"));
     }
-    if matches(typed) {
-        return Ok(None);
+    if patterns::is_glob(typed) || matches_a_file(repo, typed) {
+        return Ok(());
     }
-    let is_folder = !patterns::is_glob(typed) && matches!(repo.locate_folder(typed), Ok(Some(_)));
-    if is_folder {
-        return Err(format!(
-            "\"{shown}\" after --path is a folder, and only files count. Write \"{}/**\" for every \
-             file in it.",
-            printable(typed)
-        ));
-    }
-    Ok(Some(suggest(repo, typed, matches)))
+    let Ok(Some(folder)) = repo.locate_folder(typed) else {
+        return Ok(());
+    };
+    let inside = patterns::join(&folder.exact(), "**");
+    let next_step = if matches_a_file(repo, &inside) {
+        format!("Write \"{}\" for every file in it.", printable(&inside))
+    } else {
+        "Git lists none in it, perhaps because it ignores them, so name something that Git lists."
+            .to_owned()
+    };
+    Err(format!(
+        "\"{shown}\" after --path is a folder, and only files count. {next_step}"
+    ))
+}
+
+/// Whether a pattern can be used, and matches a file that Git lists.
+fn matches_a_file(repo: &Repo, pattern: &str) -> bool {
+    let matched = |pattern| references::matched(repo, iter::once(pattern));
+    patterns::check(pattern).is_ok() && matched(pattern).is_ok_and(|found| !found.is_empty())
 }
 
 /// Finds a pattern that matches something, if a path was typed from the current
 /// folder, in full, with backslashes, or as a folder.
-fn suggest(repo: &Repo, typed: &str, matches: impl Fn(&str) -> bool) -> Option<String> {
+fn suggest(repo: &Repo, typed: &str) -> Option<String> {
     let slashed = typed.replace('\\', "/");
     if slashed.trim().is_empty() {
         return None;
@@ -407,26 +499,24 @@ fn suggest(repo: &Repo, typed: &str, matches: impl Fn(&str) -> bool) -> Option<S
         } else {
             rest
         };
-        join(&asked.path.exact(), rest)
+        patterns::join(&asked.path.exact(), rest)
     });
-    let from_the_top = join(start.trim_start_matches("./"), rest);
+    let from_the_top = patterns::join(start.trim_start_matches("./"), rest);
     let candidates = from_here.into_iter().chain([from_the_top]);
     let mut candidates = candidates.filter(|meant| meant != typed);
-    candidates.find(|meant| matches(meant))
+    candidates.find(|meant| matches_a_file(repo, meant))
 }
 
-fn join(start: &str, rest: &str) -> String {
-    let slash = if start.is_empty() || rest.is_empty() {
-        ""
-    } else {
-        "/"
-    };
-    format!("{start}{slash}{rest}")
+/// What a new record has below its frontmatter.
+struct Template {
+    body: String,
+    /// What was not used. Each is one line that is safe to print.
+    notes: Vec<String>,
 }
 
-/// Finds the text for a new record: the template of the type without its own
-/// frontmatter, or a line that says what to write.
-fn find_body(repo: &Repo, own_type: &RecordType) -> Result<(String, Vec<String>), String> {
+/// Finds the text for a new record with this status: the template of the type without
+/// its own frontmatter, or a line that says what to write.
+fn find_template(repo: &Repo, own_type: &RecordType, status: &str) -> Result<Template, String> {
     let path = format!("{}/{TEMPLATE}", own_type.folder);
     let path = FilePath::from_the_top(Path::new(&path));
     let cannot = |reason: &str, next_step: &str| {
@@ -434,18 +524,19 @@ fn find_body(repo: &Repo, own_type: &RecordType) -> Result<(String, Vec<String>)
             "the template {path} cannot be used: {reason}. {next_step}"
         ))
     };
+    let mut notes = Vec::new();
     let is_folder = matches!(repo.locate_folder(&own_type.folder), Ok(Some(_)));
     let contents = match repo.read(&path) {
         Ok(contents) => contents,
         // If something is wrong with the folder, writing to it says so.
         Err(error) if matches!(error, ReadError::Missing) || !is_folder => {
-            let mut notes = Vec::new();
             if repo.left_out().contains(&path) {
                 notes.push(format!(
                     "warning: {path} was not used, because a sparse checkout left it out."
                 ));
             }
-            return Ok((default_body(&own_type.name).to_owned(), notes));
+            let body = default_body(&own_type.name).to_owned();
+            return Ok(Template { body, notes });
         }
         Err(error) => {
             let (reason, next_step) = error.explain();
@@ -455,17 +546,57 @@ fn find_body(repo: &Repo, own_type: &RecordType) -> Result<(String, Vec<String>)
     let Ok(text) = String::from_utf8(contents) else {
         return cannot("it is not valid UTF-8", "Save it as UTF-8.");
     };
-    let body = match frontmatter::split(&text) {
-        Some(document) if document.body_start().is_none() => {
-            return cannot(
-                "its frontmatter never ends",
-                "Add a line `---` after the last field.",
-            );
-        }
-        Some(document) => document.body(),
-        None => text.strip_prefix('\u{feff}').unwrap_or(&text),
+    let body =
+        match frontmatter::split(&text) {
+            Some(document) if document.body_start().is_none() => {
+                return cannot(
+                    "its frontmatter never ends",
+                    "Add a line `---` after the last field.",
+                );
+            }
+            Some(document) => {
+                notes.extend(explain_unused(&document, own_type, status).map(|unused| {
+                    format!("note: only the text of {path} is used, and not {unused}")
+                }));
+                document.body()
+            }
+            None => text.strip_prefix('\u{feff}').unwrap_or(&text),
+        };
+    let body = body.to_owned();
+    Ok(Template { body, notes })
+}
+
+/// Names the fields of a template that say something which a new record with this
+/// status lacks, if there are any.
+fn explain_unused(document: &Document, own_type: &RecordType, status: &str) -> Option<String> {
+    let Ok(fields) = document.fields() else {
+        return Some("its frontmatter, which is not valid.".to_owned());
     };
-    Ok((body.to_owned(), Vec::new()))
+    // One that `new` writes is often there only to show its form.
+    let says_more = |Field { name, node, .. }: &Field| match name.as_str() {
+        "id" | "title" | "date" => false,
+        "status" => node
+            .texts()
+            .any(|own| own != status && own_type.group_of(own).is_some()),
+        "paths" => node.texts().any(|own| {
+            let is_example = own.contains(['<', '>']) || !own.contains(char::is_alphanumeric);
+            patterns::check(own).is_ok() && !is_example
+        }),
+        "supersedes" => node
+            .texts()
+            .any(|own| own.contains(|digit| ('1'..='9').contains(&digit))),
+        _ => true,
+    };
+    let unused: Vec<_> = fields.iter().filter(|own| says_more(own)).collect();
+    (!unused.is_empty()).then(|| {
+        format!(
+            "what its frontmatter says about {}. Add that to the new file if it needs it.",
+            list_at_most(MOST_NAMED, &unused, |own| format!(
+                "`{}`",
+                excerpt(&own.name)
+            ))
+        )
+    })
 }
 
 /// Says what to write. In a comment, so that nobody takes it for what was decided.
@@ -479,18 +610,15 @@ fn default_body(type_name: &str) -> &'static str {
 }
 
 /// Turns a title into part of a file name: its letters and digits in lower case,
-/// with one hyphen between words. This has nothing that Windows reserves.
+/// with one hyphen in place of spaces, punctuation and symbols. This has nothing that
+/// Windows reserves.
 fn slug(title: &str) -> String {
     let mut slug = String::new();
     for letter in title.chars().flat_map(char::to_lowercase) {
-        // Accents that are characters of their own, because macOS and Git may join
-        // them to the letter before, which would change the name.
-        if ('\u{300}'..='\u{36f}').contains(&letter) {
-            continue;
-        }
-        if letter.is_alphanumeric() {
+        let in_word = !slug.is_empty() && !slug.ends_with('-');
+        if letter.is_alphanumeric() || in_word && is_spelling(letter) {
             slug.push(letter);
-        } else if !slug.is_empty() && !slug.ends_with('-') {
+        } else if in_word && !is_mark(letter) {
             slug.push('-');
         }
     }
@@ -511,6 +639,26 @@ fn slug(title: &str) -> String {
         slug = &slug[..if is_whole { end } else { last.unwrap_or(end) }];
     }
     slug.trim_end_matches('-').to_owned()
+}
+
+/// Whether a character only changes the one before it, or cannot be seen, such as a
+/// combining accent or a joiner. It never separates words.
+fn is_mark(letter: char) -> bool {
+    // This escapes just those, apart from quotes, backslashes and white space.
+    !letter.is_ascii() && !letter.is_whitespace() && letter.escape_debug().len() > 1
+}
+
+/// Whether a mark is needed to spell words in the scripts from Devanagari to Khmer,
+/// such as the virama in Hindi and the tone marks of Thai.
+///
+/// Other marks are left out, and so is the dot below of Hindi and its relatives,
+/// because macOS and Git may join them to the letter before, which would change the
+/// name.
+fn is_spelling(letter: char) -> bool {
+    const DOTS_BELOW: [char; 6] = [
+        '\u{93c}', '\u{9bc}', '\u{a3c}', '\u{abc}', '\u{b3c}', '\u{cbc}',
+    ];
+    ('\u{900}'..='\u{17ff}').contains(&letter) && is_mark(letter) && !DOTS_BELOW.contains(&letter)
 }
 
 /// The date in UTC as `YYYY-MM-DD`, or nothing if the clock is far wrong.
@@ -585,6 +733,19 @@ mod tests {
             ("Zoe\u{308}", "zoe"),
             ("İstanbul ẞ", "istanbul-ß"),
             ("日本語 テスト", "日本語-テスト"),
+            // Marks that belong to a letter do not end the word.
+            ("Cafe\u{301} au lait", "cafe-au-lait"),
+            ("हिन्दी में लिखें", "हिन्दी-में-लिखें"),
+            ("ज़रूरी, सत्र", "जरूरी-सत्र"),
+            ("ที่นี่ น้ำ", "ที่นี่-น้ำ"),
+            ("ភាសាខ្មែរ", "ភាសាខ្មែរ"),
+            // Neither do characters that nobody sees.
+            ("می\u{200c}خواهم بروم", "میخواهم-بروم"),
+            ("co\u{ad}operate \u{feff}x", "cooperate-x"),
+            // Nothing goes without a letter.
+            ("\u{94d} x \u{e48}y", "x-y"),
+            ("I ❤\u{fe0f} C\u{20e3}", "i-c"),
+            ("a—b…c“d”e।f、g€h", "a-b-c-d-e-f-g-h"),
             ("snake_case", "snake-case"),
             ("🚢", ""),
             ("...", ""),

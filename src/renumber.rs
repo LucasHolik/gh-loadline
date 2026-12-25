@@ -45,6 +45,7 @@ pub fn renumber(
         ));
     }
 
+    let old = writing::read(repo, old_path)?;
     let prefix = id.split('-').next().unwrap_or_default();
     let mut types = config.record_types().iter();
     let own_type = types
@@ -55,10 +56,6 @@ pub fn renumber(
         .as_ref()
         .with_file_name(format!("{}{name}", next.id));
     let new_path = FilePath::from_the_top(&new_path);
-    let old = repo.read(old_path).map_err(|error| {
-        let (reason, next_step) = error.explain();
-        format!("{old_path} cannot be read: {reason}. {next_step}")
-    })?;
     let new = frontmatter::replace_text(&old, "id", &next.id).ok_or_else(|| {
         format!(
             "the ID in {old_path} cannot be changed without changing anything else. Write it as \
@@ -89,7 +86,8 @@ pub fn renumber(
     };
     let found = writing::write((repo, config, records), &target, &[change], is_known)?;
 
-    let mut notes = next.notes;
+    let mut notes: Vec<_> = next.follows.iter().map(|own| own.explain()).collect();
+    notes.extend(next.notes);
     notes.extend(mentions.explain_unsearched());
     notes.extend(found);
     Ok(Written {

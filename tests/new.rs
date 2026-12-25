@@ -269,6 +269,26 @@ mod titles {
         assert_eq!(super::titles(&sandbox, &repo), expected);
     }
 
+    /// Some systems change how a name is written. Then Git would list another one.
+    #[test]
+    fn marks_in_a_name_are_safe_on_every_system() {
+        let sandbox = Sandbox::new();
+        let repo = repo_with(&sandbox, &[]);
+        for (number, (title, name)) in [
+            ("हिन्दी में ज़रूरी", "हिन्दी-में-जरूरी"),
+            ("ที่นี่ น้ำ", "ที่นี่-น้ำ"),
+            ("می\u{200c}خواهم", "میخواهم"),
+            ("Cafe\u{301} x", "cafe-x"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path = created(&new(&sandbox, &repo, &["bug", title, "--path=**"]));
+            assert_eq!(path, format!("docs/bugs/B-00{}-{name}.md", number + 1));
+        }
+        assert_check_passes(&sandbox, &repo);
+    }
+
     #[test]
     fn a_title_that_cannot_be_one_is_refused() {
         let sandbox = Sandbox::new();
@@ -379,6 +399,16 @@ mod ids {
                 &["note: the ID follows D-031, which docs/decisions.md:2 mentions"],
             );
         }
+        // Up to six digits. More are probably a date.
+        for (mentioned, expected) in [
+            ("D-73712", "D-73713"),
+            ("D-737123", "D-737124"),
+            ("D-7371234", "D-001"),
+        ] {
+            let run = next(&[("docs/decisions.md", mentioned)]);
+            let expected = format!("docs/decisions/{expected}-x.md");
+            assert_eq!(created_with_notes(&run), expected);
+        }
         // Nothing to say if a record is higher.
         let run = next(&[
             ("docs/decisions.md", "D-031"),
@@ -398,10 +428,64 @@ mod ids {
             ("a.md", "XD-031 E-031"),
             ("a.md", "D-031\0"),
             ("docs/decisions/_template.md", "Such as `D-031`"),
+            // A template of another type, because its own is copied.
+            ("docs/bugs/_template.md", "## D-031. Title\n\nSee D-032."),
         ] {
             let run = next(&[(path, text)]);
             assert_eq!(created(&run), "docs/decisions/D-001-x.md", "{text}");
         }
+    }
+
+    /// `check` would warn about the same word, so its finding is not repeated.
+    #[test]
+    fn a_mention_that_the_id_follows_is_explained_once() {
+        let run = next(&[("a.md", "Boeing D-737")]);
+        assert_eq!(created_with_notes(&run), "docs/decisions/D-738-x.md");
+        let log = "note: the ID follows D-737, which a.md:1 mentions, although no record has it. \
+                   That is probably an entry of a log, and then there is nothing to do.";
+        let warned = " `loadline check` warns about it all the same.";
+        let redo = " If it does not mean a record, put backticks around it wherever a Markdown \
+                    file has it, delete docs/decisions/D-738-x.md and run this command again.\n";
+        assert_eq!(run.stderr, format!("{log}{warned}{redo}"));
+
+        // What else it finds is still said, even on the same line.
+        let run = next(&[("a.md", "D-737 D-736 D-73712345")]);
+        assert_says(
+            &run,
+            &["cites D-736,", "cites D-73712345,", redo.trim_end()],
+        );
+        assert!(!run.stderr.contains("cites D-737,"), "{run:#?}");
+
+        // Here the check fails, so there is something to do.
+        let run = next(&[("AGENTS.md", "Boeing D-737")]);
+        assert_says(&run, &["error: AGENTS.md:1: this cites D-737,"]);
+        assert!(!run.stderr.contains("nothing to do"), "{run:#?}");
+
+        // Backticks would change nothing, or not enough.
+        for text in [
+            "# D-737\n",
+            "---\nx: D-737\n---\n",
+            "[x](D-737-x.md)",
+            "D-737\n\n# D-737\n",
+        ] {
+            let run = next(&[("a.md", text)]);
+            assert_eq!(created_with_notes(&run), "docs/decisions/D-738-x.md");
+            assert_says(&run, &["there is nothing to do."]);
+            assert!(!run.stderr.contains("backticks"), "{run:#?}");
+        }
+    }
+
+    #[test]
+    fn the_advice_about_a_mention_works() {
+        let sandbox = Sandbox::new();
+        let repo = repo_with(&sandbox, &[("a.md", "D-737"), ("b.md", "(D-737)")]);
+        let path = created_with_notes(&new(&sandbox, &repo, &["decision", "x"]));
+        write(&repo, "a.md", "`D-737`");
+        write(&repo, "b.md", "(`D-737`)");
+        fs::remove_file(repo.join(path)).unwrap();
+        let path = created(&new(&sandbox, &repo, &["decision", "x"]));
+        assert_eq!(path, "docs/decisions/D-001-x.md");
+        assert_check_passes(&sandbox, &repo);
     }
 
     /// It has too many digits to be the last of a series that people count.
@@ -619,6 +703,86 @@ mod branches {
         );
     }
 
+    /// Writes a folder as Git stores it, and returns its hash. Each entry has a mode,
+    /// a name and a hash, whatever that is of.
+    fn write_tree(sandbox: &Sandbox, repo: &Path, entries: &[(&str, &str, &str)]) -> String {
+        let mut contents = Vec::new();
+        for (mode, name, hash) in entries {
+            contents.extend(format!("{mode} {name}\0").bytes());
+            let digits = (0..hash.len()).step_by(2);
+            contents.extend(digits.map(|at| u8::from_str_radix(&hash[at..at + 2], 16).unwrap()));
+        }
+        write(&sandbox.path(""), "tree", contents);
+        let file = sandbox.path("tree").display().to_string();
+        sandbox.git(repo, &["hash-object", "-t", "tree", "-w", &file])
+    }
+
+    /// Makes a branch with one commit that has this as `docs/decisions`.
+    fn branch_with(sandbox: &Sandbox, repo: &Path, branch: &str, decisions: &str) {
+        let docs = write_tree(sandbox, repo, &[("40000", "decisions", decisions)]);
+        let top = write_tree(sandbox, repo, &[("40000", "docs", &docs)]);
+        let identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+        let commit = ["commit-tree", "-m", "Test", &top];
+        let commit = sandbox.git(repo, &[&identity[..], &commit[..]].concat());
+        sandbox.git(repo, &["branch", branch, &commit]);
+    }
+
+    /// A few small objects can stand for any number of folders.
+    #[test]
+    fn folders_that_repeat_the_same_folder_are_read_once() {
+        let sandbox = Sandbox::new();
+        let repo = repo_with_commit(&sandbox);
+        let file = sandbox.git(&repo, &["hash-object", "-w", "loadline.toml"]);
+        let mut tree = write_tree(&sandbox, &repo, &[("100644", "D-004-a.md", &file)]);
+        for _ in 0..12 {
+            let names = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+            tree = write_tree(&sandbox, &repo, &names.map(|own| ("40000", own, &*tree)));
+        }
+        branch_with(&sandbox, &repo, "bomb", &tree);
+        let started = Instant::now();
+        let path = created(&new(&sandbox, &repo, &["decision", "x"]));
+        assert_eq!(path, "docs/decisions/D-005-x.md");
+        assert!(started.elapsed() < Duration::from_secs(30));
+    }
+
+    #[test]
+    fn a_branch_with_very_many_folders_in_each_other_is_named() {
+        let sandbox = Sandbox::new();
+        let repo = repo_with_commit(&sandbox);
+        let file = sandbox.git(&repo, &["hash-object", "-w", "loadline.toml"]);
+        let mut tree = write_tree(&sandbox, &repo, &[("100644", "D-008-a.md", &file)]);
+        for level in (1..=51).rev() {
+            let id = format!("D-004-{level}.md");
+            let entries = [("100644", &*id, &*file), ("40000", "x", &tree)];
+            tree = write_tree(&sandbox, &repo, &entries);
+        }
+        branch_with(&sandbox, &repo, "deep", &tree);
+        let run = new(&sandbox, &repo, &["decision", "x"]);
+        assert_eq!(created_with_notes(&run), "docs/decisions/D-005-x.md");
+        let expected = "warning: Some folders in docs/decisions are more than 50 deep in deep,";
+        assert_says(&run, &[expected]);
+    }
+
+    /// It may be of any size, so it is not even read.
+    #[test]
+    fn a_file_in_place_of_a_folder_is_named_and_the_others_count() {
+        let sandbox = Sandbox::new();
+        let repo = repo_with_commit(&sandbox);
+        for (number, branch) in ["one", "two"].iter().enumerate() {
+            write(
+                &sandbox.path(""),
+                "file",
+                format!("{number}").repeat(1 << 20),
+            );
+            let blob = sandbox.git(&repo, &["hash-object", "-w", "../file"]);
+            branch_with(&sandbox, &repo, branch, &blob);
+        }
+        commit_on(&sandbox, &repo, "whole", "docs/decisions/D-006-a.md");
+        let run = new(&sandbox, &repo, &["decision", "x"]);
+        assert_eq!(created_with_notes(&run), "docs/decisions/D-007-x.md");
+        assert_says(&run, &["Git could not read the files of one and two,"]);
+    }
+
     /// A clone without the folders of other branches. Getting them would run what
     /// the config names (E-018), so the branches are named, however many.
     #[test]
@@ -801,6 +965,86 @@ mod supersedes {
         }
     }
 
+    /// It would go with the block that it is in.
+    #[test]
+    fn a_comment_is_never_lost() {
+        for status in [
+            ">- # why\n  accepted",
+            "|- # why\n  accepted",
+            ">-\t# why\n  accepted",
+        ] {
+            let sandbox = Sandbox::new();
+            let path = "docs/decisions/D-001-a.md";
+            let repo = repo_with(&sandbox, &[(path, &decision("D-001", status, ""))]);
+            let args = ["decision", "x", "--supersedes=D-001"];
+            let expected = [path, "Change it to `superseded` by hand"];
+            assert_refused(&sandbox, &repo, &args, &expected);
+        }
+        // Here it is not in the block.
+        let sandbox = Sandbox::new();
+        let path = "docs/decisions/D-001-a.md";
+        let text = decision("D-001", ">-\n  accepted\n# why", "");
+        let repo = repo_with(&sandbox, &[(path, &text)]);
+        let run = new(&sandbox, &repo, &["decision", "x", "--supersedes=D-001"]);
+        created(&run);
+        let found = fs::read_to_string(repo.join(path)).unwrap();
+        assert_eq!(found, decision("D-001", "superseded\n# why", ""));
+    }
+
+    /// Otherwise a rule would stop applying to anything.
+    #[test]
+    fn the_new_record_takes_over_the_paths_of_the_old_ones() {
+        let files = [
+            ("src/a.rs", ""),
+            ("src/b.rs", ""),
+            (
+                "docs/decisions/D-001-a.md",
+                &decision("D-001", "open", "paths: [src/b.rs, src/a.rs]\n"),
+            ),
+            ("docs/decisions/D-002-a.md", &decision("D-002", "open", "")),
+            (
+                "docs/decisions/D-003-a.md",
+                &decision(
+                    "D-003",
+                    "open",
+                    "paths: [\"src/**\", src/a.rs, 'src\\b.rs']\n",
+                ),
+            ),
+        ];
+        let old = [
+            "--supersedes=D-003",
+            "--supersedes=D-002",
+            "--supersedes=D-001",
+        ];
+        for (options, paths, said) in [
+            (
+                &old[..],
+                "paths:\n  - src/**\n  - src/a.rs\n  - src/b.rs\n",
+                "warning: D-004 does not take over \"src\\b.rs\" from D-003, because it has a \
+                 backslash, or a control character that was made from one. Separate folders with \
+                 forward slashes on every platform.\n\
+                 note: D-004 takes over the `paths` of D-003 and D-001: \"src/**\", \"src/a.rs\", \
+                 \"src/b.rs\".\n",
+            ),
+            (&["--supersedes=D-002"], "", ""),
+            (
+                &["--supersedes=D-001", "--path=src/a.rs"],
+                "paths:\n  - src/a.rs\n",
+                "",
+            ),
+        ] {
+            let sandbox = Sandbox::new();
+            let repo = repo_with(&sandbox, &files);
+            let run = new(&sandbox, &repo, &[&["decision", "x"], options].concat());
+            let path = created_with_notes(&run);
+            assert_eq!(run.stderr, said);
+            let text = fs::read_to_string(repo.join(path)).unwrap();
+            let (_, rest) = text.split_once("date: ").unwrap();
+            let (_, rest) = rest.split_once('\n').unwrap();
+            assert!(rest.starts_with(&format!("{paths}supersedes:")), "{text}");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn the_old_file_keeps_its_permissions() {
@@ -862,6 +1106,10 @@ mod supersedes {
             (
                 &["d-1"],
                 &["no record has the ID d-1", "Did you mean D-001?"],
+            ),
+            (
+                &["D-001,D-002"],
+                &["Repeat the option for each one, as in `--supersedes D-001 --supersedes D-002`"],
             ),
             (
                 &["D-002"],
@@ -936,7 +1184,7 @@ mod templates {
     fn with_template(template: &str) -> (String, String) {
         let sandbox = Sandbox::new();
         let repo = repo_with(&sandbox, &[(PATH, template)]);
-        let path = created(&new(&sandbox, &repo, &["decision", "x"]));
+        let path = created_with_notes(&new(&sandbox, &repo, &["decision", "x"]));
         let text = fs::read_to_string(repo.join(path)).unwrap();
         let fence = text.match_indices("\n---").next().unwrap().0;
         let body = text[fence + 4..].to_owned();
@@ -970,6 +1218,43 @@ mod templates {
             text.ends_with("---\r\n\r\n## Why\r\n\r\nMixed\r\nx\r\n"),
             "{text:?}"
         );
+    }
+
+    #[test]
+    fn fields_of_a_template_that_are_not_used_are_named() {
+        for (fields, unused) in [
+            // Only the form of what every record has.
+            (
+                "id: D-NNN\ntitle: Title\nstatus: open\ndate: 2024-01-31\npaths:\nsupersedes: []\n",
+                "",
+            ),
+            (
+                "id: D-000\ntitle:\nstatus: <status>\npaths: [\"<path>\", ...]\n\
+                 supersedes: D-000\n",
+                "",
+            ),
+            ("owner: team\n\"\\e[1m\":\n", "`owner`, `\\u{1b}[1m`"),
+            (
+                "status: accepted\npaths: [src/**]\nsupersedes:\n  - D-012\ntags: {a: b}\n",
+                "`status`, `paths`, `supersedes`, `tags`",
+            ),
+        ] {
+            let sandbox = Sandbox::new();
+            let template = format!("---\n{fields}---\nWhy.\n");
+            let repo = repo_with(&sandbox, &[(PATH, &template)]);
+            let run = new(&sandbox, &repo, &["decision", "x"]);
+            created_with_notes(&run);
+            let expected = format!(
+                "note: only the text of {PATH} is used, and not what its frontmatter says about \
+                 {unused}. Add that to the new file if it needs it.\n"
+            );
+            let expected = if unused.is_empty() { "" } else { &expected };
+            assert_eq!(run.stderr, expected, "{fields}");
+        }
+        let sandbox = Sandbox::new();
+        let repo = repo_with(&sandbox, &[(PATH, "---\nx: a: b\n---\nWhy.\n")]);
+        let run = new(&sandbox, &repo, &["decision", "x"]);
+        assert_says(&run, &["and not its frontmatter, which is not valid."]);
     }
 
     #[test]
@@ -1007,6 +1292,9 @@ mod paths {
     fn a_pattern_with_a_mistake_is_refused_with_what_was_meant() {
         let sandbox = Sandbox::new();
         let repo = repo(&sandbox);
+        write(&repo, ".gitignore", "ignored\n");
+        write(&repo, "ignored/a.rs", "");
+        fs::create_dir(repo.join("empty")).unwrap();
         let web = repo.join("web");
         let full = web.join("src/a.ts").display().to_string();
         for (folder, pattern, expected) in [
@@ -1026,6 +1314,8 @@ mod paths {
                 "web/src",
                 "is a folder, and only files count. Write \"web/src/**\"",
             ),
+            (&repo, "empty", "Git lists none in it, perhaps because"),
+            (&repo, "ignored", "Git lists none in it, perhaps because"),
         ] {
             let option = format!("--path={pattern}");
             assert_refused(&sandbox, folder, &["bug", "x", &option], &[expected]);
@@ -1041,18 +1331,81 @@ mod paths {
             &repo.join("web"),
             &["bug", "x", "--path=src/a.ts"],
         );
-        assert_says(
-            &run,
-            &[
-                "warning: no file matches \"src/a.ts\" yet. Until one does, `loadline check` fails. \
-                 If you meant \"web/src/a.ts\", correct it in docs/bugs/B-001-x.md.",
-            ],
-        );
-        // Once is enough.
-        assert_eq!(run.stderr.lines().count(), 1, "{run:?}");
+        // What `check` says has the same advice, so once is enough.
+        let finding = "error: docs/bugs/B-001-x.md:7: \"src/a.ts\" in `paths` matches no file. Did \
+                       you mean \"web/src/a.ts\"?";
+        assert_says(&run, &["now finds what it did not find before", finding]);
+        assert_eq!(run.stderr.matches("web/src/a.ts").count(), 1, "{run:?}");
         assert_eq!(check(&sandbox, &repo).code, Some(1));
         write(&repo, "src/a.ts", "");
         assert_check_passes(&sandbox, &repo);
+
+        // Otherwise the hint is what `check` cannot know.
+        let web = repo.join("web");
+        let run = new(&sandbox, &web, &["bug", "y", "--path=src/b*"]);
+        let hint = "\nnote: \"src/b*\" matches no file. If you meant \"web/src/b*\", correct it in \
+                    docs/bugs/B-002-y.md.\n";
+        assert!(run.stderr.ends_with(hint), "{run:#?}");
+        assert_says(
+            &run,
+            &["error: docs/bugs/B-002-y.md:7: \"src/b*\" in `paths` matches no"],
+        );
+    }
+
+    /// The reason that `check` gives is not hidden behind another.
+    #[test]
+    fn a_pattern_that_matches_nothing_is_explained_as_check_does() {
+        let sandbox = Sandbox::new();
+        let repo = repo(&sandbox);
+        write(&repo, ".gitignore", "secret.ts\n");
+        write(&repo, "secret.ts", "");
+        for (pattern, expected) in [
+            ("secret.ts", "because Git ignores what it names."),
+            (
+                "Web/src/a.ts",
+                "because upper and lower case differ. Write \"web/src/a.ts\"",
+            ),
+        ] {
+            let option = format!("--path={pattern}");
+            let run = new(&sandbox, &repo, &["bug", "x", &option]);
+            assert_says(&run, &["now finds", expected]);
+            assert_eq!(run.stderr.lines().count(), 2, "{run:#?}");
+        }
+    }
+
+    #[test]
+    fn a_pattern_may_match_only_the_new_record() {
+        for config in [TABLE, "version = 1\n"] {
+            let sandbox = Sandbox::new();
+            let repo = repo(&sandbox);
+            write(&repo, "loadline.toml", config);
+            created(&new(&sandbox, &repo, &["bug", "x", "--path=docs/**"]));
+            let code = check(&sandbox, &repo).code;
+            assert_eq!(code, Some(0));
+        }
+    }
+
+    #[test]
+    fn without_a_table_there_is_one_warning() {
+        let sandbox = Sandbox::new();
+        let repo = repo(&sandbox);
+        write(&repo, "loadline.toml", "version = 1\n");
+        write(&repo, ".gitignore", "secret.ts\n");
+        write(&repo, "secret.ts", "");
+        for (pattern, hint) in [
+            ("secret.ts", ""),
+            (
+                "src/a.ts",
+                " If you meant \"web/src/a.ts\", correct it in docs/bugs/B-002-x.md.",
+            ),
+        ] {
+            let option = format!("--path={pattern}");
+            let run = new(&sandbox, &repo.join("web"), &["bug", "x", &option]);
+            created_with_notes(&run);
+            let expected =
+                format!("warning: no file that Git lists matches \"{pattern}\" yet.{hint}\n");
+            assert_eq!(run.stderr, expected);
+        }
     }
 }
 
@@ -1277,17 +1630,59 @@ mod failures {
     }
 }
 
+/// Whoever sees only an error runs the command again, and gets a second record.
+#[test]
+fn a_result_that_cannot_be_printed_is_not_lost() {
+    let expected = [
+        "error: the change was made, so do not run this again",
+        "It is:\ndocs/decisions/D-001-x.md\n",
+    ];
+    let sandbox = Sandbox::new();
+    let repo = repo_with(&sandbox, &[]);
+    let mut command = sandbox.loadline(&repo, &["new", "decision", "x"]);
+    let command = command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut running = command.spawn().unwrap();
+    // Nobody reads it.
+    drop(running.stdout.take());
+    let run = Run::from(running.wait_with_output().unwrap());
+    assert_failure(&run, &expected);
+    assert!(repo.join("docs/decisions/D-001-x.md").is_file());
+
+    if cfg!(target_os = "linux") {
+        let sandbox = Sandbox::new();
+        let repo = repo_with(&sandbox, &[]);
+        let full = fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let mut command = sandbox.loadline(&repo, &["new", "decision", "x"]);
+        let run = Run::from(command.stdout(full).output().unwrap());
+        assert_failure(&run, &expected);
+        assert!(repo.join("docs/decisions/D-001-x.md").is_file());
+    }
+}
+
 #[test]
 fn the_help_shows_examples_and_exit_codes() {
     let sandbox = Sandbox::new();
     for (command, expected) in [
         (
             "new",
-            ["--supersedes <ID>", "--path <PATTERN>", "Exit codes: 0"],
+            [
+                "--supersedes <ID>",
+                "--path <PATTERN>",
+                "Markdown file here mentions. Files in other branches count only by their names.",
+                "Exit codes: 0",
+            ],
         ),
         (
             "renumber",
-            ["<FILE>", "loadline renumber docs/", "Exit codes: 0"],
+            [
+                "<FILE>",
+                "loadline renumber docs/",
+                "listed for review and not changed.",
+                "Exit codes: 0",
+            ],
         ),
     ] {
         let run = run(&mut sandbox.loadline(&sandbox.path(""), &[command, "--help"]));

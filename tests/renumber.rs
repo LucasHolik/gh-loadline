@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::process::Command;
+use std::process::Stdio;
 
 use common::{Run, Sandbox, assert_failure, check, run, write};
 
@@ -96,6 +97,18 @@ fn the_next_id_is_above_that_of_other_branches() {
         run.stdout.contains("docs/decisions/D-008-second.md\n"),
         "{run:?}"
     );
+}
+
+/// There is no new file to delete here, so nothing is said about that.
+#[test]
+fn an_id_that_follows_a_mention_is_explained() {
+    let sandbox = Sandbox::new();
+    let repo = repo_with(&sandbox, &[("a.md", "Boeing D-737")]);
+    let run = renumber(&sandbox, &repo, SECOND);
+    assert!(run.stdout.contains("D-738-second.md"), "{run:?}");
+    let expected = "note: the ID follows D-737, which a.md:1 mentions, although no record has it. \
+                    That is probably an entry of a log, and then there is nothing to do.\n";
+    assert_eq!(run.stderr, expected);
 }
 
 #[test]
@@ -442,6 +455,27 @@ mod symlinks {
         assert_eq!(changes(&sandbox, &repo), before);
         assert_eq!(fs::read_to_string(repo.join(SECOND)).unwrap(), long);
     }
+}
+
+/// Whoever sees only an error runs the command again.
+#[test]
+fn a_result_that_cannot_be_printed_is_not_lost() {
+    let sandbox = Sandbox::new();
+    let repo = repo_with(&sandbox, &[("a.rs", "// D-002")]);
+    let mut command = sandbox.loadline(&repo, &["renumber", SECOND]);
+    let command = command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut running = command.spawn().unwrap();
+    // Nobody reads it.
+    drop(running.stdout.take());
+    let run = Run::from(running.wait_with_output().unwrap());
+    let moved = format!("It is:\n{SECOND} is now {MOVED}\n");
+    let expected = [
+        "error: the change was made, so do not run this again",
+        &moved,
+        "\n  a.rs:1\n",
+    ];
+    assert_failure(&run, &expected);
+    assert!(repo.join(MOVED).is_file());
 }
 
 /// Whatever could not be searched may cite the record too.

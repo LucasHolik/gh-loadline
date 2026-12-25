@@ -5,7 +5,7 @@ use crate::check;
 use crate::config::Config;
 use crate::findings::{Finding, Findings, Kind};
 use crate::records::Records;
-use crate::repo::{Change, FilePath, Repo};
+use crate::repo::{Change, FilePath, ReadError, Repo};
 use crate::text::list_in_words;
 
 /// What a command that writes has to say.
@@ -22,6 +22,21 @@ pub struct Target<'a> {
     pub path: &'a FilePath,
     /// Its path until now, if it had another.
     pub old_path: Option<&'a FilePath>,
+}
+
+/// Reads a record to change it. The error is safe to print.
+pub fn read(repo: &Repo, path: &FilePath) -> Result<Vec<u8>, String> {
+    repo.read(path).map_err(|error| match error {
+        // It was there when the records were read.
+        ReadError::Missing => format!(
+            "{path} is gone, so something else may have renamed or removed it just now. Nothing \
+             was changed. Look for it with `git status`."
+        ),
+        error => {
+            let (reason, next_step) = error.explain();
+            format!("{path} cannot be read: {reason}. {next_step}")
+        }
+    })
 }
 
 /// Makes all of these changes or none, and returns notes about what is wrong now
@@ -124,4 +139,25 @@ fn files_with<'r>(records: &'r Records, target: &Target) -> Vec<&'r FilePath> {
     let usable = records.with_id(target.id).map(|own| &own.file);
     let files = usable.chain(unreadable.map(|own| &own.file));
     files.filter(|&file| file != target.path).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    /// Whoever runs a command that changes a record should not create it.
+    #[test]
+    fn a_record_that_is_gone_by_now_is_not_to_be_created() {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("a.md"), "x").unwrap();
+        let repo = Repo::with_files(folder.path(), &["a.md"]);
+        let path = FilePath::from_the_top(Path::new("a.md"));
+        assert_eq!(read(&repo, &path).unwrap(), b"x");
+        std::fs::remove_file(folder.path().join("a.md")).unwrap();
+        let error = read(&repo, &path).unwrap_err();
+        assert!(error.starts_with("a.md is gone, "), "{error}");
+        assert!(!error.contains("Create it"), "{error}");
+    }
 }

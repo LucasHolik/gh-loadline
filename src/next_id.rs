@@ -16,9 +16,21 @@ const MOST_DIGITS_MENTIONED: usize = 6;
 /// An ID that nothing uses, as far as anyone can tell.
 pub struct NextId {
     pub id: String,
+    /// What it follows, if that is not a record.
+    pub follows: Option<Mention>,
     /// Why it is not the one that somebody might expect, and what could not be
     /// looked at. Each is one line that is safe to print.
     pub notes: Vec<String>,
+}
+
+/// The highest ID that a Markdown file mentions, if no record has one as high.
+pub struct Mention {
+    pub id: String,
+    /// The first place that has it.
+    pub path: FilePath,
+    pub line: usize,
+    /// Whether backticks around it in every place would stop IDs from following it.
+    pub can_be_code: bool,
 }
 
 /// The number in an ID.
@@ -64,18 +76,14 @@ pub fn find(repo: &Repo, records: &Records, own_type: &RecordType) -> Result<Nex
         }
     }
 
-    let mentions = Mentions::find(repo, records, prefix);
+    let mut mentions = Mentions::find(repo, records, prefix);
     let mut notes = Vec::new();
-    if let Some((number, place)) = &mentions.highest
-        && number.value > highest.value
-    {
-        highest = *number;
-        notes.push(format!(
-            "note: the ID follows {}, which {place} mentions, although no record has it. If \
-             that does not mean a record, put backticks around it.",
-            number.with(prefix),
-        ));
-    }
+    let above = mentions.highest.take();
+    let above = above.filter(|(number, _)| number.value > highest.value);
+    let follows = above.map(|(number, mention)| {
+        highest = number;
+        mention
+    });
     let mut passed_over = Vec::new();
     let mut next = highest;
     let next = loop {
@@ -110,8 +118,20 @@ pub fn find(repo: &Repo, records: &Records, own_type: &RecordType) -> Result<Nex
     }
     Ok(NextId {
         id: next.with(prefix),
+        follows,
         notes,
     })
+}
+
+impl Mention {
+    /// Explains why the ID follows this, for whoever wonders. Safe to print.
+    pub fn explain(&self) -> String {
+        format!(
+            "note: the ID follows {}, which {}:{} mentions, although no record has it. That is \
+             probably an entry of a log, and then there is nothing to do.",
+            self.id, self.path, self.line
+        )
+    }
 }
 
 impl Number {
@@ -143,8 +163,8 @@ pub fn digits_at_start<'n>(name: &'n str, prefix: &str) -> Option<&'n str> {
 /// The IDs of one type that the text of files has.
 #[derive(Default)]
 struct Mentions {
-    /// The highest in a Markdown file, with its file and line.
-    highest: Option<(Number, String)>,
+    /// The highest in a Markdown file.
+    highest: Option<(Number, Mention)>,
     /// Every number that any other file has, with the first place.
     in_code: HashMap<u64, String>,
     /// Markdown files that could not be searched.
@@ -170,17 +190,33 @@ impl Mentions {
             if records.is_set_apart(path) || tokens::is_binary(&contents) {
                 continue;
             }
-            for (id, line) in citations.in_use(path, &String::from_utf8_lossy(&contents)) {
-                let digits = digits_at_start(id, prefix);
+            for own in citations.in_use(path, &String::from_utf8_lossy(&contents)) {
+                let digits = digits_at_start(own.id, prefix);
                 let digits = digits.filter(|own| own.len() <= MOST_DIGITS_MENTIONED);
                 let Some(number) = digits.and_then(Number::parse) else {
                     continue;
                 };
-                let place = || format!("{path}:{line}");
                 if !is_markdown {
+                    let place = || format!("{path}:{}", own.line);
                     found.in_code.entry(number.value).or_insert_with(place);
-                } else if found.highest.as_ref().is_none_or(|(own, _)| number > *own) {
-                    found.highest = Some((number, place()));
+                    continue;
+                }
+                match &mut found.highest {
+                    Some((highest, _)) if number.value < highest.value => {}
+                    // The same with fewer or more digits is the same record.
+                    Some((highest, mention)) if number.value == highest.value => {
+                        highest.digits = highest.digits.max(number.digits);
+                        mention.can_be_code &= own.can_be_code;
+                    }
+                    highest => {
+                        let mention = Mention {
+                            id: own.id.to_owned(),
+                            path: path.clone(),
+                            line: own.line,
+                            can_be_code: own.can_be_code,
+                        };
+                        *highest = Some((number, mention));
+                    }
                 }
             }
         }
