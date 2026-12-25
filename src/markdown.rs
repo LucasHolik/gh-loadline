@@ -142,6 +142,9 @@ pub struct Outline {
     pub blocks: Vec<Block>,
     /// Code blocks between fences, in order.
     fenced: Vec<Range<usize>>,
+    /// What has a syntax of its own, in order: tables, quotes, code and HTML. The
+    /// words say where something in it is. What is inside another is left out.
+    set_apart: Vec<(Range<usize>, &'static str)>,
 }
 
 pub struct Block {
@@ -269,6 +272,18 @@ impl Outline {
             found
                 .blocks
                 .extend(read.filter(|own| !is_item(own) || starts_with_text(own)));
+            let place = match &event {
+                Event::Start(Tag::Table(_)) => Some("in a table"),
+                Event::Start(Tag::BlockQuote(_)) => Some("in a quote"),
+                Event::Start(Tag::CodeBlock(_)) => Some("in code"),
+                Event::Start(Tag::HtmlBlock) => Some("in HTML"),
+                _ => None,
+            };
+            let last = found.set_apart.last().map_or(0, |(own, _)| own.end);
+            let place = place.filter(|_| range.start >= last);
+            found
+                .set_apart
+                .extend(place.map(|place| (range.clone(), place)));
             match event {
                 Event::Start(Tag::Item) => {
                     items += 1;
@@ -297,6 +312,16 @@ impl Outline {
     pub fn is_in_fences(&self, line_start: usize) -> bool {
         let before = self.fenced.partition_point(|own| own.start < line_start);
         before > 0 && line_start < self.fenced[before - 1].end
+    }
+
+    /// Where a place is, such as `in a table`, if it is in something with a syntax of
+    /// its own.
+    pub fn set_apart(&self, place: usize) -> Option<&'static str> {
+        let after = self
+            .set_apart
+            .partition_point(|(own, _)| own.start <= place);
+        let (range, words) = self.set_apart[..after].last()?;
+        (place < range.end).then_some(*words)
     }
 }
 

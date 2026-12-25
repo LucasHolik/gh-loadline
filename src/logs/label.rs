@@ -11,9 +11,11 @@ use crate::new::LONGEST_TITLE;
 use crate::records::FEWEST_DIGITS;
 use crate::text::{excerpt, is_unsafe};
 
-/// Words with a full stop that ends no sentence. Those with another one in them, such
-/// as `e.g.`, and single letters are known without a list.
-const ABBREVIATIONS: [&str; 6] = ["approx", "cf", "etc", "incl", "resp", "vs"];
+/// Words with a full stop that ends no sentence, in lower case. Single letters, as in
+/// `e.g.`, are known without a list.
+const ABBREVIATIONS: [&str; 12] = [
+    "approx", "cf", "dr", "etc", "fig", "incl", "mr", "no", "nr", "resp", "st", "vs",
+];
 
 /// The most digits in an ID. A file name cannot have many more.
 const MOST_DIGITS: usize = 100;
@@ -48,7 +50,7 @@ pub struct Start<'t> {
     around: Vec<Range<usize>>,
     /// The marks at the end of each of these.
     closing: Vec<Range<usize>>,
-    /// Whether marks around the ID say something, such as where a link leads.
+    /// Whether marks around or before the ID say something, such as where a link leads.
     has_meaning: bool,
 }
 
@@ -81,7 +83,7 @@ impl<'t> Labels<'t> {
 
     /// The ID that a text starts with, and the position of its type. It must be a whole
     /// word, but a hyphen and a letter may follow, as in `D-012-keep.md`.
-    pub fn id_at_start<'a>(&self, text: &'a str) -> Option<(&'a str, usize)> {
+    fn id_at_start<'a>(&self, text: &'a str) -> Option<(&'a str, usize)> {
         let word = Word::at_start(text)?;
         let record_type = self.by_prefix.get(word.prefix).copied()?;
         (word.is_id() && !word.goes_on(text)).then_some((word.whole, record_type))
@@ -93,7 +95,15 @@ impl<'t> Labels<'t> {
         // Which spans are open, by their positions in the block.
         let mut open: Vec<&Span> = Vec::new();
         let mut spans = block.spans.iter().peekable();
-        let mut has_meaning = false;
+        // The box of a task says something too, but nobody can tell which status.
+        let has_box = block.kind == BlockKind::Item
+            && ["[ ] ", "[x] ", "[X] "]
+                .iter()
+                .any(|own| text[place..end].starts_with(own));
+        if has_box {
+            place += 4;
+        }
+        let mut has_meaning = has_box;
         loop {
             if let Some(span) = spans.next_if(|own| own.range.start <= place) {
                 has_meaning |= matches!(span.kind, SpanKind::Link | SpanKind::Struck);
@@ -196,22 +206,20 @@ impl<'t> Labels<'t> {
     /// Whether a text that comes after an ID goes on with another one, as in `D-001,
     /// D-002` and `D-001 to D-050`.
     fn names_another(&self, after: &str) -> bool {
-        let is_mark = |letter: char| "*_`[]()\\~".contains(letter) || letter.is_whitespace();
-        let after = after.trim_start_matches(is_mark);
-        const JOINERS: [&str; 9] = [",", "/", "&", "+", "and ", "or ", "to ", "..", "…"];
-        // After a dash, it may be the start of the title.
-        const DASHES: [&str; 4] = ["–", "—", "--", "-"];
-        let mut joiners = JOINERS.iter().chain(&DASHES);
-        let Some(joiner) = joiners.find(|&&joiner| after.starts_with(joiner)) else {
-            return false;
-        };
-        let other = after[joiner.len()..]
-            .trim_start_matches('.')
-            .trim_start_matches(is_mark);
+        let is_mark = |letter: char| !letter.is_alphanumeric();
+        let between =
+            after.trim_start_matches(|own: char| "*_`[]()\\~".contains(own) || own.is_whitespace());
+        let other = between.trim_start_matches(is_mark);
+        let words = ["and ", "or ", "to "];
+        let word = words.iter().find_map(|word| other.strip_prefix(word));
+        let other = word.map_or(other, |after| after.trim_start_matches(is_mark));
         let Some((id, _)) = self.id_at_start(other) else {
             return false;
         };
-        !DASHES.contains(joiner) || !other[id.len()..].contains(char::is_alphanumeric)
+        // After these, it may be the start of the title.
+        let may_be_title = between.starts_with(['.', ':', '-', '\u{2013}', '\u{2014}']);
+        let has_more = other[id.len()..].contains(char::is_alphanumeric);
+        other.len() < between.len() && !(may_be_title && has_more)
     }
 
     fn explain_prefix(&self, word: &Word<'t>) -> Label<'t> {
@@ -344,12 +352,23 @@ fn end_of_sentence(text: &str, block: &Block, start: usize) -> usize {
     let end = block.text.end;
     let mut spans = block.spans.iter().peekable();
     let mut place = start;
+    let mut may_quote = true;
     while let Some(letter) = text[place..end].chars().next() {
         while spans.next_if(|own| own.range.start < place).is_some() {}
         // A full stop in code or in a link ends nothing.
         if let Some(span) = spans.next_if(|own| own.range.start == place) {
             place = span.range.end.max(place + letter.len_utf8()).min(end);
             continue;
+        }
+        // Neither does one in quotation marks, if they are closed.
+        if may_quote && let '"' | '“' = letter {
+            let closing = if letter == '"' { '"' } else { '”' };
+            let start = place + letter.len_utf8();
+            if let Some(length) = text[start..end].find(closing) {
+                place = start + length + closing.len_utf8();
+                continue;
+            }
+            may_quote = false;
         }
         place += letter.len_utf8();
         let after = &text[place..end];
@@ -374,11 +393,16 @@ fn end_of_sentence(text: &str, block: &Block, start: usize) -> usize {
 /// Whether the last word of a text is short for something, so that a full stop after
 /// it need not end a sentence.
 fn is_abbreviation(text: &str) -> bool {
+    let word = last_word(text);
+    let is_letter = |own: &str| own.chars().count() == 1 && own.contains(char::is_alphabetic);
+    word.split('.').all(is_letter) || ABBREVIATIONS.contains(&&*word.to_lowercase())
+}
+
+/// The word that a text ends with, without the marks before it. A long one is cut.
+fn last_word(text: &str) -> &str {
     let start = text.char_indices().rev().take(12);
-    let start = start.take_while(|(_, letter)| !letter.is_whitespace() && *letter != '(');
-    let word = start.last().map_or("", |(start, _)| &text[start..]);
-    let is_letter = word.chars().count() == 1 && word.chars().all(char::is_alphabetic);
-    is_letter || word.contains('.') || ABBREVIATIONS.contains(&word)
+    let start = start.take_while(|(_, own)| !own.is_whitespace() && !"([*_`\"“".contains(*own));
+    start.last().map_or("", |(start, _)| &text[start..])
 }
 
 /// Goes past what separates a title from the text after it, which says nothing.
@@ -430,7 +454,11 @@ fn clean(raw: &str, id: &str, has_meaning: bool) -> Title {
     let mut text: String = joined.chars().filter(|&own| !is_unsafe(own)).collect();
     let mut is_changed = has_meaning || text.len() != joined.len();
     let has_one_stop = text.ends_with('.') && !text.ends_with("..");
-    if has_one_stop && !is_abbreviation(&text[..text.len() - 1]) || text.ends_with(':') {
+    let ends_sentence = has_one_stop && {
+        let before = &text[..text.len() - 1];
+        !is_abbreviation(before) || last_word(before).chars().count() == 1
+    };
+    if ends_sentence || text.ends_with(':') {
         text.pop();
     }
     if text.chars().count() > LONGEST_TITLE {

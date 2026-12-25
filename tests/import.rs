@@ -147,9 +147,10 @@ fn an_entry_without_a_status_is_listed_until_one_is_given() {
     let expected = [
         "edge-case, no status: 1 in docs/edge-cases\n  E-001-a.md",
         "edge-case, open: 1 in docs/edge-cases\n  E-002-b.md",
-        "To settle before it can be split:\n  1 of the type `edge-case` has no status",
-        "with --status",
-        "`open`, `handled`, `accepted`, `withdrawn`",
+        "To settle before it can be split:\n  1 entry has no status, because the headings above do \
+         not name one. Give all of them one with --status, or add a heading such as `## handled` \
+         above those of the type `edge-case`. The type has `open`, `handled`, `accepted`, \
+         `withdrawn`.\n",
     ];
     assert_has(&found, &expected);
     let found = preview(log, &[], &["--status", "accepted"]);
@@ -164,7 +165,7 @@ fn an_entry_without_a_status_is_listed_until_one_is_given() {
 #[test]
 fn a_status_that_a_type_does_not_have_is_an_error() {
     let sandbox = Sandbox::new();
-    let repo = repo_with(&sandbox, "- D-001: a\n- B-001: b\n", &[]);
+    let repo = repo_with(&sandbox, "- D-001: a\n", &[]);
     let run = import(&sandbox, &repo, &["log.md", "--status", "acepted"]);
     let expected = [
         "log.md:1: the headings give D-001 no status, and `acepted` is not a status of the type \
@@ -172,16 +173,60 @@ fn a_status_that_a_type_does_not_have_is_an_error() {
          `withdrawn`.",
     ];
     assert_failure(&run, &expected);
-    let run = import(&sandbox, &repo, &["log.md", "--status", "accepted"]);
-    let expected = [
-        "log.md:2:",
-        "`accepted` is not a status of the type `bug`. It has `open`",
-    ];
-    assert_failure(&run, &expected);
-    assert_eq!(
-        import(&sandbox, &repo, &["log.md", "--status", "open"]).code,
-        Some(0)
+}
+
+/// A status that is right for one type may be wrong for the next, so what is said about
+/// it has to work for all of them.
+#[test]
+fn entries_of_several_types_get_a_status_that_all_of_these_have() {
+    let log = "- D-001: a\n- B-001: b\n";
+    let advice = "The entries without one are of the types `decision` and `bug`, so --status has \
+                  to be one that all of these have: `open`. For any other, add a heading such as \
+                  `## accepted` above those of the type `decision`.";
+    let found = preview(log, &[], &[]);
+    let expected = format!(
+        "  2 entries have no status, because the headings above do not name one. {advice}\n"
     );
+    assert_has(&found, &[&expected]);
+    let sandbox = Sandbox::new();
+    let repo = repo_with(&sandbox, log, &[]);
+    for (status, line, id, name) in [
+        ("accepted", 2, "B-001", "bug"),
+        ("fixed", 1, "D-001", "decision"),
+    ] {
+        let run = import(&sandbox, &repo, &["log.md", "--status", status]);
+        let expected = format!(
+            "log.md:{line}: the headings give {id} no status, and `{status}` is not a status of \
+             the type `{name}`. {advice}"
+        );
+        assert_failure(&run, &[&expected]);
+    }
+    // Both ways out work.
+    assert_lacks(&preview(log, &[], &["--status", "open"]), &["To settle"]);
+    let log = format!("## accepted\n{log}");
+    let found = preview(&log, &[], &["--status", "fixed"]);
+    assert_has(&found, &["decision, accepted: 1", "bug, fixed: 1"]);
+    assert_lacks(&found, &["To settle"]);
+}
+
+#[test]
+fn types_that_share_no_status_need_headings() {
+    let config = "version = 1\n[records.risk]\nprefix = \"RISK\"\nfolder = \"docs/risks\"\n\
+                  open = [\"Seen\"]\nactive = []\nretired = []\n";
+    let more = [("loadline.toml", config)];
+    let log = "- D-001: a\n- RISK-001: b\n";
+    let advice = "The entries without one are of the types `decision` and `risk`, which share no \
+                  status, so --status cannot give them one. Add a heading such as `## accepted` \
+                  above those of the type `decision`.";
+    assert_has(&preview(log, &more, &[]), &[advice]);
+    let log = format!("## accepted\n{log}");
+    // The only type that is left, which has nothing but an open status.
+    let found = preview(&log, &more, &[]);
+    assert_has(
+        &found,
+        &["add a heading such as `## Seen` above those of the type `risk`. The type has `Seen`."],
+    );
+    assert_lacks(&preview(&log, &more, &["--status", "Seen"]), &["To settle"]);
 }
 
 #[test]
@@ -223,8 +268,8 @@ fn a_list_of_the_entries_does_not_repeat_them() {
     let expected = [
         "log.md has 2 entries",
         "  lines 2-3: - [D-001. A](#d-001-a)\n",
-        "Like entries, but not split:\n  line 9: D-003 has no entry, and it is in the text of \
-         D-001.\n",
+        "IDs that have no entry in this log. If one should, start a heading or an item with it:\n  \
+         line 9: D-003, in the text of D-001\n",
     ];
     assert_has(&found, &expected);
     assert_lacks(&found, &["too.", "To settle"]);
@@ -243,7 +288,9 @@ fn an_id_that_a_file_has_already_is_named_with_the_file() {
     let found = preview(log, &more, &[]);
     for number in 1..4 {
         let expected = format!(
-            "D-00{number} on line {} is the ID of docs/decisions/D-00{number}-x.md already.",
+            "D-00{number} on line {} is the ID of docs/decisions/D-00{number}-x.md already. If they \
+             are the same, remove one of them. If not, give the entry another ID in the log, and \
+             correct what cites it.\n",
             number + 1
         );
         assert_has(&found, &[&expected]);
@@ -283,12 +330,64 @@ fn what_looks_like_an_entry_comes_before_the_other_lines() {
     let expected = "
 Like entries, but not split:
   lines 6-8: `D-12` is not an ID, which is `D-` and 3 or more digits: ### D-12. Short
-  line 13: D-002 has no entry, and it is in the text of D-001.
+
+IDs that have no entry in this log. If one should, start a heading or an item with it:
+  line 13: D-002, in the text of D-001
 
 In no record, so only in the log:
   lines 1-3: Intro.
 ";
     assert_has(&found, &[ONE, expected]);
+}
+
+/// A repository may have records already, and a log that is a list of them.
+#[test]
+fn an_id_that_a_record_has_is_not_missing_from_the_log() {
+    let record = "---\nid: D-001\ntitle: Old\nstatus: open\n---\n";
+    let log = "See D-001 and D-002.\n\n## Open\n### D-003. A\n";
+    let found = preview(log, &[("docs/decisions/D-001-x.md", record)], &[]);
+    let expected = "it:\n  line 1: D-002, not at the start of a heading or an item\n";
+    assert_has(&found, &[expected]);
+}
+
+/// A table of hundreds of bugs needs no line for each.
+#[test]
+fn ids_in_one_kind_of_place_share_a_line() {
+    let rows: String = (100..161).map(|own| format!("| B-{own} | x |\n")).collect();
+    let log = format!(
+        "## Open\n| ID | T |\n| -- | - |\n{rows}\n### \u{1f41b} B-001. A\n### [2024-01-02] B-002. B\n\n\
+         - B-003: C\n"
+    );
+    let expected = "with it:\n  lines 4-64: B-100, B-101, B-102 and 58 more, in a table\n  lines \
+                    66-67: B-001, B-002, after something else in a heading\n\n";
+    assert_has(&preview(&log, &[], &[]), &[expected]);
+}
+
+/// Records that cannot be seen may have the ID of an entry.
+#[test]
+fn records_that_may_be_missing_are_noted() {
+    let sandbox = Sandbox::new();
+    let record = "---\nid: D-001\ntitle: Old\nstatus: open\n---\n";
+    let more = [("docs/decisions/D-001-x.md", record), ("src/a.rs", "")];
+    let repo = repo_with(&sandbox, "## Open\n### D-001. A\n", &more);
+    sandbox.commit(&repo);
+    sandbox.git(&repo, &["sparse-checkout", "set", "--cone", "src"]);
+    let run = import(&sandbox, &repo, &["log.md"]);
+    let expected = "\n\nA sparse checkout left out 1 file in docs/decisions that may be a record.";
+    assert_has(&run.stdout, &[expected]);
+    assert_lacks(&run.stdout, &["Git gave"]);
+}
+
+/// Git warns about a `.gitignore` that is a symlink, even if root reads it.
+#[cfg(unix)]
+#[test]
+fn a_warning_from_git_is_noted() {
+    let sandbox = Sandbox::new();
+    let repo = repo_with(&sandbox, "## Open\n### D-001. A\n", &[("a/x", "")]);
+    std::os::unix::fs::symlink(".gitignore", repo.join("a/.gitignore")).unwrap();
+    let run = import(&sandbox, &repo, &["log.md"]);
+    let expected = "\n\nGit gave 1 warning when it listed the files";
+    assert_has(&run.stdout, &[expected]);
 }
 
 /// Every kind of thing that somebody could give instead of a log.
@@ -304,6 +403,8 @@ fn a_file_that_is_no_log_is_an_error_with_a_next_step() {
         ("adr.md", "Text\n### ADR-001. A\n### ADR-002. B\n"),
         ("short.md", "Text\n### D-1. A\n"),
         ("table.md", "| D-001 | A |\n| ----- | - |\n"),
+        ("bold.md", "# Log\n\n**D-001. A**\n\nText.\n"),
+        ("emoji.md", "# Log\n\n### \u{1f41b} D-001. A\n"),
         ("empty.md", ""),
     ];
     let repo = repo_with(&sandbox, "### D-001. A\n", &more);
@@ -352,7 +453,18 @@ fn a_file_that_is_no_log_is_an_error_with_a_next_step() {
         ("short.md", &[looks_like, "On line 2, `D-1` is not an ID"]),
         (
             "table.md",
-            &[looks_like, "Line 1 starts with D-001, but is neither"],
+            &[looks_like, "Line 1 has D-001, but in a table."],
+        ),
+        (
+            "bold.md",
+            &[
+                looks_like,
+                "Line 3 has D-001, but not at the start of a heading or an item.",
+            ],
+        ),
+        (
+            "emoji.md",
+            &["Line 3 has D-001, but after something else in a heading."],
         ),
     ] {
         let run = import(&sandbox, &repo, &[path]);
@@ -466,6 +578,10 @@ fn a_log_of_thousands_of_entries_is_read_quickly() {
 
 #[test]
 fn hostile_logs_are_read_quickly() {
+    let ids = |number: usize| -> String {
+        let ids = 1_000..1_000 + number;
+        ids.map(|own| format!("D-{own} ")).collect()
+    };
     let started = Instant::now();
     for log in [
         format!("### D-001. {}", "x ".repeat(500_000)),
@@ -474,6 +590,11 @@ fn hostile_logs_are_read_quickly() {
         format!("### D-001. {}", "[a](b) ".repeat(100_000)),
         format!("- D-001: {}", "a. b ".repeat(200_000)),
         format!("### D-001. a\n{}", "---\n".repeat(200_000)),
+        format!("### D-001. a\n\n{}", "- D-002 [D-002 ".repeat(100_000)),
+        format!("### D-001. a\n### {}\n", "[".repeat(300_000)),
+        format!("- D-001: {}", "\u{201c} a. b".repeat(500_000)),
+        format!("- D-001: a\n- {}{}", "~ ".repeat(250_000), ids(20_000)),
+        format!("### D-001. a\n\n{}\n{}", "~ ".repeat(250_000), ids(20_000)),
         format!("### D-001. a\n{}x", "\n".repeat(500_000)),
         format!(
             "### D-001. a\n{}",

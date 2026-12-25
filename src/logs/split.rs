@@ -6,13 +6,14 @@ use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
 
 use super::label::{Label, Labels, Start, Title, TitleKind};
+use crate::citations::ids_in;
 use crate::config::RecordType;
 use crate::frontmatter;
 use crate::markdown::{Block, BlockKind, Outline};
 use crate::records;
-use crate::text::Lines;
+use crate::text::excerpt;
 
-/// The first word of what people write before the day on which something was decided
+/// What people write before the day on which something was decided
 /// or found. When it was fixed or is due is another matter.
 const BEFORE_A_DATE: [&str; 10] = [
     "date", "dated", "decided", "accepted", "created", "recorded", "reported", "opened", "found",
@@ -26,8 +27,8 @@ const LONGEST_LINE: usize = 300;
 pub struct Split {
     pub entries: Vec<Entry>,
     pub rest: Vec<Rest>,
-    /// IDs that no entry has, although a line starts with them as an entry does. Each
-    /// is here once.
+    /// IDs that no entry has. In an entry, only those that a line starts with are here.
+    /// Each is here once.
     pub strays: Vec<Stray>,
     /// Prefixes that no type has, but that headings and items start with as if they
     /// were those of IDs.
@@ -84,8 +85,9 @@ pub enum RestKind {
 pub struct Stray {
     pub id: String,
     pub line: usize,
-    /// The position of the entry that has the line, if any.
-    pub entry: Option<usize>,
+    /// Where it is instead of at the start of an entry, such as `in a table`. Safe to
+    /// print.
+    pub place: String,
 }
 
 /// How often a prefix comes, with the first ID that has it.
@@ -108,6 +110,8 @@ struct Open<'t> {
     /// Where its first line starts, and where the text below it does.
     start: usize,
     body: usize,
+    /// Where the first heading below it is, which may be about something else.
+    first_below: Option<usize>,
     content: Content<'t>,
     /// The lines of the rules in it.
     rules: Vec<Range<usize>>,
@@ -133,9 +137,8 @@ struct Splitter<'t> {
     split: Split,
     /// Where the last piece ends.
     cursor: usize,
-    /// Each goes through the text once: for the pieces, and for `unknown`.
-    lines: Lines<'t>,
-    unknown_lines: Lines<'t>,
+    /// Where the lines end.
+    ends: Vec<usize>,
 }
 
 impl Split {
@@ -151,8 +154,7 @@ impl Split {
             sections: Vec::new(),
             split: Self::default(),
             cursor: 0,
-            lines: Lines::new(text),
-            unknown_lines: Lines::new(text),
+            ends: text.match_indices('\n').map(|(end, _)| end).collect(),
         };
         let body = frontmatter::split(text).and_then(|document| document.body_start());
         if let Some(end) = body {
@@ -160,9 +162,8 @@ impl Split {
         }
         splitter.read(&labels, &blocks);
         splitter.fill(text.len());
-        let mut split = splitter.split;
-        split.strays = find_strays(text, &labels, &split);
-        split
+        splitter.find_strays(&blocks);
+        splitter.split
     }
 }
 
@@ -206,7 +207,11 @@ impl<'t> Splitter<'t> {
                         label,
                     })
                 }
-                _ if is_below => continue,
+                _ if is_below => {
+                    let open = open.as_mut();
+                    open.map(|own| own.first_below.get_or_insert(block.range.start));
+                    continue;
+                }
                 Label::Refused(reason) => Some(Content::Refused(reason)),
                 // What is below it may be entries.
                 Label::Several(reason) => {
@@ -226,6 +231,7 @@ impl<'t> Splitter<'t> {
                     level,
                     start: own.start,
                     body: own.end,
+                    first_below: None,
                     content,
                     rules: Vec::new(),
                 });
@@ -258,7 +264,7 @@ impl<'t> Splitter<'t> {
                 let after = if is_whole { after } else { block.text.start };
                 let status = self.status(u8::MAX, label.record_type);
                 let body = self.without_indent(block, after, range.end);
-                self.add_entry(&label, title, status, body, range, after);
+                self.add_entry(&label, title, status, body, after..range.end, range);
             }
             Label::Refused(reason) | Label::Several(reason) => {
                 self.add_rest(self.whole_lines(&block.range), RestKind::Refused(reason));
@@ -322,17 +328,20 @@ impl<'t> Splitter<'t> {
                 range: start..end,
             });
         }
-        self.add_entry(&label, title, status, body, range, open.body);
+        let about_it = open.body..open.first_below.unwrap_or(end);
+        self.add_entry(&label, title, status, body, about_it, range);
     }
 
+    /// Adds an entry with these lines. A date is looked for only where the text is about
+    /// all of it.
     fn add_entry(
         &mut self,
         label: &Start,
         title: Title,
         status: Option<String>,
         body: Vec<Part>,
+        about_it: Range<usize>,
         range: Range<usize>,
-        after_title: usize,
     ) {
         self.fill(range.start);
         self.cursor = range.end;
@@ -341,7 +350,7 @@ impl<'t> Splitter<'t> {
             record_type: label.record_type,
             title,
             status,
-            date: self.date(after_title..range.end),
+            date: self.date(about_it),
             body,
             lines: self.numbers(&range),
             range,
@@ -390,7 +399,7 @@ impl<'t> Splitter<'t> {
         let first = Unknown {
             number: 1,
             id: id.to_owned(),
-            line: self.unknown_lines.at(block.text.start),
+            line: self.line_at(block.text.start),
         };
         self.split.unknown.insert(prefix.to_owned(), first);
     }
@@ -428,10 +437,12 @@ impl<'t> Splitter<'t> {
     /// The date of an entry, if exactly one of its lines clearly has it.
     fn date(&self, range: Range<usize>) -> Option<String> {
         let mut start = range.start;
+        let first_text = range.end - self.text[range.clone()].trim_ascii_start().len();
         let mut dates = self.text[range].split_inclusive('\n').filter_map(|line| {
             let own = start;
             start += line.len();
-            date_in(line).filter(|_| !self.outline.is_in_fences(own))
+            let is_first = (own..start).contains(&first_text);
+            date_in(line, is_first).filter(|_| !self.outline.is_in_fences(own))
         });
         let first = dates.next()?;
         dates.next().is_none().then_some(first)
@@ -485,13 +496,75 @@ impl<'t> Splitter<'t> {
         parts
     }
 
-    /// The first and the last line of a range, which must not come before the last one.
-    fn numbers(&mut self, range: &Range<usize>) -> (usize, usize) {
-        let first = self.lines.at(range.start);
-        let own = &self.text.as_bytes()[range.clone()];
-        let own = own.strip_suffix(b"\n").unwrap_or(own);
-        let more = own.iter().filter(|&&byte| byte == b'\n').count();
-        (first, first + more)
+    /// Finds the IDs that no entry has. Outside entries, any of them may have been meant
+    /// as one.
+    fn find_strays(&mut self, blocks: &[Block]) {
+        let Split { entries, rest, .. } = &self.split;
+        let mut known: HashSet<&str> = entries.iter().map(|own| own.id.as_str()).collect();
+        let prefixes = self.types.iter().map(|own| own.prefix.clone()).collect();
+        let mut strays = Vec::new();
+        for (place, id) in ids_in(self.text, &prefixes) {
+            if known.contains(id) {
+                continue;
+            }
+            let line = self.line_at(place);
+            let before = entries.partition_point(|own| own.range.start <= place);
+            let entry = entries[..before].last();
+            let place = if let Some(entry) = entry.filter(|own| place < own.range.end) {
+                if !starts_line(&self.text[..place]) {
+                    continue;
+                }
+                format!("in the text of {}", excerpt(&entry.id))
+            } else {
+                let before = rest.partition_point(|own| own.range.start <= place);
+                let own = rest[..before].last();
+                let refused = own.filter(|own| matches!(own.kind, RestKind::Refused(_)));
+                match refused.map(|own| own.lines.0) {
+                    // The reason is with all of the line.
+                    Some(first) if first == line => continue,
+                    Some(first) => format!("below line {first}, which is not split"),
+                    None => self.explain_place(place, blocks).to_owned(),
+                }
+            };
+            known.insert(id);
+            strays.push(Stray {
+                id: id.to_owned(),
+                line,
+                place,
+            });
+        }
+        self.split.strays = strays;
+    }
+
+    /// Where an ID is that starts no entry, and is not in one.
+    fn explain_place(&self, place: usize, blocks: &[Block]) -> &'static str {
+        if let Some(own) = self.outline.set_apart(place) {
+            return own;
+        }
+        let before = blocks.partition_point(|own| own.text.start <= place);
+        let block = blocks[..before].last();
+        let Some(block) = block.filter(|own| place < own.text.end) else {
+            return "not at the start of a heading or an item";
+        };
+        let marks = &self.text[block.text.start..place];
+        // Such as `D-012's title`. More marks than these are something too.
+        if marks.len() < 10 && marks.chars().all(|own| "*_`~[(\\ ".contains(own)) {
+            return "without a title right after it";
+        }
+        match block.kind {
+            BlockKind::Item => "after something else in an item",
+            _ => "after something else in a heading",
+        }
+    }
+
+    /// The first and the last line of a range, which must not be empty.
+    fn numbers(&self, range: &Range<usize>) -> (usize, usize) {
+        (self.line_at(range.start), self.line_at(range.end - 1))
+    }
+
+    /// The line of a place, counting from 1.
+    fn line_at(&self, place: usize) -> usize {
+        self.ends.partition_point(|&end| end < place) + 1
     }
 
     /// Where the lines of a block start and end, without blank ones at its end. They
@@ -568,53 +641,24 @@ fn with_heading<'t>(blocks: &[Block], labels: &[Label<'t>]) -> HashSet<&'t str> 
     found
 }
 
-/// Finds lines that start with an ID that no entry has. They may be in a table or a
-/// quote, inside another entry, or in code that never ends.
-fn find_strays(text: &str, labels: &Labels, split: &Split) -> Vec<Stray> {
-    let mut known: HashSet<&str> = split.entries.iter().map(|own| own.id.as_str()).collect();
-    let is_refused = |own: &&Rest| matches!(own.kind, RestKind::Refused(_));
-    let refused = split.rest.iter().filter(is_refused);
-    let refused: HashSet<_> = refused.map(|own| own.lines.0).collect();
-    let mut strays = Vec::new();
-    let mut place = 0;
-    for (index, line) in text.split_inclusive('\n').enumerate() {
-        let start = place;
-        place += line.len();
-        let marked = line.trim_start();
-        let own = marked.trim_start_matches(|letter: char| !letter.is_alphanumeric());
-        // Such as `12. D-012`.
-        let after_digits = own.trim_start_matches(|letter: char| letter.is_ascii_digit());
-        let in_list = after_digits
-            .strip_prefix(". ")
-            .or(after_digits.strip_prefix(") "));
-        let in_list = in_list.filter(|_| after_digits.len() < own.len());
-        let own = in_list.map_or(own, |rest| {
-            rest.trim_start_matches(|letter: char| !letter.is_alphanumeric())
-        });
-        let Some((id, _)) = labels.id_at_start(own) else {
-            continue;
-        };
-        let after = split
-            .entries
-            .partition_point(|own| own.range.start <= start);
-        let entry = after.checked_sub(1);
-        let entry = entry.filter(|&own| start < split.entries[own].range.end);
-        // In an entry, a line may start with one only because the text goes on there.
-        let is_text = entry.is_some() && own.len() == marked.len();
-        if !is_text && !refused.contains(&(index + 1)) && known.insert(id) {
-            strays.push(Stray {
-                id: id.to_owned(),
-                line: index + 1,
-                entry,
-            });
-        }
-    }
-    strays
+/// Whether an ID in an entry starts a line, given all text before it, but for marks, the
+/// number of an item or the box of a task. After only spaces, a paragraph goes on.
+fn starts_line(before: &str) -> bool {
+    let is_break = |own: char| own == '\n' || own == '\r';
+    let is_mark = |own: char| !own.is_alphanumeric() && !is_break(own);
+    let own = before.trim_end_matches(is_mark);
+    let own = own
+        .strip_suffix(['x', 'X'])
+        .map_or(own, |start| if start.ends_with('[') { start } else { own });
+    let own = own.trim_end_matches(|own: char| is_mark(own) || own.is_ascii_digit());
+    own.ends_with(is_break) && !before.trim_end_matches([' ', '\t']).ends_with(is_break)
 }
 
-/// The date in a line that says when something was decided or found, and little else:
-/// `2026-12-24`, `**Date**: 2026-12-24` or `Decided by: somebody, 2026-12-24.`
-fn date_in(line: &str) -> Option<String> {
+/// The date in a line that says when something was decided or found, and nothing else:
+/// `Date: 2026-12-24`, `**Decided on**: 2026-12-24` or `Decided by: us, 2026-12-24.`
+/// With any other words, it may be when something ends or is due. A date alone says so
+/// little that only the first line of an entry may be one.
+fn date_in(line: &str, is_first: bool) -> Option<String> {
     if line.len() > LONGEST_LINE {
         return None;
     }
@@ -622,24 +666,24 @@ fn date_in(line: &str) -> Option<String> {
     let line = line.trim();
     let line = line.strip_prefix(['-', '+']).unwrap_or(line).trim_start();
     let line = line.strip_suffix('.').unwrap_or(line);
-    let value = match line.split_once(':') {
-        Some((label, value)) => {
-            let first = label.split_whitespace().next()?.to_lowercase();
-            BEFORE_A_DATE.contains(&&*first).then_some(value)?
-        }
-        None if records::is_date(line) => line,
-        None => return None,
+    let Some((label, value)) = line.split_once(':') else {
+        return (is_first && records::is_date(line)).then(|| line.to_owned());
     };
-    let value = value.trim();
-    let value = value.strip_suffix(')').unwrap_or(value);
-    let is_end = |letter: char| letter.is_whitespace() || letter == '(' || letter == ',';
-    let is_date = |own: &&str| records::is_date(own);
-    let last = value.rsplit(is_end).next().filter(is_date)?;
-    let has_another = value[..value.len() - last.len()].split(is_end).any(|own| {
-        let own = own.trim_matches(|letter: char| !letter.is_alphanumeric());
-        records::is_date(own)
-    });
-    (!has_another).then(|| last.to_owned())
+    let label = label.trim().to_lowercase();
+    let (word, day) = if let Some(word) = label.strip_suffix(" by") {
+        // Without a name, as in `Added by: 2026-12-24`, it is a deadline. A number may
+        // be that of a version, or another date.
+        let (name, day) = match value.trim_end().strip_suffix(')') {
+            Some(value) => value.rsplit_once('(')?,
+            None => value.rsplit_once(',')?,
+        };
+        let is_name = name.contains(char::is_alphabetic) && !name.contains(char::is_numeric);
+        (word, is_name.then_some(day)?)
+    } else {
+        (label.strip_suffix(" on").unwrap_or(&label), value)
+    };
+    let day = day.trim();
+    (BEFORE_A_DATE.contains(&word) && records::is_date(day)).then(|| day.to_owned())
 }
 
 /// How many columns a text takes from the start of a line. A tab goes on to the next
@@ -794,7 +838,7 @@ mod tests {
 
     #[test]
     fn every_line_is_in_one_piece_whatever_the_log_looks_like() {
-        const PARTS: [&str; 62] = [
+        const PARTS: [&str; 67] = [
             "\n",
             "\n",
             "\n",
@@ -857,6 +901,11 @@ mod tests {
             "Fixed",
             "**E-005. Title.** Text",
             "Date: 2026-12-24",
+            "[ ] ",
+            "[x] ",
+            "\"",
+            "\u{201c}",
+            "etc. ",
         ];
         let mut numbers = Numbers(0x9e37_79b9_7f4a_7c15);
         for _ in 0..4_000 {
@@ -975,6 +1024,10 @@ mod tests {
             ("### D-012. ***Title***", "Title"),
             ("### D-012. D-004 was wrong", "D-004 was wrong"),
             ("### D-012 - D-004 was wrong", "D-004 was wrong"),
+            ("### D-012 D-004 was wrong", "D-004 was wrong"),
+            ("### D-012. A.", "A"),
+            ("### D-012. A, e.g.", "A, e.g."),
+            ("### D-012. Read `a.md`.", "Read `a.md`"),
             ("D-012. Title\nin two lines\n===", "Title in two lines"),
         ] {
             let split = split(start);
@@ -1020,6 +1073,27 @@ mod tests {
                 "Text",
             ),
             ("E-012: Two\n  lines. Text", "Two lines", "Text"),
+            ("**E-012. A.**", "A", ""),
+            ("**E-012. A.** Text", "A", "Text"),
+            ("E-012: Dr. Smith. Text", "Dr. Smith", "Text"),
+            (
+                "E-012: Bug no. 5 is back. Text",
+                "Bug no. 5 is back",
+                "Text",
+            ),
+            ("E-012: See (fig. 3). Text", "See (fig. 3)", "Text"),
+            ("E-012: Reads a.md. Text", "Reads a.md", "Text"),
+            (
+                "E-012: Says \"a. B\" now. Text",
+                "Says \"a. B\" now",
+                "Text",
+            ),
+            (
+                "E-012: Says \u{201c}a. B\u{201d} now. Text",
+                "Says \u{201c}a. B\u{201d} now",
+                "Text",
+            ),
+            ("E-012: Over 5\" wide. Text", "Over 5\" wide", "Text"),
         ] {
             let mut expected = text.to_owned();
             if !text.is_empty() {
@@ -1060,12 +1134,134 @@ mod tests {
         }
     }
 
+    /// Nobody can tell whether a ticked entry is fixed, decided or handled.
+    #[test]
+    fn an_item_with_a_box_to_tick_is_an_entry_that_keeps_it() {
+        for own in ["[ ]", "[x]", "[X]"] {
+            for start in ["- ", "1. ", "- a\n  - "] {
+                let log = format!("{start}{own} **B-001**: Crash\n");
+                let expected = format!("{own} **B-001**: Crash\n");
+                assert_eq!(record(&log), ("Crash".to_owned(), expected));
+                let split = split(&log);
+                assert_eq!(split.entries[0].title.kind, TitleKind::Changed);
+                assert_eq!(split.entries[0].status, None);
+                assert_whole(&log);
+            }
+        }
+        for text in [
+            "- [y] B-001: a",
+            "- [x]B-001: a",
+            "### [x] B-001. a",
+            "- [ ]",
+        ] {
+            assert!(split(text).entries.is_empty(), "{text:?}");
+        }
+    }
+
+    /// The lines and IDs that no entry has, with where they are.
+    fn strays(text: &str) -> Vec<(usize, String, String)> {
+        let strays = split(text).strays.into_iter();
+        strays.map(|own| (own.line, own.id, own.place)).collect()
+    }
+
+    #[test]
+    fn an_id_outside_entries_is_named_with_where_it_is() {
+        const HEADING: &str = "after something else in a heading";
+        const ITEM: &str = "after something else in an item";
+        const TEXT: &str = "not at the start of a heading or an item";
+        const MENTION: &str = "without a title right after it";
+        for (text, line, place) in [
+            ("### Decision D-004: Fourth", 1, HEADING),
+            ("### <a id=\"d-004\"></a>D-004. Fourth", 1, HEADING),
+            ("### [2024-01-02] D-004: Fourth", 1, HEADING),
+            ("### \u{1f41b} D-004. Fourth", 1, HEADING),
+            ("Four, or\nD-004. Fourth\n===", 2, HEADING),
+            ("- Fixed D-004 by hand", 1, ITEM),
+            ("- \u{1f41b} **D-004**: x", 1, ITEM),
+            ("- a\n  - b\n    c D-004", 3, ITEM),
+            ("## **D-004's** title", 1, MENTION),
+            ("- D-004/5", 1, MENTION),
+            ("- D-004\n  Title", 1, MENTION),
+            ("**D-004. Fourth**\n\nText.", 1, TEXT),
+            ("- a\n\n  D-004", 3, TEXT),
+            ("See a, D-004 and b.", 1, TEXT),
+            ("| ID |\n| - |\n| D-004 |", 3, "in a table"),
+            ("a\n\n> - see\n> - D-004: a", 4, "in a quote"),
+            ("> ```\n> D-004\n> ```", 2, "in a quote"),
+            ("```\n### D-004. a\n```", 2, "in code"),
+            ("- a\n\n      D-004", 3, "in code"),
+            ("<details>\n<summary>D-004. Use X</summary>", 2, "in HTML"),
+            (
+                "## B-52 module\n\n- D-004: x",
+                3,
+                "below line 1, which is not split",
+            ),
+            (
+                "- D-12: a\n  - D-004: x",
+                2,
+                "below line 1, which is not split",
+            ),
+        ] {
+            let expected = (line, "D-004".to_owned(), place.to_owned());
+            assert_eq!(strays(text), [expected], "{text:?}");
+        }
+        for text in [
+            // A type that is not known, and what is no ID at all.
+            "See X-004, d-004, D-04, XD-004 and B-737-800.",
+            // The reason for the whole line names them.
+            "- D-001, D-002: x",
+            "## D-12 and D-013",
+            "D-001 is below.\n\n### D-001. A",
+        ] {
+            assert_eq!(strays(text), [], "{text:?}");
+        }
+        assert_eq!(strays("D-001, D-002\n\nD-001").len(), 2);
+    }
+
+    /// The text of an entry may cite others anywhere.
+    #[test]
+    fn an_id_in_an_entry_is_named_only_if_it_starts_a_line_with_a_mark() {
+        for (line, is_named) in [
+            ("- D-004: a", true),
+            ("- [x] D-004: a", true),
+            ("  12. **D-004** a", true),
+            ("| D-004 | a |", true),
+            ("> D-004. a", true),
+            ("#### **D-004's** title", true),
+            ("see\nD-004 for it", false),
+            ("see\n  D-004 for it", false),
+            ("- see D-004", false),
+            ("- x D-004", false),
+            ("| a | D-004 |", false),
+        ] {
+            for eol in ["\n", "\r\n"] {
+                let log = format!("### D-001. A\n\n{line}\n").replace('\n', eol);
+                let expected = (3, "D-004".to_owned(), "in the text of D-001".to_owned());
+                let expected = is_named.then_some(expected);
+                assert_eq!(strays(&log).into_iter().next(), expected, "{log:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_heading_in_an_entry_that_repeats_its_id_is_a_part_of_it() {
+        let log = "### D-001. A\n#### D-002. B\n##### D-002 in detail\n";
+        let split = split(log);
+        let found: Vec<_> = split
+            .entries
+            .iter()
+            .map(|own| (&*own.id, own.lines))
+            .collect();
+        assert_eq!(found, [("D-001", (1, 1)), ("D-002", (2, 3))]);
+    }
+
     #[test]
     fn what_is_not_quite_an_id_is_refused_with_the_reason() {
         for (start, reason) in [
             ("D-12. Title", "`D-12` is not an ID"),
             ("D-012a Title", "`D-012a` is not an ID"),
             ("D-012.5 Title", "`D-012.5` is not an ID"),
+            ("D-012_5 Title", "`D-012_5` is not an ID"),
             ("B-737-800 lands", "`B-737-800` is not an ID"),
             ("d-012. Title", "the prefix is written `D`"),
         ] {
@@ -1090,6 +1286,9 @@ mod tests {
             "**D-001** / **D-002** x",
             "D-001 to D-050",
             "D-001 \u{2013} D-050",
+            "D-001 -- D-050",
+            "D-001 & `D-002`: x",
+            "D-001; D-002 x",
         ] {
             // It may be the title of a section, so what is below it is read.
             let split = split(&format!(
@@ -1115,6 +1314,8 @@ mod tests {
             "## D-012's title",
             "## See D-012",
             "## XD-012 x",
+            "## D-012... or not",
+            "## D-012..D-050 x",
             "> ### D-012. Title",
             "```\n### D-012. Title\n```",
             "    ### D-012. Title",
@@ -1183,11 +1384,37 @@ mod tests {
             ("- **Date:** `2026-12-24`", DAY),
             ("- **Decided by**: overseer, 2026-12-24.", DAY),
             ("Decided on: 2026-12-24 ", DAY),
-            ("Found: in CI (2026-12-24)", DAY),
+            ("Decided on: 2026-12-24", DAY),
+            ("Found by: Ann, Bob (2026-12-24)", DAY),
             ("Date: 2026-12-24\n\nSince 2025-01-01.", DAY),
             ("Date: 2026-12-24\nReview: 2027-01-01", DAY),
             ("Date: 2026-12-24\nDecided: 2026-12-25", None),
-            ("Decided: not before 2026-01-01, 2026-12-24", None),
+            ("2026-12-24\n\nText.\n\n2027-01-01", DAY),
+            ("Date: 2026-12-24\n\n#### Review\n\nDate: 2027-01-01", DAY),
+            ("Decided by: not before 2026-01-01, 2026-12-24", None),
+            // When something ends or is due.
+            ("Date fixed: 2026-12-24", None),
+            ("Date due: 2026-12-24", None),
+            ("Date of next review: 2026-12-24", None),
+            ("Date superseded: 2026-12-24", None),
+            ("Decided: revisit on 2026-12-24", None),
+            ("Accepted risk: expires 2026-12-24", None),
+            ("Added to the backlog: review by 2026-12-24", None),
+            ("Found a workaround: works until 2026-12-24", None),
+            ("Accepted: for now, 2026-12-24", None),
+            ("Accepted: until the review (2026-12-24)", None),
+            ("Added by: 2026-12-24", None),
+            ("Added by: , 2026-12-24", None),
+            ("Accepted by: Ann, until 2026-12-24", None),
+            ("Accepted by: Ann (until 2026-12-24)", None),
+            // The day of the release, or its name.
+            ("Found in: 1.2 (2026-12-24)", None),
+            ("Found in: 2026-12-24", None),
+            ("Found by: users of 1.2, 2026-12-24", None),
+            // A line that goes on, or that is about something else.
+            ("It works until\n2026-12-24", None),
+            ("Next review:\n\n2026-12-24", None),
+            ("#### Review\n\nDate: 2026-12-24", None),
             ("Date: 2026-13-24", None),
             ("Date: 24.12.2026", None),
             ("Findings, 2026-12-24: none", None),

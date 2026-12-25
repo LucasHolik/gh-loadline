@@ -17,6 +17,7 @@ use crate::repo::{FilePath, ReadError, Repo};
 use crate::text::{excerpt, list_at_most};
 use crate::tokens;
 
+use preview::how_to_give_a_status;
 use split::{Entry, Split, Stray, Unknown};
 
 /// The most prefixes that a message lists.
@@ -78,22 +79,32 @@ pub fn read(
         return Err(explain_no_entries(&path, types, &split));
     }
 
-    let mut has_unused_status = status.is_some();
-    for entry in split.entries.iter_mut().filter(|own| own.status.is_none()) {
-        let Some(status) = status else {
-            break;
-        };
-        let own_type = &types[entry.record_type];
-        if own_type.group_of(status).is_none() {
-            return Err(format!(
-                "{path}:{}: the headings give {} no status, and {}",
-                entry.lines.0,
-                excerpt(&entry.id),
-                not_a_status(own_type, status)
-            ));
+    let mut has_unused_status = false;
+    if let Some(status) = status {
+        let lacking = without_status(types, split.entries.iter());
+        has_unused_status = lacking.is_empty();
+        for entry in split.entries.iter_mut().filter(|own| own.status.is_none()) {
+            let own_type = &types[entry.record_type];
+            if own_type.group_of(status).is_none() {
+                return Err(format!(
+                    "{path}:{}: the headings give {} no status, and {}",
+                    entry.lines.0,
+                    excerpt(&entry.id),
+                    // What is right for this type alone may be wrong for the next.
+                    if lacking.len() == 1 {
+                        not_a_status(own_type, status)
+                    } else {
+                        format!(
+                            "`{}` is not a status of the type `{}`. {}",
+                            excerpt(status),
+                            own_type.name,
+                            how_to_give_a_status(&lacking)
+                        )
+                    }
+                ));
+            }
+            entry.status = Some(status.to_owned());
         }
-        entry.status = Some(status.to_owned());
-        has_unused_status = false;
     }
 
     let taken = files_by_id(records);
@@ -216,6 +227,21 @@ fn find(repo: &Repo, records: &Records, typed: &Path) -> Result<(FilePath, Strin
     Ok((path, text))
 }
 
+/// The types of the entries that have no status, in the order of the config.
+fn without_status<'t, 'e>(
+    types: &'t [RecordType],
+    entries: impl Iterator<Item = &'e Entry>,
+) -> Vec<&'t RecordType> {
+    let mut lacks = vec![false; types.len()];
+    for entry in entries {
+        lacks[entry.record_type] |= entry.status.is_none();
+    }
+    let types = types.iter().zip(lacks);
+    types
+        .filter_map(|(own, lacks)| lacks.then_some(own))
+        .collect()
+}
+
 /// The first file with each ID, whether or not it can be read as a record.
 fn files_by_id(records: &Records) -> HashMap<&str, &FilePath> {
     let others = records.unreadable().iter().chain(records.doubtful());
@@ -273,12 +299,9 @@ fn explain_no_entries(path: &FilePath, types: &[RecordType], split: &Split) -> S
             excerpt(id)
         )
     });
-    let stray = split.strays.first().map(|Stray { id, line, .. }| {
-        format!(
-            " Line {line} starts with {}, but is neither of these.",
-            excerpt(id)
-        )
-    });
+    let stray = split.strays.first();
+    let stray = stray
+        .map(|Stray { id, line, place }| format!(" Line {line} has {}, but {place}.", excerpt(id)));
     format!(
         "{path} has no entries that could become records. An entry is a heading such as `### \
          {}-012. Title`, with its text below, or an item of a list such as `- **{}-073. Title.** \
