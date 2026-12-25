@@ -295,6 +295,6 @@ None.
 - **Title**: loses one full stop or colon at its end. If it cannot hold what the line says, because of a link, a ticked box or more than 200 characters, the record's text starts with the whole original.
 - **Text**: the bytes of the log. Only the indent of a list item is removed, by columns, because it would turn text into code.
 - **Status**: the nearest heading above that is a status of the type. Parents count, so that `## Open` with `### Storage` below it gives `open`. The price is that `## Accepted` with `### Deprecated` below it gives `accepted`. `Closed` gives `accepted` or `fixed`, but only directly above the entry and only for decisions and bugs, because it does not say how something was closed.
-- **Date**: only from a line with a label such as `Date` or `Decided by`, with nothing after the date, if no other line has one. `Date due` or `Found in: 1.2 (2024-01-01)` is not the date of the record.
+- **Date**: only from a line with a label such as `Date` or `Decided by`, with nothing after the date, or from a first line that is only a date, and only if no other line has one. Lines in code, HTML and nested items do not count. `Date due` or `Found in: 1.2 (2024-01-01)` is not the date of the record.
 - **No entries**: exit code 2, as for `renumber` with a file that is not a record, because nothing that was asked can be done.
 - **Decided by**: overseer, 2026-12-25.
