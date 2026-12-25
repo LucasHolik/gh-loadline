@@ -588,6 +588,28 @@ mod baseline {
         }
     }
 
+    /// The new CLAUDE.md must not pay for what is right by now.
+    #[test]
+    fn a_shorter_block_can_correct_an_error() {
+        let sandbox = Sandbox::new();
+        let block = format!("{START} (old) -->\n{}{END}\n", text_of(1_000));
+        let agents = text_of(5_000) + "\n" + &block;
+        for entry in ["\"AGENTS.md\" = 5500", "\"other.md\" = 1"] {
+            let is_named = entry.contains(AGENTS);
+            let limit = if is_named { 4_000 } else { 5_500 };
+            let config = format!("{TABLE}[limits]\n\"AGENTS.md\" = {limit}\n");
+            let baseline = format!("version = 1\n[files]\n{entry}\n");
+            let files = [(AGENTS, &*agents), (CONFIG, &config), (BASELINE, &baseline)];
+            let repo = repo_with(&sandbox, &files);
+            assert_eq!(check(&sandbox, &repo).code, Some(1));
+            set_up_twice(&sandbox, &repo);
+            assert_passes(&sandbox, &repo);
+            let size = tokens(&sandbox, &repo, CLAUDE);
+            assert!(entries(&repo).contains(&(CLAUDE.to_owned(), size)));
+            fs::remove_dir_all(repo).unwrap();
+        }
+    }
+
     /// The new CLAUDE.md loads all of AGENTS.md, and may have a lower limit.
     #[test]
     fn a_new_claude_file_gets_an_entry() {
