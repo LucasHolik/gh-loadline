@@ -39,18 +39,42 @@ enum Sign {
     Id,
     /// What follows the ID in the name of a record, which was renumbered.
     AfterId,
-    /// Nothing but the size, for two files of the same sort.
-    Size,
+    /// Only what sort of file it is, so all depends on the size.
+    Sort,
 }
 
-const SIGNS: [Sign; 6] = [
-    Sign::Names(3),
-    Sign::Names(2),
-    Sign::Names(1),
-    Sign::Id,
-    Sign::AfterId,
-    Sign::Size,
+/// How the sizes of two files with the same sign have to compare.
+#[derive(Clone, Copy)]
+enum Size {
+    /// Each is the only one that is about as large as the other.
+    Alike,
+    /// Each is the only one left, and the new one is no larger than the entry.
+    NoLarger,
+    /// Each is the only one left.
+    Any,
+}
+
+/// The grounds to take two files for the same one, the strongest first (D-041). Files get
+/// shorter while their entries stay, so one that is no larger than the entry needs less
+/// than one that is.
+const GROUNDS: [(Size, &[Sign]); 4] = [
+    (
+        Size::Alike,
+        &[
+            Sign::Names(3),
+            Sign::Names(2),
+            Sign::Names(1),
+            Sign::Id,
+            Sign::AfterId,
+        ],
+    ),
+    (Size::NoLarger, &ENOUGH),
+    (Size::Alike, &[Sign::Sort]),
+    (Size::Any, &ENOUGH),
 ];
+
+/// The signs that are enough even if the sizes differ.
+const ENOUGH: [Sign; 4] = [Sign::Names(3), Sign::Names(2), Sign::Names(1), Sign::Id];
 
 /// The value of a sign for one file. Entry files are measured with their imports, so
 /// they have nothing in common with others.
@@ -59,7 +83,7 @@ enum Value<'a> {
     Names { last: &'a Path, is_entry: bool },
     Id(&'a str, &'a str),
     AfterId(&'a str, &'a str),
-    Size { ending: &'a OsStr, is_entry: bool },
+    Sort { ending: &'a OsStr, is_entry: bool },
 }
 
 /// The files with one value, as their sizes and positions.
@@ -72,18 +96,14 @@ struct Group {
 /// For each file that is gone, the position of the one in `new` that it probably is
 /// now, if any. No two get the same.
 ///
-/// If several could be meant, only the sizes can tell, and then each has to be the only
-/// one that is about as large as the other. A file that has the same name or ID, and is
-/// the only one left, may have any size: files get shorter while their entries stay.
-/// That is the weaker ground, so it comes after the sizes for every sign (D-041).
+/// If several could be meant, only the sizes can tell. What counts more is in `GROUNDS`.
 pub fn find(config: &Config, gone: &[Gone], new: &[New]) -> Vec<Option<usize>> {
     let types = config.record_types();
     let mut found = vec![None; gone.len()];
     let mut is_taken = vec![false; new.len()];
-    let by_size = SIGNS.map(|sign| (sign, true));
-    let whatever_size = SIGNS.map(|sign| (sign, false));
-    let whatever_size = whatever_size.into_iter().filter(|(own, _)| own.is_enough());
-    for (sign, is_by_size) in by_size.into_iter().chain(whatever_size) {
+    let grounds = GROUNDS.iter();
+    let grounds = grounds.flat_map(|&(size, signs)| signs.iter().map(move |&own| (size, own)));
+    for (size, sign) in grounds {
         let mut groups: HashMap<Value, Group> = HashMap::new();
         for (position, own) in new.iter().enumerate() {
             if !is_taken[position]
@@ -102,12 +122,7 @@ pub fn find(config: &Config, gone: &[Gone], new: &[New]) -> Vec<Option<usize>> {
             }
         }
         for group in groups.into_values() {
-            let pairs = if is_by_size {
-                group.pairs_by_size()
-            } else {
-                group.only_pair().into_iter().collect()
-            };
-            for (old, now) in pairs {
+            for (old, now) in group.pairs(size) {
                 found[old] = Some(now);
                 is_taken[now] = true;
             }
@@ -149,17 +164,12 @@ impl Sign {
                 .filter(|(_, _, rest)| rest.starts_with('-'))
                 .map(|(prefix, _, rest)| Value::AfterId(prefix, rest)),
             // Two records with different IDs are two records, and one is no other file.
-            Self::Size if id().is_some() || is_in_a_folder_of(types, path) => None,
-            Self::Size => Some(Value::Size {
+            Self::Sort if id().is_some() || is_in_a_folder_of(types, path) => None,
+            Self::Sort => Some(Value::Sort {
                 ending: path.extension().unwrap_or_default(),
                 is_entry,
             }),
         }
-    }
-
-    /// Whether it is enough without the size.
-    fn is_enough(self) -> bool {
-        matches!(self, Self::Names(_) | Self::Id)
     }
 }
 
@@ -168,21 +178,21 @@ fn is_in_a_folder_of(types: &[RecordType], path: &Path) -> bool {
 }
 
 impl Group {
-    /// Pairs of a file that is gone and a new one, if their sizes can tell.
-    fn pairs_by_size(mut self) -> Vec<(usize, usize)> {
-        self.gone.sort_unstable();
-        self.new.sort_unstable();
-        // Two that have the same size to the token come before all others.
-        let mut pairs = self.take_pairs(|_| 0);
-        pairs.extend(self.take_pairs(|tokens| tokens / TOLERANCE));
-        pairs
-    }
-
-    /// The pair, if there is only one of each.
-    fn only_pair(&self) -> Option<(usize, usize)> {
+    /// Pairs of a file that is gone and a new one.
+    fn pairs(mut self, size: Size) -> Vec<(usize, usize)> {
+        if let Size::Alike = size {
+            self.gone.sort_unstable();
+            self.new.sort_unstable();
+            // Two that have the same size to the token come before all others.
+            let mut pairs = self.take_pairs(|_| 0);
+            pairs.extend(self.take_pairs(|tokens| tokens / TOLERANCE));
+            return pairs;
+        }
         match (&*self.gone, &*self.new) {
-            (&[(_, old)], &[(_, now)]) => Some((old, now)),
-            _ => None,
+            (&[(entry, old)], &[(tokens, now)]) if matches!(size, Size::Any) || tokens <= entry => {
+                vec![(old, now)]
+            }
+            _ => Vec::new(),
         }
     }
 

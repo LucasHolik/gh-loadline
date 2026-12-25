@@ -555,6 +555,28 @@ mod checking {
         }
     }
 
+    /// Files get shorter while their entries stay, and then one may have the size that
+    /// another had.
+    #[test]
+    fn files_that_shrank_in_a_renamed_folder_keep_their_names() {
+        let sandbox = Sandbox::new();
+        let config = "version = 1\n[limits]\n\"manual/*\" = 4000\n";
+        let files = [
+            ("loadline.toml", config),
+            ("manual/guide1.md", &*text(5_500)),
+            ("manual/guide3.md", &text(6_500)),
+        ];
+        let entries = "\"docs/guide1.md\" = 6500\n\"docs/guide3.md\" = 7000\n";
+        let repo = repo(&sandbox, &files, entries);
+        let report = check(&sandbox, &repo).stdout;
+        for name in ["guide1.md", "guide3.md"] {
+            let expected = format!(
+                "docs/{name} is gone, but still has an entry. If manual/{name} is the same file"
+            );
+            assert_says(&report, &[&expected]);
+        }
+    }
+
     /// The other record still has the old ID, but only one of them had the entry.
     #[test]
     fn a_record_that_loadline_renumbered_is_named_and_not_the_other() {
