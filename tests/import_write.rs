@@ -298,9 +298,10 @@ fn a_record_with_another_text_is_a_clash() {
         log.replace("Text.", "Other text.") + "\n### D-003. C\n",
     );
     let expected = "D-001 on line 3 is the ID of docs/decisions/D-001-a.md already. If it was \
-                    imported before and only that file has changed since, remove the entry from the \
-                    log. If the log is right, remove that file. If they are different things, give \
-                    the entry another ID in the log, and correct what cites it.";
+                    imported before, that file has all of its text, and only the file has changed \
+                    since, remove the entry from the log. If the log is right, remove that file. If \
+                    they are different things, give the entry another ID in the log, and correct \
+                    what cites it.";
     assert_has(&import(&sandbox, &repo, &[]).stdout, &[expected]);
     assert_refused(&sandbox, &repo, &[], &["nothing was written", expected]);
     // If the log is right, the second way out that it names works.
@@ -325,7 +326,7 @@ fn a_record_that_was_corrected_after_the_import_can_leave_the_log() {
     write(&repo, path, &corrected);
     let more = "### D-002. B\n\nSee [a](#d-001-a).\n";
     write(&repo, LOG, log.to_owned() + more);
-    let expected = "only that file has changed since, remove the entry from the log.";
+    let expected = "only the file has changed since, remove the entry from the log.";
     assert_refused(&sandbox, &repo, &[], &[expected]);
     write(&repo, LOG, "## Closed\n\n".to_owned() + more);
     assert_has(&written(&sandbox, &repo, &[]), &["1 record from"]);
@@ -349,6 +350,33 @@ fn an_id_that_two_files_or_two_entries_have_is_a_clash() {
     write(&repo, LOG, log.to_owned() + "\n### D-001. A\n\nText.\n");
     let expected = "D-001 on line 7 is on line 3 too.";
     assert_refused(&sandbox, &repo, &[], &[expected]);
+}
+
+/// Such a log has only one line by most counts.
+#[test]
+fn lines_that_end_with_a_carriage_return_alone_are_read_too() {
+    for (log, folder) in [
+        (
+            "## Closed\n\n### D-001. A\n\nText.\n\n### D-002. B\n\nMore.\n",
+            "all",
+        ),
+        (
+            "## Closed\r\n\r\n### D-001. A\r\n\r\nText.\n\n### D-002. B\r\r\nMore.\r",
+            "mixed",
+        ),
+    ] {
+        let log = if folder == "all" {
+            log.replace('\n', "\r")
+        } else {
+            log.to_owned()
+        };
+        let sandbox = Sandbox::new();
+        let repo = repo_with(&sandbox, &log, &[]);
+        assert_has(&written(&sandbox, &repo, &[]), &["2 records"]);
+        assert_has(&written(&sandbox, &repo, &[]), &["All 2 entries"]);
+        write(&repo, LOG, log.replace("D-002", "D-001"));
+        assert_refused(&sandbox, &repo, &[], &["too. Give one of them another ID"]);
+    }
 }
 
 #[test]
@@ -414,6 +442,232 @@ fn text_that_markdown_reads_as_a_heading_is_named_before_the_log_goes() {
     fs::remove_file(repo.join(path)).unwrap();
     written(&sandbox, &repo, &[]);
     assert!(read(&repo, path).ends_with("Why we\nchose it.\n"));
+}
+
+/// Text that was meant to be separated from the next entry can look like an entry or a
+/// status, which would make a false record, or give a false status to all that follow.
+mod underlined {
+    use super::*;
+
+    const ENTRY: &str = "D-002 replaced this.\n---\n";
+    const REAL: &str = "\n### D-002. Use make\n\nMore.\n";
+
+    /// The log with a blank line above a line.
+    fn as_text(log: &str, line: usize) -> String {
+        let mut lines: Vec<_> = log.split('\n').collect();
+        lines.insert(line - 1, "");
+        lines.join("\n")
+    }
+
+    /// The log with these marks before a line, and without the next one.
+    fn with_marks(log: &str, line: usize, marks: &str) -> String {
+        let mut lines: Vec<_> = log.split('\n').collect();
+        let marked = format!("{marks} {}", lines[line - 1]);
+        lines[line - 1] = &marked;
+        lines.remove(line);
+        lines.join("\n")
+    }
+
+    /// Asserts that this alone has to be settled, for the preview too, and returns the
+    /// preview.
+    #[track_caller]
+    fn assert_only(sandbox: &Sandbox, repo: &Path, args: &[&str], expected: &str) -> String {
+        let run = import(sandbox, repo, args);
+        assert_eq!((run.code, run.stderr.as_str()), (Some(0), ""), "{run:?}");
+        let first = "To settle before it can be split:\n  ";
+        assert_has(&run.stdout, &[&format!("{first}{expected}\n\n")]);
+        assert_lacks(&run.stdout, &["To write the", "There is nothing"]);
+        let only = format!("settled in {LOG} first:\n  {expected}\n");
+        assert_refused(sandbox, repo, args, &[&only]);
+        run.stdout
+    }
+
+    #[test]
+    fn text_that_looks_like_an_entry_is_settled_first() {
+        let expected = "The text on line 7 starts with \"D-002 replaced this.\" and would be an entry, \
+                        but only because line 8 below it makes it a heading. Other entries, such as \
+                        the one on line 3, start with `###`. If it is text, put a blank line above \
+                        line 8. If it is an entry, write it on one line with `### ` before it, and \
+                        remove line 8.";
+        let start = format!("## Closed\n\n### D-001. Use Git\n\nText.\n\n{ENTRY}");
+        // The entry that has the ID comes at once, later, or not at all.
+        for rest in [REAL, &format!("\n### D-003. C\n\n[a](#d-002)\n{REAL}"), ""] {
+            let sandbox = Sandbox::new();
+            let log = format!("{start}{rest}");
+            let repo = repo_with(&sandbox, &log, &[]);
+            let found = assert_only(&sandbox, &repo, &[], expected);
+            if rest.contains("D-003") {
+                assert_has(&found, &["#d-002 becomes D-002-use-make.md"]);
+            }
+
+            write(&repo, LOG, as_text(&log, 8));
+            written(&sandbox, &repo, &[]);
+            let first = read(&repo, "docs/decisions/D-001-use-git.md");
+            assert!(
+                first.ends_with("\n\nText.\n\nD-002 replaced this.\n"),
+                "{first}"
+            );
+            let second = repo.join("docs/decisions/D-002-use-make.md");
+            assert_eq!(second.exists(), !rest.is_empty());
+            fs::remove_dir_all(repo.join("docs/decisions")).unwrap();
+
+            write(&repo, LOG, with_marks(&log, 7, "###"));
+            if rest.is_empty() {
+                written(&sandbox, &repo, &[]);
+                let second = read(&repo, "docs/decisions/D-002-replaced-this.md");
+                assert_has(&second, &["title: replaced this\nstatus: accepted\n"]);
+            } else {
+                // Now they really have the same ID.
+                assert_refused(&sandbox, &repo, &[], &["is on line 7 too."]);
+            }
+        }
+    }
+
+    #[test]
+    fn text_below_items_that_looks_like_an_entry_is_settled_first() {
+        let log = "## Closed\n\n- **D-001. A.** Text\n\nD-002 replaced\nthis.\n---\n\nMore.\n\n- \
+                   **D-003. B.** Text\n";
+        let sandbox = Sandbox::new();
+        let repo = repo_with(&sandbox, log, &[]);
+        let expected = "The text on lines 5-6 starts with \"D-002 replaced\" and would be an entry, \
+                        but only because line 7 below it makes it a heading. Other entries, such as \
+                        the one on line 3, are items of a list. If it is text, put a blank line above \
+                        line 7. If it is an entry, write it on one line with `- ` before it, remove \
+                        line 7, and put two spaces before each line of its text.";
+        assert_only(&sandbox, &repo, &[], expected);
+        write(&repo, LOG, as_text(log, 7));
+        let text = written(&sandbox, &repo, &[]);
+        assert_has(&text, &["2 records", "  lines 5-6: D-002 replaced\n"]);
+        fs::remove_dir_all(repo.join("docs/decisions")).unwrap();
+        let one_line = log.replace("replaced\nthis", "replaced this");
+        let one_line = one_line.replace("More.", "  More.");
+        write(&repo, LOG, with_marks(&one_line, 5, "-"));
+        assert_has(&written(&sandbox, &repo, &[]), &["3 records"]);
+        let second = read(&repo, "docs/decisions/D-002-replaced-this.md");
+        assert!(second.ends_with("---\n\nMore.\n"), "{second}");
+    }
+
+    #[test]
+    fn text_that_looks_like_a_status_is_settled_first() {
+        // The status is one that the others have, or not.
+        for (id, own, status) in [("B", "bugs", "fixed"), ("D", "decisions", "withdrawn")] {
+            let log = format!(
+                "## Open\n\n### {id}-001. A\n\nText.\n\nFixed\n---\n\n### {id}-002. B\n\n## \
+                 {status}\n\n### {id}-003. C\n"
+            );
+            let sandbox = Sandbox::new();
+            let repo = repo_with(&sandbox, &log, &[]);
+            let expected = "The text on line 7 starts with \"Fixed\" and would be the status of what \
+                            is below it, but only because line 8 below it makes it a heading. Other \
+                            statuses, such as the one on line 1, start with `##`. If it is text, put \
+                            a blank line above line 8. If it is a status, write it on one line with \
+                            `## ` before it, and remove line 8.";
+            assert_only(&sandbox, &repo, &[], expected);
+            // One that is wrong for this type may be right without the text.
+            assert_only(&sandbox, &repo, &["--status", "handled"], expected);
+
+            write(&repo, LOG, as_text(&log, 8));
+            written(&sandbox, &repo, &[]);
+            let path = |number, name| format!("docs/{own}/{id}-00{number}-{name}.md");
+            let first = read(&repo, &path(1, "a"));
+            assert!(first.ends_with("\n\nText.\n\nFixed\n"), "{first}");
+            assert_has(&read(&repo, &path(2, "b")), &["status: open\n"]);
+            fs::remove_dir_all(repo.join("docs").join(own)).unwrap();
+
+            write(&repo, LOG, with_marks(&log, 7, "##"));
+            if id == "B" {
+                written(&sandbox, &repo, &[]);
+                assert_has(&read(&repo, &path(2, "b")), &["status: fixed\n"]);
+            } else {
+                assert_refused(&sandbox, &repo, &[], &["1 entry has no status"]);
+            }
+        }
+        // Even where it is the last line, nobody may lose the word.
+        let sandbox = Sandbox::new();
+        let repo = repo_with(&sandbox, "## Open\n\n### B-001. A\n\nFixed\n===\n", &[]);
+        assert_refused(&sandbox, &repo, &[], &["The text on line 5 starts with"]);
+        // Nor if the rest was imported before.
+        write(&repo, LOG, "## Open\n\n### B-001. A\n");
+        written(&sandbox, &repo, &[]);
+        write(&repo, LOG, "## Open\n\n### B-001. A\n\nFixed\n===\n");
+        assert_refused(&sandbox, &repo, &[], &["The text on line 5 starts with"]);
+        let preview = import(&sandbox, &repo, &[]).stdout;
+        assert_lacks(&preview, &["nothing to write"]);
+    }
+
+    /// An ID belongs to the heading that has it, so nothing else is an entry here.
+    #[test]
+    fn text_that_hides_the_only_entry_is_settled_first() {
+        for (log, line, marks) in [
+            (
+                "## Open\n\n- **B-001. A.** Text\n\nB-001 is all.\n---\n",
+                6,
+                "are items of a list",
+            ),
+            (
+                "## Open\n\nB-001 is all.\n---\n\n### B-001. A\n\nText.\n",
+                4,
+                "start with `###`",
+            ),
+        ] {
+            let sandbox = Sandbox::new();
+            let repo = repo_with(&sandbox, log, &[]);
+            let expected = ["starts with \"B-001 is all.\" and", marks];
+            assert_refused(&sandbox, &repo, &[], &expected);
+            write(&repo, LOG, as_text(log, line));
+            written(&sandbox, &repo, &[]);
+            assert_has(&read(&repo, "docs/bugs/B-001-a.md"), &["\nText"]);
+        }
+    }
+
+    /// The advice is to look like the others, and a list of all entries has none.
+    #[test]
+    fn the_marks_are_those_of_what_it_would_be() {
+        for (log, expected) in [
+            (
+                "## Open\n\n- B-002: B\n\n### B-001. A\n\nB-002 is alike.\n---\n\n### B-002. B\n",
+                "line 5, start with `###`",
+            ),
+            // The nearest one above has the right number.
+            (
+                "## Open\n\n#### B-001. A\n\n### B-002. B\n\nB-009 is alike.\n---\n",
+                "line 5, start with `###`",
+            ),
+            (
+                "# Open\n\n### B-001. A\n\nFixed\n---\n\n### B-002. B\n",
+                "line 1, start with `#`",
+            ),
+        ] {
+            let sandbox = Sandbox::new();
+            let repo = repo_with(&sandbox, log, &[]);
+            assert_refused(&sandbox, &repo, &[], &[expected]);
+        }
+    }
+
+    /// What is wrong above the text has nothing to do with it.
+    #[test]
+    fn an_entry_above_it_still_needs_a_status() {
+        let log = format!("### D-001. A\n\n{ENTRY}\n## Closed\n\n### D-003. C\n");
+        let sandbox = Sandbox::new();
+        let repo = repo_with(&sandbox, &log, &[]);
+        let expected = [
+            "The text on line 3 starts with",
+            "1 entry has no status",
+            "Without a status: D-001 on line 1.\n",
+        ];
+        assert_refused(&sandbox, &repo, &[], &expected);
+    }
+
+    /// The records have all of the text already, so nothing can be lost.
+    #[test]
+    fn entries_that_were_imported_before_stay_as_they_are() {
+        let log = "# Closed\n\nD-001. A\n---\n\nText.\n\nD-002. B\n---\n";
+        let sandbox = Sandbox::new();
+        let repo = repo_with(&sandbox, log, &[]);
+        assert_has(&written(&sandbox, &repo, &[]), &["2 records"]);
+        write(&repo, LOG, log.to_owned() + "\n## D-003. C\n");
+        assert_has(&written(&sandbox, &repo, &[]), &["1 record from"]);
+    }
 }
 
 mod folders {
@@ -878,6 +1132,36 @@ mod failures {
         assert_eq!(files.count(), 100);
     }
 
+    /// Each changes the baseline and may fail after that, but what it undoes must not be
+    /// the work of another. Which one is first is a matter of luck, so this tries often.
+    #[test]
+    fn runs_at_the_same_moment_keep_the_entries_of_long_records() {
+        let mut log = "## Closed\n".to_owned();
+        for number in 100..130 {
+            let text = "word ".repeat(if number % 7 == 0 { 5 } else { 1_500 });
+            let _ = write!(log, "### D-{number}. A\n\n{text}\n\n");
+        }
+        let sandbox = Sandbox::new();
+        let repo = repo_with(&sandbox, &log, &[("loadline.toml", TABLE)]);
+        for _ in 0..15 {
+            write(&repo, "loadline-baseline.toml", "version = 1\n");
+            let start = |_| {
+                let mut command = sandbox.loadline(&repo, &["import", LOG, "--write"]);
+                let command = command.stdout(Stdio::null()).stderr(Stdio::null());
+                command.spawn().unwrap()
+            };
+            let running: Vec<_> = (0..3).map(start).collect();
+            for mut own in running {
+                own.wait().unwrap();
+            }
+            import(&sandbox, &repo, &["--write"]);
+            assert_has(&written(&sandbox, &repo, &[]), &["All 30 entries"]);
+            let run = check(&sandbox, &repo);
+            assert_eq!(run.code, Some(0), "{run:?}");
+            fs::remove_dir_all(repo.join("docs/decisions")).unwrap();
+        }
+    }
+
     /// Runs it where no file may have more than 1 KiB, or 2 in some shells, after a
     /// command that says what then happens to the process.
     #[cfg(unix)]
@@ -936,6 +1220,42 @@ mod failures {
         fs::remove_file(repo.join(path)).unwrap();
         written(&sandbox, &repo, &[]);
         assert_eq!(check(&sandbox, &repo).code, Some(0));
+    }
+
+    /// A short record comes before the baseline, so that only one of two runs gets that
+    /// far, and no long one does. If all are long, the baseline is first.
+    #[cfg(unix)]
+    #[test]
+    fn it_can_be_killed_at_the_baseline() {
+        let long = "x".repeat(10_000);
+        let entries = [("A", &*long), ("B", "Text."), ("C", &*long)];
+        let baseline = format!("version = 1\n# {}\n", "x".repeat(4_000));
+        for is_long in [false, true] {
+            let mut log = "## Closed\n".to_owned();
+            for (title, text) in entries {
+                let text = if is_long { &long } else { text };
+                let _ = write!(
+                    log,
+                    "\n### D-00{}. {title}\n\n{text}\n",
+                    title.as_bytes()[0] - 64
+                );
+            }
+            let sandbox = Sandbox::new();
+            let more = [
+                ("loadline.toml", TABLE),
+                ("loadline-baseline.toml", &*baseline),
+            ];
+            let repo = repo_with(&sandbox, &log, &more);
+            let run = import_with_little_room(&sandbox, &repo, "ulimit -c 0");
+            assert_eq!(run.code, None, "{run:?}");
+            assert_eq!(read(&repo, "loadline-baseline.toml"), baseline);
+            let files = fs::read_dir(repo.join("docs/decisions"));
+            let files = files.map_or(0, |own| own.count());
+            assert_eq!(files, usize::from(!is_long));
+            assert_eq!(repo.join("docs/decisions/D-002-b.md").exists(), !is_long);
+            written(&sandbox, &repo, &[]);
+            assert_eq!(check(&sandbox, &repo).code, Some(0));
+        }
     }
 
     #[cfg(unix)]

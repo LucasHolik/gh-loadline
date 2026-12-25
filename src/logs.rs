@@ -23,7 +23,7 @@ use crate::tokens;
 
 use moved::{Moved, Mover};
 use preview::how_to_give_a_status;
-use split::{Entry, Split, Stray, Unknown};
+use split::{Entry, Split, Stray, Underlined, Unknown};
 
 /// The most prefixes that a message lists.
 const MOST_PREFIXES: usize = 10;
@@ -100,18 +100,31 @@ pub fn read(
     }
 
     let taken = files_by_id(records);
-    let mut first_lines = HashMap::new();
     let mut entries = Vec::with_capacity(split.entries.len());
     for entry in std::mem::take(&mut split.entries) {
-        first_lines.entry(entry.id.clone()).or_insert(entry.lines.0);
         // An ID that stands in for a title would only be there twice.
         let title = Some(&*entry.title.text).filter(|&own| own != entry.id);
         let own_type = &types[entry.record_type];
         let path = path_for(own_type, &entry.id, title.unwrap_or_default());
         entries.push((entry, path));
     }
+    // The place and the line of the first entry with each ID. One that may be text counts
+    // only if there is no other.
+    let doubtful = split.underlined.iter().filter(|own| own.is_entry);
+    let doubtful: HashSet<usize> = doubtful.map(|own| own.range.start).collect();
+    let is_doubtful = |entry: &Entry| doubtful.contains(&entry.range.start);
+    let (last, first): (Vec<_>, Vec<_>) = entries
+        .iter()
+        .map(|(own, _)| own)
+        .partition(|own| is_doubtful(own));
+    let mut firsts = HashMap::new();
+    for entry in first.into_iter().chain(last) {
+        let own = (entry.range.start, entry.lines.0);
+        firsts.entry(entry.id.clone()).or_insert(own);
+    }
+    let is_first = |entry: &Entry| firsts[&entry.id].0 == entry.range.start;
     // Links to entries lead to the record that has the ID, or that the first one becomes.
-    let by_id = entries.iter().rev();
+    let by_id = entries.iter().filter(|(entry, _)| is_first(entry));
     let by_id = by_id.map(|(entry, path)| (entry.id.as_str(), path));
     let by_id = by_id.chain(taken.iter().map(|(&id, files)| (id, files[0])));
     let mover = Mover::new(&path, &text, by_id);
@@ -119,13 +132,16 @@ pub fn read(
     // One that became a record before needs nothing.
     let (imported, mut entries): (Vec<_>, Vec<_>) = entries.into_iter().partition(|(entry, _)| {
         let files = taken.get(&*entry.id).map(Vec::as_slice);
-        first_lines[&entry.id] == entry.lines.0
-            && matches!(files, Some(&[file]) if is_text_of(repo, file, entry, &mover))
+        is_first(entry) && matches!(files, Some(&[file]) if is_text_of(repo, file, entry, &mover))
     });
     let imported: Vec<_> = imported.into_iter().map(|(entry, _)| entry.id).collect();
     let is_imported: HashSet<&str> = imported.iter().map(String::as_str).collect();
+    let left: HashSet<usize> = entries.iter().map(|(own, _)| own.range.start).collect();
+    let is_left = |own: &Underlined| !own.is_entry || left.contains(&own.range.start);
+    split.underlined.retain(is_left);
+    let doubtful_from = split.doubtful_from();
     let has_unused_status = match status {
-        Some(status) => !give_status(&path, types, &mut entries, status)?,
+        Some(status) => !give_status(&path, types, &mut entries, status, doubtful_from)?,
         None => false,
     };
 
@@ -136,12 +152,13 @@ pub fn read(
         .collect();
     let mut drafts = Vec::with_capacity(entries.len());
     for (entry, new_path) in entries {
-        let first = first_lines[&entry.id];
         let clash = match taken.get(&*entry.id) {
+            // That comes first, and may be all that is wrong.
+            _ if is_doubtful(&entry) => None,
             Some(files) if !is_imported.contains(&*entry.id) => {
                 Some(Clash::Taken(files[0].clone()))
             }
-            _ if first != entry.lines.0 => Some(Clash::Repeated(first)),
+            _ if !is_first(&entry) => Some(Clash::Repeated(firsts[&entry.id].1)),
             _ => explain_blocked(repo, &new_path),
         };
         let moved = mover.move_to(&entry, &new_path);
@@ -186,19 +203,24 @@ pub fn read(
     })
 }
 
-/// Gives this status to every entry that has none, and says whether there is one. The
-/// error is safe to print.
+/// Gives this status to every entry that has none, and says whether there is one. From a
+/// place on, something else may be wrong with those for which it is not right. The error is
+/// safe to print.
 fn give_status(
     log: &FilePath,
     types: &[RecordType],
     entries: &mut [(Entry, FilePath)],
     status: &str,
+    doubtful_from: usize,
 ) -> Result<bool, String> {
     let (lacking, level) = without_status(types, entries.iter().map(|(own, _)| own));
     let entries = entries.iter_mut().map(|(own, _)| own);
     for entry in entries.filter(|own| own.status.is_none()) {
         let own_type = &types[entry.record_type];
         if own_type.group_of(status).is_none() {
+            if entry.range.start >= doubtful_from {
+                continue;
+            }
             return Err(format!(
                 "{log}:{}: the headings give {} no status, and {}",
                 entry.lines.0,
@@ -233,7 +255,11 @@ fn is_text_of(repo: &Repo, file: &FilePath, entry: &Entry, mover: &Mover) -> boo
     let Some(document) = frontmatter::split(&contents) else {
         return false;
     };
-    let plain = |text: &str| text.replace("\r\n", "\n").trim_matches('\n').to_owned();
+    let plain = |text: &str| {
+        let text = text.replace("\r\n", "\n");
+        // A carriage return alone at the end got a new line after it.
+        text.trim_matches(['\n', '\r']).to_owned()
+    };
     let text = plain(&mover.move_to(entry, file).text);
     let has_title = || {
         let fields = document.fields().unwrap_or_default();

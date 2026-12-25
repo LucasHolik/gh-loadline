@@ -63,18 +63,27 @@ impl Log {
             }
             _ => None,
         };
-        // This comes first. If something kills Loadline half way, the next run finds the
-        // records that exist and adds no entries for them.
         let baseline = baseline.as_ref().map(|(old, new)| Change::Replace {
             path: &baseline_path,
             old: old.as_bytes(),
             new: new.as_bytes(),
         });
-        let records_to_create = self.drafts.iter().map(|own| Change::Create {
-            path: &own.path,
-            new: own.contents.as_bytes(),
-        });
-        let changes: Vec<_> = baseline.into_iter().chain(records_to_create).collect();
+        let mut others: Vec<_> = self
+            .drafts
+            .iter()
+            .map(|own| Change::Create {
+                path: &own.path,
+                new: own.contents.as_bytes(),
+            })
+            .collect();
+        // The baseline changes before any long record is there. If something kills Loadline
+        // half way, the next run finds the records that exist and adds no entries for them.
+        // A short one comes first, if there is one. Of two runs at the same moment, only one
+        // can create it, so the other fails before it changes the baseline, and does not undo
+        // what the first one did to that.
+        let short = self.drafts.iter().position(|own| !own.is_over());
+        let short = short.map(|own| others.remove(own));
+        let changes: Vec<_> = short.into_iter().chain(baseline).chain(others).collect();
 
         let targets: Vec<_> = self
             .drafts
@@ -117,7 +126,7 @@ impl Log {
         for own in blockers.iter().take(MOST_BLOCKERS) {
             let _ = write!(text, "\n  {own}");
         }
-        let mut lacking = self.drafts.iter().filter(|own| own.entry.status.is_none());
+        let mut lacking = self.without_status();
         let named: Vec<_> = lacking
             .by_ref()
             .take(MOST_NAMED)

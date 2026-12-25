@@ -324,9 +324,9 @@ fn an_id_that_a_file_has_already_is_named_with_the_file() {
     for number in 1..4 {
         let expected = format!(
             "D-00{number} on line {} is the ID of docs/decisions/D-00{number}-x.md already. If it was \
-             imported before and only that file has changed since, remove the entry from the log. If \
-             the log is right, remove that file. If they are different things, give the entry \
-             another ID in the log, and correct what cites it.\n",
+             imported before, that file has all of its text, and only the file has changed since, \
+             remove the entry from the log. If the log is right, remove that file. If they are \
+             different things, give the entry another ID in the log, and correct what cites it.\n",
             number + 1
         );
         assert_has(&found, &[&expected]);
@@ -517,11 +517,65 @@ fn an_underlined_heading_of_the_log_is_no_text() {
     let expected = "log:\n  lines 1-3, read as a heading: We chose\n  lines 5-6, read as a heading: \
                     Decisions\n";
     assert_has(&found, &[expected]);
+    // One with several IDs may be to blame too.
+    let log = "## Closed\n\n### D-001. A\n\nD-002 and D-003 are alike.\n---\n\n### D-002. B\n";
+    let found = preview(log, &[], &[]);
+    let expected = "The text on line 5 counts as a heading above D-002, because of line 6.";
+    assert_has(&found, &[expected, "D-002 and D-003 are alike."]);
     // It is not to blame for an entry that is not below it.
     let log = "We chose\nthis.\n===\n\n## Open\n\n### D-001. A\n\n# More\n\n### D-002. B\n";
     let found = preview(log, &[], &[]);
     assert_has(&found, &["1 entry has no status", "do not name one. Give"]);
     assert_lacks(&found, &["counts as a heading"]);
+}
+
+/// Only two levels of headings can be underlined, so such a log has others too. Nothing is
+/// odd about it as long as those of one kind look the same.
+#[test]
+fn a_log_with_underlined_entries_or_sections_is_no_problem() {
+    for (log, expected) in [
+        (
+            "Bugs\n====\n\nOpen\n----\n\n### B-001. A\n\nFixed\n-----\n\n### B-002. B\n",
+            ["bug, open: 1", "bug, fixed: 1"],
+        ),
+        // A section in one with a status, and what is no section at all.
+        (
+            "Open\n===\n\n#### B-001. A\n\n##### Fixed\n\n## Fixed\n\n#### B-002. B\n",
+            ["bug, open: 1", "bug, fixed: 1"],
+        ),
+        // Entries, with a list of them, a mention and a heading in one.
+        (
+            "# Open\n\n- B-001: A\n- B-002: B\n\nB-001. A\n---\n\n### B-002 is alike\n\n### B-001 \
+             again\n\nB-002. B\n---\n\nText.\n",
+            ["bug, open: 2", "B-002-b.md: B"],
+        ),
+    ] {
+        let found = preview(log, &[], &[]);
+        assert_has(&found, &expected);
+        assert_lacks(&found, &["To settle"]);
+    }
+}
+
+/// Only the first heading of all, on the first level, says nothing but what the log is.
+#[test]
+fn only_a_heading_at_the_top_is_the_title_of_the_log() {
+    let entry = "\n\n## Open\n\n### B-001. A\n";
+    for (log, expected) in [
+        (format!("## Notes{entry}"), "line 1: ## Notes"),
+        (
+            format!("Text.\n\n# Notes{entry}"),
+            "line 1: Text.\n  line 3: # Notes",
+        ),
+        (format!("# Log\n\n# Notes{entry}"), "line 3: # Notes"),
+        // Nothing but an entry is above it.
+        ("### B-001. A\n# make".to_owned(), "line 2: # make"),
+    ] {
+        let expected = format!("In no record, so only in the log:\n  {expected}\n");
+        assert_has(&preview(&log, &[], &[]), &[&expected]);
+    }
+    for log in ["# Notes", "---\na: b\n---\n\n# Notes"] {
+        assert_lacks(&preview(&format!("{log}{entry}"), &[], &[]), &["# Notes"]);
+    }
 }
 
 /// What a log starts with may only look like frontmatter.

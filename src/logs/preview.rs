@@ -5,7 +5,7 @@ use std::fmt::Write;
 
 use super::label::TitleKind;
 use super::moved::Note;
-use super::split::RestKind;
+use super::split::{Entry, RestKind, Underlined};
 use super::{Clash, Draft, Log, without_status};
 use crate::config::{BASELINE_FILE, Group, RecordType};
 use crate::records::SUPERSEDED;
@@ -88,7 +88,7 @@ impl Log {
         self.add_what_to_know(&mut text, remarks);
         text.push_str("\n\n");
         text.push_str(match (new, is_ready) {
-            (0, _) => "There is nothing to write.",
+            (0, true) => "There is nothing to write.",
             (_, true) => "To write the records, add --write to the same command.",
             _ => "Once that is settled, add --write to the same command to write the records.",
         });
@@ -169,15 +169,13 @@ impl Log {
 
     /// What keeps entries from becoming records, each with what to do.
     pub fn blockers(&self) -> Vec<String> {
-        let mut found = Vec::new();
-        let (lacking, level) =
-            without_status(&self.types, self.drafts.iter().map(|own| &own.entry));
+        let underlined = self.split.underlined.iter();
+        let mut found: Vec<_> = underlined.map(|own| self.explain_underlined(own)).collect();
+        let without = || self.without_status().map(|own| &own.entry);
+        let (lacking, level) = without_status(&self.types, without());
         if !lacking.is_empty() {
-            let own = self.drafts.iter();
-            let number = own.filter(|own| own.entry.status.is_none()).count();
-            let entries = self.drafts.iter().map(|own| &own.entry);
-            let mut without = entries.filter(|own| own.status.is_none());
-            let misread = without.find_map(|own| Some((own, own.misread?)));
+            let number = without().count();
+            let misread = without().find_map(|own| Some((own, own.misread?)));
             let hint = misread.map(|(entry, (first, last))| {
                 format!(
                     " The text on {} counts as a heading above {}, because of line {last}. If it is \
@@ -214,9 +212,10 @@ impl Log {
                 Clash::Taken(file) => {
                     format!(
                         "{id} on line {line} is the ID of {file} already. If it was imported \
-                         before and only that file has changed since, remove the entry from the \
-                         log. If the log is right, remove that file. If they are different things, \
-                         give the entry another ID in the log, and correct what cites it."
+                         before, that file has all of its text, and only the file has changed \
+                         since, remove the entry from the log. If the log is right, remove that \
+                         file. If they are different things, give the entry another ID in the log, \
+                         and correct what cites it."
                     )
                 }
                 Clash::Blocked(reason) => format!(
@@ -241,6 +240,45 @@ impl Log {
             )
         }));
         found
+    }
+
+    /// The entries that lack a status, but for those that may have one as soon as something
+    /// above them is settled.
+    pub(super) fn without_status(&self) -> impl Iterator<Item = &Draft> {
+        let end = self.split.doubtful_from();
+        let is_meant = move |own: &Entry| own.status.is_none() && own.range.start < end;
+        self.drafts.iter().filter(move |own| is_meant(&own.entry))
+    }
+
+    /// Names a heading that may be text, with a way out for each case.
+    fn explain_underlined(&self, own: &Underlined) -> String {
+        let (first, last) = own.lines;
+        let (what, others, one) = if own.is_entry {
+            ("an entry", "entries", "an entry")
+        } else {
+            ("the status of what is below it", "statuses", "a status")
+        };
+        let (others_are, remove) = match &*own.marks {
+            "-" => (
+                "are items of a list".to_owned(),
+                format!("remove line {last}, and put two spaces before each line of its text"),
+            ),
+            marks => (
+                format!("start with `{marks}`"),
+                format!("and remove line {last}"),
+            ),
+        };
+        format!(
+            "The text on {} starts with \"{}\" and would be {what}, but only because line {last} \
+             below it makes it a heading. Other {others}, such as the one on line {}, {others_are}. \
+             If it is text, put a blank line above line {last}. If it is {one}, write it on one line \
+             with `{} ` before it, {remove}.",
+            // A line may end with a carriage return alone, which counts as none.
+            in_words((first, (last - 1).max(first))),
+            self.first_line(&own.range),
+            own.other,
+            own.marks,
+        )
     }
 
     /// The records that are over their limits, and what happens to them.
