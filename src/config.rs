@@ -24,7 +24,7 @@ const KEYS: [&str; 3] = ["version", "limits", "records"];
 /// The limit in tokens for each entry file, unless the config sets another.
 const DEFAULT_LIMIT: usize = 4_000;
 /// The limit in tokens for each record, unless the config sets another.
-const DEFAULT_RECORD_LIMIT: usize = 1_500;
+pub const DEFAULT_RECORD_LIMIT: usize = 1_500;
 
 /// The settings of a repository: its own from `loadline.toml`, and the defaults.
 pub struct Config {
