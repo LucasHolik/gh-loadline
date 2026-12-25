@@ -18,7 +18,7 @@ use crate::text::{count, excerpt, is_unsafe, list_at_most, list_in_words, neares
 use crate::writing::{self, Target, Written};
 
 /// The most characters in a title. Any more belongs in the text.
-const LONGEST_TITLE: usize = 200;
+pub const LONGEST_TITLE: usize = 200;
 /// The most bytes of a title in a file name. Some systems allow 255 for all of it.
 const LONGEST_SLUG: usize = 60;
 /// The file in the folder of a type that has the text for new records.
@@ -85,10 +85,7 @@ pub fn create(
         )
     })?;
 
-    let slug = slug(&title);
-    let hyphen = if slug.is_empty() { "" } else { "-" };
-    let path = format!("{}/{}{hyphen}{slug}.md", own_type.folder, next.id);
-    let path = FilePath::from_the_top(Path::new(&path));
+    let path = path_for(own_type, &next.id, &title);
     let mut changes = vec![Change::Create {
         path: &path,
         new: text.as_bytes(),
@@ -319,17 +316,7 @@ fn choose_status<'c>(own_type: &'c RecordType, request: &Request) -> Result<&'c 
         };
     };
     let Some((group, status)) = own_type.statuses.iter().find(|(_, own)| own == status) else {
-        let known = own_type.statuses.iter().map(|(_, own)| own.as_str());
-        let meant = nearest(status, known);
-        let meant = meant.map(|meant| format!(" Did you mean `{}`?", excerpt(meant)));
-        return Err(format!(
-            "`{}` is not a status of the type `{name}`.{} It has {}.",
-            excerpt(status),
-            meant.unwrap_or_default(),
-            list_at_most(MOST_NAMED, &own_type.statuses, |(_, own)| {
-                format!("`{}`", excerpt(own))
-            })
-        ));
+        return Err(not_a_status(own_type, status));
     };
     if status == SUPERSEDED {
         return Err(format!(
@@ -347,6 +334,22 @@ fn choose_status<'c>(own_type: &'c RecordType, request: &Request) -> Result<&'c 
         ));
     }
     Ok(status)
+}
+
+/// Says which statuses a type has, to somebody who asked for another one.
+pub fn not_a_status(own_type: &RecordType, status: &str) -> String {
+    let known = own_type.statuses.iter().map(|(_, own)| own.as_str());
+    let meant = nearest(status, known);
+    let meant = meant.map(|meant| format!(" Did you mean `{}`?", excerpt(meant)));
+    format!(
+        "`{}` is not a status of the type `{}`.{} It has {}.",
+        excerpt(status),
+        own_type.name,
+        meant.unwrap_or_default(),
+        list_at_most(MOST_NAMED, &own_type.statuses, |(_, own)| {
+            format!("`{}`", excerpt(own))
+        })
+    )
 }
 
 /// Finds a record to supersede, and works out its new contents.
@@ -614,6 +617,14 @@ fn default_body(type_name: &str) -> &'static str {
         "edge-case" => "<!-- When it happens, what should happen, and which test covers it. -->",
         _ => "<!-- What someone needs to know before changing the files that this is about. -->",
     }
+}
+
+/// The path for a record with this ID and title, which may be empty.
+pub fn path_for(own_type: &RecordType, id: &str, title: &str) -> FilePath {
+    let slug = slug(title);
+    let hyphen = if slug.is_empty() { "" } else { "-" };
+    let path = format!("{}/{id}{hyphen}{slug}.md", own_type.folder);
+    FilePath::from_the_top(Path::new(&path))
 }
 
 /// Turns a title into part of a file name: its letters and digits in lower case,

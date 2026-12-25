@@ -68,7 +68,7 @@ Entries that are not handled say in which phase that is expected, if any.
 
 ## Baseline
 
-- **E-127. A file in the baseline that was renamed.** The new path is an error, because it has no entry, and the old entry is a warning that names the new path. Changing the path by hand keeps the number. Handled: `a_renamed_file_is_named_next_to_its_old_entry`.
+- **E-127. A file in the baseline that was renamed.** The new path is an error, because it has no entry, and the old entry is a warning that names the new path. Changing the path by hand keeps the number. Handled: `a_renamed_file_is_named_next_to_its_old_entry`, `the_files_of_a_renamed_folder_are_each_named_once`. One that also grew, if only because its links became longer, is not named, so the advice to remove the entry costs more than it should. Not handled, phase 3, part 4.
 - **E-128. An entry whose file cannot be measured now**, because it or an import cannot be read, is too large, is ignored and not here, or was left out by a sparse checkout. The entry stays, and `loadline baseline` says so. Handled: the tests in `unknown_sizes`.
 - **E-129. Files in the baseline that load each other.** Each has an entry. One text still gets one error (D-025). Handled: the tests in `imports` of `tests/baseline.rs`.
 - **E-130. Records over their limit without a `[records]` table.** `check` says nothing about their entries, and `loadline baseline` keeps them. Handled: `without_a_table_they_keep_the_entries_that_they_will_need`.
@@ -162,3 +162,8 @@ Entries that are not handled say in which phase that is expected, if any.
 - **E-120. Hostile trees in a branch, such as ones that point to themselves many times.** Read once each, to a depth of 50 folders. Handled: tested in `tests/new.rs`.
 - **E-121. File names in scripts with vowel signs, or with accents that macOS and Git may write in two ways.** Signs of Indic and South-East Asian scripts stay, and accents typed as a character of their own are dropped from the name but not the title. Handled: tested in `src/new.rs`. A few letters, such as vowels typed in two parts in Bengali, may still change on macOS. Not handled, low priority.
 - **E-122. A folder of records with a name that Windows reserves, such as `NUL`.** Not handled, low priority.
+- **E-134. Text of a log that no entry has.** Listed with its lines. So is every ID there that no entry and no record has, with the reason why it is no entry. Handled: `an_id_outside_entries_is_named_with_where_it_is`, `every_line_is_in_one_piece_whatever_the_log_looks_like`.
+- **E-135. A list item with a plain ID, and its title on the next line.** No entry, because text may only have wrapped there, and listed with that reason. With a separator after the ID, or marks around it, it is one. An ID with no text at all is an entry whose title is the ID, and the preview says so. Not handled further, low priority.
+- **E-136. A list of tasks, such as `- [x] B-001: Crash`.** Each is an entry. The tick gives no status, and stays in the text. Handled: `an_item_with_a_box_to_tick_is_an_entry_that_keeps_it`.
+- **E-137. An anchor such as `<a name="d-002"></a>` above a heading, or a closing `</details>`.** Goes to the end of the entry before it. Not handled, low priority.
+- **E-138. A section below another whose status it contradicts, such as `### Deprecated` below `## Accepted`.** Gives the status of the parent, unless the type has that status itself (D-039). Not handled, no plan to.

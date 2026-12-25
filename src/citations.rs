@@ -17,7 +17,6 @@ pub struct Citations<'r> {
     records: &'r Records,
     /// What an ID may start with.
     prefixes: &'r HashSet<String>,
-    longest_prefix: usize,
 }
 
 /// An ID that a file mentions. The record may not exist.
@@ -51,12 +50,7 @@ impl<'r> Citations<'r> {
 
     /// Finds IDs with these prefixes, whether or not any record has them.
     pub fn with_prefixes(records: &'r Records, prefixes: &'r HashSet<String>) -> Self {
-        let longest = prefixes.iter().map(String::len).max();
-        Self {
-            records,
-            prefixes,
-            longest_prefix: longest.unwrap_or(0),
-        }
+        Self { records, prefixes }
     }
 
     /// Reads one file, and finds the IDs that it cites. A binary file has none.
@@ -214,31 +208,38 @@ impl<'r> Citations<'r> {
         found
     }
 
-    /// Every ID from a place on, with its place: a prefix that a record has, a
-    /// hyphen and three or more digits, as a whole word.
+    /// Every ID from a place on, with its place, if a record has its prefix.
     fn ids<'t>(&self, text: &'t str, start: usize) -> impl Iterator<Item = (usize, &'t str)> {
-        let hyphens = text[start..].match_indices('-');
-        hyphens.filter_map(move |(offset, _)| {
-            let hyphen = start + offset;
-            let after = &text[hyphen + 1..];
-            // This comes first, because it rules out nearly every hyphen.
-            let digits = after.bytes().take_while(u8::is_ascii_digit).count();
-            if digits < FEWEST_DIGITS || !ends_word(&after[digits..]) {
-                return None;
-            }
-            let before = text.as_bytes()[start..hyphen].iter().rev();
-            let letters = before
-                .take(self.longest_prefix + 1)
-                .take_while(|byte| byte.is_ascii_alphanumeric())
-                .count();
-            let first = hyphen - letters;
-            let is_known = self.prefixes.contains(&text[first..hyphen]);
-            let previous = text[start..first].chars().next_back();
-            let is_start = !previous
-                .is_some_and(|previous| previous.is_alphanumeric() || "-_".contains(previous));
-            (is_known && is_start).then(|| (first, &text[first..hyphen + 1 + digits]))
-        })
+        ids_in(&text[start..], self.prefixes).map(move |(place, id)| (start + place, id))
     }
+}
+
+/// Every ID in a text, with its place: one of these prefixes, a hyphen and three or
+/// more digits, as a whole word.
+pub fn ids_in<'t>(
+    text: &'t str,
+    prefixes: &HashSet<String>,
+) -> impl Iterator<Item = (usize, &'t str)> {
+    let longest_prefix = prefixes.iter().map(String::len).max().unwrap_or(0);
+    text.match_indices('-').filter_map(move |(hyphen, _)| {
+        let after = &text[hyphen + 1..];
+        // This comes first, because it rules out nearly every hyphen.
+        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+        if digits < FEWEST_DIGITS || !ends_word(&after[digits..]) {
+            return None;
+        }
+        let before = text.as_bytes()[..hyphen].iter().rev();
+        let letters = before
+            .take(longest_prefix + 1)
+            .take_while(|byte| byte.is_ascii_alphanumeric())
+            .count();
+        let first = hyphen - letters;
+        let is_known = prefixes.contains(&text[first..hyphen]);
+        let previous = text[..first].chars().next_back();
+        let is_start =
+            !previous.is_some_and(|previous| previous.is_alphanumeric() || "-_".contains(previous));
+        (is_known && is_start).then(|| (first, &text[first..hyphen + 1 + digits]))
+    })
 }
 
 /// Where the text after the frontmatter starts, or the end if it never ends.

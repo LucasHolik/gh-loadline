@@ -1,0 +1,704 @@
+//! What `loadline import` says about a log, in temporary repositories.
+
+mod common;
+
+use std::fmt::Write;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use common::{Run, Sandbox, assert_failure, run, write};
+
+/// How a preview starts and ends its first line.
+const ONE: &str = "log.md has 1 entry that would become a record. Nothing was written.\n";
+
+fn import(sandbox: &Sandbox, folder: &Path, args: &[&str]) -> Run {
+    run(&mut sandbox.loadline(folder, &[&["import"], args].concat()))
+}
+
+/// A repository with one file, and the preview of it, which must work.
+#[track_caller]
+fn preview(log: &str, more: &[(&str, &str)], args: &[&str]) -> String {
+    let sandbox = Sandbox::new();
+    let repo = repo_with(&sandbox, log, more);
+    let before = sandbox.git(&repo, &["status", "--porcelain", "--untracked-files=all"]);
+    let run = import(&sandbox, &repo, &[&["log.md"], args].concat());
+    assert_eq!((run.code, run.stderr.as_str()), (Some(0), ""), "{run:?}");
+    let after = sandbox.git(&repo, &["status", "--porcelain", "--untracked-files=all"]);
+    assert_eq!(before, after);
+    run.stdout
+}
+
+fn repo_with(sandbox: &Sandbox, log: &str, more: &[(&str, &str)]) -> PathBuf {
+    let repo = sandbox.repo("repo");
+    write(&repo, "log.md", log);
+    for (path, text) in more {
+        write(&repo, path, text);
+    }
+    repo
+}
+
+#[track_caller]
+fn assert_has(text: &str, expected: &[&str]) {
+    for part in expected {
+        assert!(text.contains(part), "{part:?} is not in {text}");
+    }
+}
+
+#[track_caller]
+fn assert_lacks(text: &str, unexpected: &[&str]) {
+    for part in unexpected {
+        assert!(!text.contains(part), "{part:?} is in {text}");
+    }
+}
+
+#[test]
+fn a_log_with_headings_is_listed_as_records() {
+    let log = "# Decisions\n\nWhat we chose.\n\n## Open\n\nNone.\n\n## Closed\n\n\
+               ### D-001. Keep sessions in cookies\n\nWhy.\n\n- **Decided by**: us, 2026-12-24.\n\n\
+               ---\n\n### D-002. Use `Git`\n\nWhy.\n";
+    let expected = "\
+log.md has 2 entries that would become records. Nothing was written.
+
+decision, accepted: 2 in docs/decisions
+  D-001-keep-sessions-in-cookies.md: Keep sessions in cookies (32 tokens, 2026-12-24)
+  D-002-use-git.md: Use `Git` (15 tokens)
+
+In no record, so only in the log:
+  line 3: What we chose.
+  line 7: None.
+
+The headings of the log and its sections, and what separates entries, are in no record either \
+                    (lines 1, 5, 9, 17).
+";
+    assert_eq!(preview(log, &[], &[]), expected);
+    // The sizes ignore the line endings too.
+    assert_eq!(preview(&log.replace('\n', "\r\n"), &[], &[]), expected);
+}
+
+#[test]
+fn a_log_with_a_list_is_listed_as_records() {
+    let log = "- **E-001. Empty files.** Fine.\n  Handled.\n- **E-002. No files.**\n\nAfter.\n";
+    let expected = "\
+log.md has 2 entries that would become records. Nothing was written.
+
+edge-case, handled: 2 in docs/edge-cases
+  E-001-empty-files.md: Empty files (18 tokens)
+  E-002-no-files.md: No files (13 tokens)
+
+In no record, so only in the log:
+  line 5: After.
+";
+    assert_eq!(preview(log, &[], &["--status", "handled"]), expected);
+}
+
+/// The size in the preview is that of the file that `check` would measure.
+#[test]
+fn the_size_is_that_of_the_whole_file() {
+    // `---`, the ID, title and status with their names, `---` and a blank line.
+    let start = "---\nid: B-001\ntitle: A\nstatus: open\n---\n\n";
+    let text = "x".repeat(4 * 1_484 - start.len() - 1);
+    let log = format!("## Open\n### B-001. A\n\n{text}\n\n### B-002. B\n\n{text}x\n");
+    let expected = "B-001-a.md: A (1,484 tokens)\n  B-002-b.md: B (1,485 tokens)\n";
+    assert_has(&preview(&log, &[], &[]), &[expected]);
+    let config = "version = 1\n[records]\nlimit = 1484\n";
+    let found = preview(&log, &[("loadline.toml", config)], &[]);
+    let expected = [
+        "B-001-a.md: A (1,484 tokens)\n  B-002-b.md: B (1,485 tokens, over the limit)\n",
+        "1 is over the limit of 1,484 tokens for a record: B-002.\n",
+    ];
+    assert_has(&found, &expected);
+}
+
+#[test]
+fn the_logs_of_this_repository_are_understood() {
+    let read = |name: &str| {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("docs")
+            .join(name);
+        std::fs::read_to_string(path).unwrap()
+    };
+    // Counted by the marks of an entry alone.
+    let entries =
+        |text: &str, start: &str| text.lines().filter(|own| own.starts_with(start)).count();
+    for (name, start, args, expected) in [
+        ("decisions.md", "### D-", &[][..], "decision, accepted: "),
+        ("bugs.md", "### B-", &[], "bug, fixed: "),
+        (
+            "edge_cases.md",
+            "- **E-",
+            &["--status", "handled"],
+            "edge-case, handled: ",
+        ),
+    ] {
+        let text = read(name);
+        let number = entries(&text, start);
+        assert!(number > 0, "{name}");
+        let found = preview(&text, &[], args);
+        let first = format!("log.md has {number} entries that would become records.");
+        assert_has(&found, &[&first, expected]);
+        assert_lacks(&found, &["To settle", "The title is", "No title"]);
+    }
+}
+
+#[test]
+fn an_entry_without_a_status_is_listed_until_one_is_given() {
+    let log = "## Files\n- **E-001. A.** x\n## Open\n- **E-002. B.** x\n";
+    let found = preview(log, &[], &[]);
+    let expected = [
+        "edge-case, no status: 1 in docs/edge-cases\n  E-001-a.md",
+        "edge-case, open: 1 in docs/edge-cases\n  E-002-b.md",
+        "To settle before it can be split:\n  1 entry has no status, because the headings above do \
+         not name one. Give all of them one with --status, or add a heading such as `## handled` \
+         above those of the type `edge-case`. The type has `open`, `handled`, `accepted`, \
+         `withdrawn`.\n",
+    ];
+    assert_has(&found, &expected);
+    let found = preview(log, &[], &["--status", "accepted"]);
+    assert_has(&found, &["edge-case, accepted: 1", "edge-case, open: 1"]);
+    assert_lacks(&found, &["To settle", "--status"]);
+    // It is not for those that have one.
+    let log = "## Open\n- **E-002. B.** x\n";
+    let found = preview(log, &[], &["--status", "accepted"]);
+    assert_has(&found, &["edge-case, open: 1", "--status changes nothing"]);
+}
+
+#[test]
+fn a_status_that_a_type_does_not_have_is_an_error() {
+    let sandbox = Sandbox::new();
+    let repo = repo_with(&sandbox, "- D-001: a\n", &[]);
+    let run = import(&sandbox, &repo, &["log.md", "--status", "acepted"]);
+    let expected = [
+        "log.md:1: the headings give D-001 no status, and `acepted` is not a status of the type \
+         `decision`. Did you mean `accepted`? It has `open`, `accepted`, `superseded`, \
+         `withdrawn`.",
+    ];
+    assert_failure(&run, &expected);
+}
+
+/// A status that is right for one type may be wrong for the next, so what is said about
+/// it has to work for all of them.
+#[test]
+fn entries_of_several_types_get_a_status_that_all_of_these_have() {
+    let log = "- D-001: a\n- B-001: b\n";
+    let advice = "The entries without one are of the types `decision` and `bug`, so --status has \
+                  to be one that all of these have: `open`. For any other, add a heading such as \
+                  `## accepted` above those of the type `decision`.";
+    let found = preview(log, &[], &[]);
+    let expected = format!(
+        "  2 entries have no status, because the headings above do not name one. {advice}\n"
+    );
+    assert_has(&found, &[&expected]);
+    let sandbox = Sandbox::new();
+    let repo = repo_with(&sandbox, log, &[]);
+    for (status, line, id, name) in [
+        ("accepted", 2, "B-001", "bug"),
+        ("fixed", 1, "D-001", "decision"),
+    ] {
+        let run = import(&sandbox, &repo, &["log.md", "--status", status]);
+        let expected = format!(
+            "log.md:{line}: the headings give {id} no status, and `{status}` is not a status of \
+             the type `{name}`. {advice}"
+        );
+        assert_failure(&run, &[&expected]);
+    }
+    // Both ways out work.
+    assert_lacks(&preview(log, &[], &["--status", "open"]), &["To settle"]);
+    let log = format!("## accepted\n{log}");
+    let found = preview(&log, &[], &["--status", "fixed"]);
+    assert_has(&found, &["decision, accepted: 1", "bug, fixed: 1"]);
+    assert_lacks(&found, &["To settle"]);
+}
+
+#[test]
+fn types_that_share_no_status_need_headings() {
+    let config = "version = 1\n[records.risk]\nprefix = \"RISK\"\nfolder = \"docs/risks\"\n\
+                  open = [\"Seen\"]\nactive = []\nretired = []\n";
+    let more = [("loadline.toml", config)];
+    let log = "- D-001: a\n- RISK-001: b\n";
+    let advice = "The entries without one are of the types `decision` and `risk`, which share no \
+                  status, so --status cannot give them one. Add a heading such as `## accepted` \
+                  above those of the type `decision`.";
+    assert_has(&preview(log, &more, &[]), &[advice]);
+    let log = format!("## accepted\n{log}");
+    // The only type that is left, which has nothing but an open status.
+    let found = preview(&log, &more, &[]);
+    assert_has(
+        &found,
+        &["add a heading such as `## Seen` above those of the type `risk`. The type has `Seen`."],
+    );
+    assert_lacks(&preview(&log, &more, &["--status", "Seen"]), &["To settle"]);
+}
+
+/// A heading that is deeper than an entry says nothing about it.
+#[test]
+fn the_heading_that_is_advised_gives_a_status_to_entries_of_any_level() {
+    for (log, line, mark) in [
+        ("# D-001. A\n# D-002. B\n", 0, "#"),
+        ("## D-001. A\n", 0, "##"),
+        ("#### D-001. A\n", 0, "##"),
+        ("- D-001: a\n", 0, "##"),
+        ("# Log\n- D-001: a\n# D-002. B\n", 1, "#"),
+        ("# D-001. A\n## D-002. B\n### D-003. C\n", 0, "#"),
+        // A deeper one would be a part of B-001, which has one.
+        ("# Fixed\n# B-001. A\n## D-002. B\n", 2, "#"),
+    ] {
+        let found = preview(log, &[], &[]);
+        let heading = format!("{mark} accepted");
+        let advice =
+            format!("add a heading such as `{heading}` above those of the type `decision`.");
+        assert_has(&found, &[&advice]);
+        let mut lines: Vec<_> = log.lines().collect();
+        lines.insert(line, &heading);
+        let found = preview(&lines.join("\n"), &[], &[]);
+        assert_has(&found, &["decision, accepted: "]);
+        assert_lacks(&found, &["To settle"]);
+    }
+    // The error with a status that not all have says the same.
+    let sandbox = Sandbox::new();
+    let repo = repo_with(&sandbox, "# D-001. A\n# B-001. B\n", &[]);
+    let run = import(&sandbox, &repo, &["log.md", "--status", "fixed"]);
+    assert_failure(&run, &["add a heading such as `# accepted` above"]);
+}
+
+#[test]
+fn types_of_the_config_have_their_own_ids_statuses_and_folders() {
+    let config = "version = 1\n[records.risk]\nprefix = \"RISK\"\nfolder = \"docs/risks\"\n\
+                  open = [\"open\"]\nretired = [\"Gone away\", \"closed\"]\n\
+                  [records.decision]\nprefix = \"ADR\"\n";
+    let log = "## Gone away\n### RISK-001: A\n## Closed\n### RISK-002: B\n### ADR-0001: C\n\
+               ### D-001: D\n### D-002: E\n";
+    let found = preview(log, &[("loadline.toml", config)], &[]);
+    let expected = [
+        "risk, Gone away: 1 in docs/risks\n  RISK-001-a.md: A",
+        "risk, closed: 1 in docs/risks\n  RISK-002-b.md: B",
+        "decision, accepted: 1 in docs/decisions\n  ADR-0001-c.md: C",
+        "2 headings or items start like D-001 on line 6, but no type of record has the prefix `D`.",
+    ];
+    assert_has(&found, &expected);
+}
+
+#[test]
+fn a_repeated_id_is_named_with_both_lines() {
+    let log = "## Open\n### D-001. A\n### D-002. B\n### D-001. C\n### D-001. A\n";
+    let found = preview(log, &[], &[]);
+    let expected = [
+        "To settle before it can be split:",
+        "  D-001 on line 4 is on line 2 too.",
+        "  D-001 on line 5 is on line 2 too.",
+    ];
+    assert_has(&found, &expected);
+    assert_lacks(&found, &["D-002 on"]);
+}
+
+/// A table of contents has the ID of every entry too.
+#[test]
+fn a_list_of_the_entries_does_not_repeat_them() {
+    let log = "# Log\n- [D-001. A](#d-001-a)\n- D-002: B\n\n## Open\n### D-001. A\n\n\
+               - **D-002** says more\n- D-003 is only here\n\n#### D-001 in detail\n\n### D-002. B\n";
+    let found = preview(log, &[], &[]);
+    let expected = [
+        "log.md has 2 entries",
+        "  lines 2-3: - [D-001. A](#d-001-a)\n",
+        "IDs that have no entry in this log. If one should, start a heading with it, or an \
+         item outside other entries:\n  line 9: D-003, in the text of D-001\n",
+    ];
+    assert_has(&found, &expected);
+    assert_lacks(&found, &["too.", "To settle"]);
+}
+
+#[test]
+fn an_id_that_a_file_has_already_is_named_with_the_file() {
+    let record = |id: &str| format!("---\nid: {id}\ntitle: Old\nstatus: open\n---\n");
+    let log = "## Open\n- D-001: a\n- D-002: b\n- D-003: c\n- D-004: d\n";
+    let more = [
+        ("docs/decisions/D-001-x.md", &*record("D-001")),
+        // It lacks a status, and this one may not be a record at all.
+        ("docs/decisions/D-002-x.md", "---\nid: D-002\n---\n"),
+        ("docs/decisions/D-003-x.md", "Text."),
+    ];
+    let found = preview(log, &more, &[]);
+    for number in 1..4 {
+        let expected = format!(
+            "D-00{number} on line {} is the ID of docs/decisions/D-00{number}-x.md already. If they \
+             are the same, remove one of them. If not, give the entry another ID in the log, and \
+             correct what cites it.\n",
+            number + 1
+        );
+        assert_has(&found, &[&expected]);
+    }
+    assert_lacks(&found, &["D-004 on"]);
+}
+
+#[test]
+fn a_path_where_something_else_is_is_named() {
+    let log = "## Open\n- D-001: a\n- D-002: b\n";
+    let more = [("docs/decisions/D-001-a.md/x.txt", "x")];
+    let found = preview(log, &more, &[]);
+    let expected = ["D-001 on line 2 would become docs/decisions/D-001-a.md, but it is a folder."];
+    assert_has(&found, &expected);
+    assert_lacks(&found, &["D-002 on"]);
+}
+
+#[test]
+fn a_superseded_entry_is_listed_unless_a_record_says_that_it_replaced_it() {
+    let log = "## Superseded\n### D-001. A\n### D-002. B\n";
+    let newer = "---\nid: D-009\ntitle: New\nstatus: accepted\nsupersedes: D-002\n---\n";
+    let more = [("docs/decisions/D-009-new.md", newer)];
+    let found = preview(log, &more, &[]);
+    let expected = [
+        "decision, superseded: 2",
+        "`loadline check` fails on a record that is superseded until",
+        "added by hand: D-001.\n",
+    ];
+    assert_has(&found, &expected);
+}
+
+#[test]
+fn what_looks_like_an_entry_comes_before_the_other_lines() {
+    let log = "Intro.\n\nMore of it.\n\n## Open\n### D-12. Short\n\nIts text.\n\n### D-001. A\n\n\
+               ```\n### D-002. In code that never ends\n";
+    let found = preview(log, &[], &[]);
+    let expected = "
+Like entries, but not split:
+  lines 6-8: `D-12` is not an ID, which is `D-` and 3 or more digits: ### D-12. Short
+
+IDs that have no entry in this log. If one should, start a heading with it, or an item outside other entries:
+  line 13: D-002, in the text of D-001
+
+In no record, so only in the log:
+  lines 1-3: Intro.
+";
+    assert_has(&found, &[ONE, expected]);
+}
+
+/// A repository may have records already, and a log that is a list of them.
+#[test]
+fn an_id_that_a_record_has_is_not_missing_from_the_log() {
+    let record = "---\nid: D-001\ntitle: Old\nstatus: open\n---\n";
+    let log = "See D-001 and D-002.\n\n## Open\n### D-003. A\n";
+    let found = preview(log, &[("docs/decisions/D-001-x.md", record)], &[]);
+    let expected = "entries:\n  line 1: D-002, not at the start of a heading or an item\n";
+    assert_has(&found, &[expected]);
+}
+
+/// An index at the top has the ID too, but the heading is what somebody has to correct.
+#[test]
+fn a_heading_that_is_almost_an_entry_is_named_before_what_mentions_it() {
+    let log = "# Bugs\n\n| ID | T |\n| -- | - |\n| B-001 | Crash |\n| B-002 | Slow |\n\n\
+               ## Open\n### \u{1f41b} B-001. Crash\n### B-003. C\n";
+    let expected = "entries:\n  line 6: B-002, in a table\n  line 9: B-001, after something else in \
+                    a heading\n\n";
+    assert_has(&preview(log, &[], &[]), &[expected]);
+}
+
+/// One reason is given of several: what is nearly an entry comes first, then one with a
+/// prefix that no type has, and then an ID somewhere else.
+#[test]
+fn a_log_without_entries_names_what_is_most_like_one() {
+    let sandbox = Sandbox::new();
+    let repo = repo_with(&sandbox, "", &[]);
+    for (log, expected) in [
+        (
+            "See D-001 first.\n\n- See D-001\n\n### Decision D-001: A\n### Decision D-002: B\n",
+            "Line 5 has D-001, but after something else in a heading.",
+        ),
+        (
+            "See D-001 first.\n\n- See D-002\n",
+            "Line 3 has D-002, but after something else in an item.",
+        ),
+        (
+            "### A D-001\n### ADR-001. A\n### D-12. B\n",
+            "On line 3, `D-12` is not an ID",
+        ),
+        (
+            "### A D-001\n### ADR-001. A\n",
+            "Line 2 starts with ADR-001",
+        ),
+    ] {
+        write(&repo, "log.md", log);
+        let run = import(&sandbox, &repo, &["log.md"]);
+        assert_failure(&run, &[expected]);
+    }
+}
+
+/// A table of hundreds of bugs needs no line for each.
+#[test]
+fn ids_in_one_kind_of_place_share_a_line() {
+    let rows: String = (100..161).map(|own| format!("| B-{own} | x |\n")).collect();
+    let log = format!(
+        "## Open\n| ID | T |\n| -- | - |\n{rows}\n### \u{1f41b} B-001. A\n### [2024-01-02] B-002. B\n\n\
+         - B-003: C\n"
+    );
+    // As many as other lines name.
+    let named: Vec<_> = (100..120).map(|own| format!("B-{own}")).collect();
+    let expected = format!(
+        "entries:\n  lines 4-64: {} and 41 more, in a table\n  lines 66-67: B-001, B-002, after \
+         something else in a heading\n\n",
+        named.join(", ")
+    );
+    assert_has(&preview(&log, &[], &[]), &[&expected]);
+}
+
+/// Records that cannot be seen may have the ID of an entry.
+#[test]
+fn records_that_may_be_missing_are_noted() {
+    let sandbox = Sandbox::new();
+    let record = "---\nid: D-001\ntitle: Old\nstatus: open\n---\n";
+    let more = [("docs/decisions/D-001-x.md", record), ("src/a.rs", "")];
+    let repo = repo_with(&sandbox, "## Open\n### D-001. A\n", &more);
+    sandbox.commit(&repo);
+    sandbox.git(&repo, &["sparse-checkout", "set", "--cone", "src"]);
+    let run = import(&sandbox, &repo, &["log.md"]);
+    let expected = "\n\nA sparse checkout left out 1 file in docs/decisions that may be a record.";
+    assert_has(&run.stdout, &[expected]);
+    assert_lacks(&run.stdout, &["Git gave"]);
+}
+
+/// Git warns about a `.gitignore` that is a symlink, even if root reads it.
+#[cfg(unix)]
+#[test]
+fn a_warning_from_git_is_noted() {
+    let sandbox = Sandbox::new();
+    let repo = repo_with(&sandbox, "## Open\n### D-001. A\n", &[("a/x", "")]);
+    std::os::unix::fs::symlink(".gitignore", repo.join("a/.gitignore")).unwrap();
+    let run = import(&sandbox, &repo, &["log.md"]);
+    let expected = "\n\nGit gave 1 warning when it listed the files";
+    assert_has(&run.stdout, &[expected]);
+}
+
+/// Every kind of thing that somebody could give instead of a log.
+#[test]
+fn a_file_that_is_no_log_is_an_error_with_a_next_step() {
+    let sandbox = Sandbox::new();
+    let record = "---\nid: D-001\ntitle: Old\nstatus: open\n---\n";
+    let more = [
+        ("docs/decisions/D-001-x.md", record),
+        ("docs/decisions/D-002-x.md", "### D-002. X\n"),
+        ("a.txt", "### D-001. A\n"),
+        ("plain.md", "# Notes\n\nNothing here.\n"),
+        ("adr.md", "Text\n### ADR-001. A\n### ADR-002. B\n"),
+        ("short.md", "Text\n### D-1. A\n"),
+        ("table.md", "| D-001 | A |\n| ----- | - |\n"),
+        ("bold.md", "# Log\n\n**D-001. A**\n\nText.\n"),
+        ("emoji.md", "# Log\n\n### \u{1f41b} D-001. A\n"),
+        ("empty.md", ""),
+    ];
+    let repo = repo_with(&sandbox, "### D-001. A\n", &more);
+    write(&repo, "binary.md", b"### D-001. A\0");
+    write(&repo, "latin.md", b"### D-001. A\n\nCaf\xe9\n");
+    write(&repo, "large.md", vec![b'a'; (10 << 20) + 1]);
+    write(&sandbox.path(""), "outside.md", "### D-001. A\n");
+    let looks_like = "An entry is a heading such as `### D-012. Title`, with its text below, or an \
+                      item of a list such as `- **E-073. Title.** Text`. The prefixes are D \
+                      (decision), B (bug), E (edge-case).";
+    for (path, expected) in [
+        (
+            "missing.md",
+            &["missing.md does not exist. Write the path"][..],
+        ),
+        ("docs", &["docs is a folder. Name one Markdown file"]),
+        ("a.txt", &["a.txt is not a Markdown file. ", "`.md`"]),
+        ("binary.md", &["binary.md is not text", "Save it as UTF-8."]),
+        ("latin.md", &["line 3 of latin.md is not valid UTF-8. Save"]),
+        (
+            "large.md",
+            &["large.md cannot be read: it is 10.1 MiB", "Split it into"],
+        ),
+        (
+            "../outside.md",
+            &["outside.md is not in this repository. Copy"],
+        ),
+        (
+            "docs/decisions/D-001-x.md",
+            &["is one record already", "Name a log"],
+        ),
+        (
+            "docs/decisions/D-002-x.md",
+            &["is one record already", "Name a log"],
+        ),
+        ("plain.md", &["plain.md has no entries", looks_like]),
+        ("empty.md", &["empty.md has no entries", looks_like]),
+        (
+            "adr.md",
+            &[
+                looks_like,
+                "Line 2 starts with ADR-001",
+                "`prefix = \"ADR\"`",
+            ],
+        ),
+        ("short.md", &[looks_like, "On line 2, `D-1` is not an ID"]),
+        (
+            "table.md",
+            &[looks_like, "Line 1 has D-001, but in a table."],
+        ),
+        (
+            "bold.md",
+            &[
+                looks_like,
+                "Line 3 has D-001, but not at the start of a heading or an item.",
+            ],
+        ),
+        (
+            "emoji.md",
+            &["Line 3 has D-001, but after something else in a heading."],
+        ),
+    ] {
+        let run = import(&sandbox, &repo, &[path]);
+        assert_failure(&run, expected);
+        assert_eq!(run.stderr.lines().count(), 1, "{run:?}");
+    }
+}
+
+#[test]
+fn a_log_in_another_repository_is_not_read() {
+    let sandbox = Sandbox::new();
+    let repo = repo_with(&sandbox, "", &[]);
+    sandbox.git(&repo, &["init", "--quiet", "inner"]);
+    write(&repo, "inner/log.md", "### D-001. A\n");
+    sandbox.commit(&repo.join("inner"));
+    let run = import(&sandbox, &repo, &["inner/log.md"]);
+    assert_failure(
+        &run,
+        &["is in another repository inside this one. Run this command there."],
+    );
+    assert_eq!(
+        import(&sandbox, &repo.join("inner"), &["log.md"]).code,
+        Some(0)
+    );
+}
+
+#[test]
+fn a_path_is_taken_from_the_current_folder() {
+    let sandbox = Sandbox::new();
+    let repo = repo_with(&sandbox, "", &[("docs/log.md", "## Open\n### D-001. A\n")]);
+    let run = import(&sandbox, &repo.join("docs"), &["log.md"]);
+    assert_has(
+        &run.stdout,
+        &["docs/log.md has 1 entry", "1 in docs/decisions\n"],
+    );
+    let full = repo.join("docs/log.md");
+    assert_eq!(
+        import(&sandbox, &sandbox.path("repo"), &[full.to_str().unwrap()]).stdout,
+        run.stdout
+    );
+}
+
+/// A link that leads out of the repository is not followed.
+#[cfg(unix)]
+#[test]
+fn a_symlink_leads_to_the_log_only_inside_the_repository() {
+    use std::os::unix::fs::symlink;
+    let sandbox = Sandbox::new();
+    let repo = repo_with(&sandbox, "## Open\n### D-001. A\n", &[]);
+    write(&sandbox.path(""), "outside.md", "### D-001. A\n");
+    symlink("log.md", repo.join("in.md")).unwrap();
+    symlink("../outside.md", repo.join("out.md")).unwrap();
+    assert!(import(&sandbox, &repo, &["in.md"]).stdout.starts_with(ONE));
+    let run = import(&sandbox, &repo, &["out.md"]);
+    assert_failure(
+        &run,
+        &["out.md cannot be read: it is a symlink that leads out"],
+    );
+}
+
+#[test]
+fn text_from_the_log_cannot_alter_the_terminal() {
+    let log = "\x1b[31mIntro\u{202e}\n\n## Open\n### D-001. \x1b[2JA\u{202e}\n### D-1 \x1b[2J\n\
+               ### D-002. \x07\n";
+    let found = preview(log, &[], &[]);
+    let is_safe = |letter: char| letter == '\n' || !letter.is_control() && letter != '\u{202e}';
+    assert!(found.chars().all(is_safe), "{found:?}");
+    let expected = [
+        "D-001.md: [2JA (",
+        "D-002.md: D-002 (",
+        r"line 1: \u{1b}[31mIntro\u{202e}",
+        "The text of the record starts with all of it: D-001, D-002.",
+    ];
+    assert_has(&found, &expected);
+}
+
+/// A line for each entry, and no work that grows with the square of their number.
+#[test]
+fn a_log_of_thousands_of_entries_is_read_quickly() {
+    let mut log = String::from("# Log\n");
+    for number in 0..5_000 {
+        let part = if number % 100 == 0 {
+            "\n## Open\n\nIntro.\n\n"
+        } else {
+            ""
+        };
+        let id = 1_000 + number;
+        let _ = match number / 2_500 {
+            0 => write!(
+                log,
+                "{part}### D-{id}. Title {id}\n\nText with `code`.\n\n- item\n\n"
+            ),
+            _ => writeln!(log, "{part}- **B-{id}. Title {id}.** Text.\n  - more"),
+        };
+    }
+    let started = Instant::now();
+    let found = preview(&log, &[], &[]);
+    // About a quarter of a second here without optimisation.
+    assert!(started.elapsed() < Duration::from_secs(20));
+    let expected = [
+        "log.md has 5,000 entries",
+        "decision, open: 2,500",
+        "bug, open: 2,500",
+        "  D-3499-title-3499.md: Title 3499 (",
+        "  B-5999-title-5999.md: Title 5999 (",
+    ];
+    assert_has(&found, &expected);
+    // The entries, 50 introductions and little else.
+    assert!(found.lines().count() < 5_100);
+}
+
+#[test]
+fn hostile_logs_are_read_quickly() {
+    let ids = |number: usize| -> String {
+        let ids = 1_000..1_000 + number;
+        ids.map(|own| format!("D-{own} ")).collect()
+    };
+    let started = Instant::now();
+    for log in [
+        format!("### D-001. {}", "x ".repeat(500_000)),
+        format!("### D-001. a\n{}D-002", "- ".repeat(100_000)),
+        format!("{}D-002\n### D-001. a\n", "> ".repeat(100_000)),
+        format!("### D-001. {}", "[a](b) ".repeat(100_000)),
+        format!("- D-001: {}", "a. b ".repeat(200_000)),
+        format!("### D-001. a\n{}", "---\n".repeat(200_000)),
+        format!("### D-001. a\n\n{}", "- D-002 [D-002 ".repeat(100_000)),
+        format!("### D-001. a\n### {}\n", "[".repeat(300_000)),
+        format!("- D-001: {}", "\u{201c} a. b".repeat(500_000)),
+        format!("- D-001: a\n- {}{}", "~ ".repeat(250_000), ids(20_000)),
+        format!("### D-001. a\n\n{}\n{}", "~ ".repeat(250_000), ids(20_000)),
+        format!("### D-001. a\n{}x", "\n".repeat(500_000)),
+        format!("### D-001. a\n\n{}", "Date: *x* ".repeat(200_000)),
+        format!("## {}\n- D-001: a\n", "Open ".repeat(200_000)),
+        format!("## a {}\n### D-001. a\n", "D-003 ".repeat(200_000)),
+        format!(
+            "### D-001. a\n{}",
+            (0..1_000)
+                .map(|own| " ".repeat(own) + "- b\n")
+                .collect::<String>()
+        ),
+    ] {
+        let found = preview(&log, &[], &[]);
+        assert!(found.starts_with(ONE), "{found}");
+        assert!(found.len() < 2_000, "{found}");
+    }
+    assert!(started.elapsed() < Duration::from_secs(60));
+}
+
+#[test]
+fn the_help_shows_what_an_entry_is_and_does_not_promise_to_write() {
+    let sandbox = Sandbox::new();
+    let run = import(&sandbox, &sandbox.path(""), &["--help"]);
+    let expected = [
+        "### D-012. Title",
+        "- **E-073. Title.** Text",
+        "--status",
+        "Exit codes: 0",
+    ];
+    assert_has(&run.stdout, &expected);
+    assert_lacks(&run.stdout, &["--write"]);
+}

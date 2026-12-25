@@ -1349,7 +1349,7 @@ fn quotes_around(value: &str) -> String {
 }
 
 /// Whether text is a day that exists, as `YYYY-MM-DD`.
-fn is_date(text: &str) -> bool {
+pub fn is_date(text: &str) -> bool {
     let bytes = text.as_bytes();
     let is_shaped = bytes.len() == 10
         && bytes.iter().enumerate().all(|(index, byte)| match index {
