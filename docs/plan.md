@@ -16,22 +16,7 @@ Tests with a time bound must leave room for the Intel macOS runner (B-002).
 
 ## Part 3: `import --write`
 
-**Status**: in progress, on branch `phase-3-part3-write`, attempt 3 of 3, in its third review
-
-**Goal**: the records of the preview, on disk.
-
-**Changes**
-
-- `--write` creates the records with `Repo::write`, all or none. It writes nothing while an entry has no status, and names those entries and `--status`. Text that belongs to no entry does not stop it, and is listed. `writing::write` handles one record today (`Target`), and has to be generalised. The original is never deleted or changed: the output says what to do with it, because until then its IDs are in two places (E-082).
-- Refuses if a record would have an ID that another one has, unless it is the same entry imported before, so that running it twice is safe.
-- Links in an entry are relative to the log. In the record they would break, so they are corrected, and each correction is listed. `links.rs` finds them.
-- Says afterwards what `check` finds, and that a `[records]` table turns the checks on. Records over 1,500 tokens are named with their size. If there is a baseline, `--write` adds an entry for each one that it created, because the text was there before. If there is none, `init` writes one later.
-
-**Tests**: running it twice, a failure half way, relative links and images, thousands of records, and that text is the same byte for byte apart from links.
-
-**Acceptance criteria**: tests pass, and `check` passes with a `[records]` table on this repository's logs after `import --write` (edge cases with `--status handled`) and the advice that it prints, in a temporary copy.
-
-**Existing tests affected**: none.
+**Status**: done, in three attempts. `src/logs/create.rs` and `src/logs/moved.rs`. D-040 and E-140 to E-145 have the rules. `writing::write` takes several records, and `Baseline::with` adds entries. Without a baseline, the output prints the lines for one by hand, because `init` does not exist yet.
 
 ## Part 4: `init`
 
@@ -42,20 +27,20 @@ Tests with a time bound must leave room for the Intel macOS runner (B-002).
 **Changes**
 
 - `loadline init` writes `loadline.toml` if there is none, one marked block of about ten lines in AGENTS.md, CLAUDE.md with `@AGENTS.md` if there is none, and the baseline. It is safe to run twice, never changes a person's text, and has `--dry-run`, which prints the same report.
-- **The baseline is always written, even with no entries**, so that its presence says that `init` ran. One that exists is not written anew, so `init` is no way round a limit. The only entries that a second run may add or raise are for what it wrote itself: the block, by no more than it grew, and a CLAUDE.md that it created. The output says so. Records are measured as if the `[records]` table were there, even if it is not written, so that adding it later brings no error about length.
+- **The baseline is always written, even with no entries**, so that its presence says that `init` ran. One that exists is not written anew, so `init` is no way round a limit. The only entries that a second run may add or raise are for what it wrote itself: the block, by no more than it grew, and a CLAUDE.md that it created. The output says so. D-038 says that no command raises an entry, so this one exception needs a new decision, and new code in `config/baseline.rs`. Records are measured as if the `[records]` table were there, even if it is not written, so that adding it later brings no error about length.
 - **The `[records]` table** is written only in a new `loadline.toml`, and only if `check` with it finds no error apart from length. Even a repository without records can fail, for example with a broken link in AGENTS.md. It is not written either if a document cites IDs that no record has, because `check` would pass only until the first record exists (E-082): that is a log to `import` first. In each case, and with a `loadline.toml` that exists, the output says why, and prints the table to add.
 - The block tells agents to run `context` before changing code, `check` before committing, `new` to record something, and never to raise a limit without a person's agreement. It is updated between its marks only, and refused with an explanation if a mark is missing or doubled.
 - The first draft of the block is measured against the limit of AGENTS.md. If adding it takes the file over, the new baseline has the size with the block, and the output says so.
 - Suggests the alias of the specification without setting it, and paths work through it from a subfolder (E-103).
 - `docs/spec.md` is brought up to date: which entries `init` and `import` may add, `--status`, and the table.
-
+- **`import --write`** names `loadline init` where it now prints the lines for a baseline or for a new `loadline.toml` by hand, if that is simpler for the reader. Following its steps must still end with a passing `check`.
 - **Left over from the reviews of part 1**, all about messages of `check`: a renamed file that also grew a little should still be named by the warning about its old entry (E-127), the error for a renamed file should point to that warning, an entry file should not be offered as the new name of another kind of file or the reverse, and missing imports in nested repositories should be looked up only if there is a baseline.
 
 **Tests**: an empty repository, one with everything already there, AGENTS.md that is a symlink to CLAUDE.md and the other way round, CRLF, a block that somebody edited, running it twice, a block that has grown between two runs, a file that went over its limit between them, adding the printed table after `init` and `import`, in both orders, with a record over 1,500 tokens, and `--dry-run` that changes nothing.
 
 **Acceptance criteria**: in a repository without a baseline, `check` passes straight after if it had no errors other than length before. With one, `init` causes no new error, and hides none. `import` and `init` can be run in either order.
 
-**Existing tests affected**: none.
+**Existing tests affected**: `following_every_step_makes_check_pass` in `tests/import_write.rs`, if `import --write` names `init`. It must still follow the printed steps to a passing `check`. Record why in decisions.md.
 
 ## Part 5: the hook
 
@@ -86,7 +71,8 @@ Tests with a time bound must leave room for the Intel macOS runner (B-002).
 
 - Try `init` and `import` on public repositories with long agent files and logs, as for D-024, and fix what that shows.
 - Install to first useful output in under a minute, measured.
-- README, ARCHITECTURE.md, `docs/json.md`, `docs/releases/v0.3.0.md`, the summary in `docs/completed_plan.md`, and version 0.3.0.
+- README: `baseline` and `import` with `--write` are built but not in it yet, because it describes the last release. It says that six commands work, that only `new` and `renumber` write files, and that splitting logs is not done yet, and its exit code 2 names mistakes in `loadline.toml`, but not in `loadline-baseline.toml`.
+- ARCHITECTURE.md, `docs/json.md`, `docs/releases/v0.3.0.md`, the summary in `docs/completed_plan.md`, and version 0.3.0.
 
 **Tests**: the release itself, and `after-release.yml`.
 
