@@ -37,7 +37,7 @@ Tests with a time bound must leave room for the Intel macOS runner (B-002).
 
 ## Part 4b: `init`
 
-**Status**: in progress on `phase-3-part4b-init`, which has part 4a merged in: built, in review (attempt 1). It departs from the text below in one point: no CLAUDE.md where Claude Code would then stop reading another AGENTS.md (D-043)
+**Status**: in progress on `phase-3-part4b-init`, which has part 4a merged in: attempt 2 of 3. The first review found a new error where `init` creates AGENTS.md with a low limit, CLAUDE.local.md that was not looked at, and `import --write` that still had a baseline written by hand. It departs from the text below in one point: no CLAUDE.md where Claude Code would then stop reading another AGENTS.md (D-043)
 
 **Goal**: one command from nothing to a passing `check`.
 
@@ -56,7 +56,7 @@ Tests with a time bound must leave room for the Intel macOS runner (B-002).
 
 **Acceptance criteria**: in a repository without a baseline, `check` passes straight after if it had no errors other than length before. With one, `init` causes no new error, and hides none. `import` and `init` can be run in either order.
 
-**Existing tests affected**: `following_every_step_makes_check_pass` in `tests/import_write.rs`, if `import --write` names `init`. It must still follow the printed steps to a passing `check`. Record why in decisions.md.
+**Existing tests affected**: `following_every_step_makes_check_pass` in `tests/import_write.rs`, and the others there that expect lines for a baseline or a new `loadline.toml` to write by hand. They must still follow the printed steps to a passing `check`. Record why in decisions.md.
 
 ## Part 5: the hook
 
