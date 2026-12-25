@@ -186,17 +186,29 @@ impl Log {
         remarks.extend(self.explain_outgrown());
         self.add_what_to_know(&mut text, remarks);
         text.push_str("\n\nWhat to do next:");
+        let has_table = config.record_limit().is_some();
+        // Without a config, `init` writes the table and the baseline. It comes last, because
+        // it leaves out the table if `check` would fail with it.
+        let is_set_up = self.is_set_up;
+        let errors = errors.map(|errors| {
+            let errors = errors.replace('\n', "\n     ");
+            let when = if is_set_up {
+                "from then on"
+            } else {
+                "once it looks at records"
+            };
+            format!("Correct this, on which `loadline check` fails {when}:\n\n     {errors}\n")
+        });
+        let table = (is_set_up && !has_table).then(explain_table);
+        let baseline = is_set_up.then(|| self.explain_missing_baseline(long));
+        let init = (!is_set_up).then(|| self.explain_init(long));
         let steps = [
-            self.explain_table(config),
-            errors.map(|errors| {
-                let errors = errors.replace('\n', "\n     ");
-                format!(
-                    "Correct this, on which `loadline check` fails from then on:\n\n     {errors}\n"
-                )
-            }),
+            table,
+            errors,
             self.explain_successors(),
-            self.explain_missing_baseline(long),
+            baseline.flatten(),
             Some(self.explain_log()),
+            init,
             Some("Run `loadline check`, and commit the new files.".to_owned()),
         ];
         for (index, step) in steps.into_iter().flatten().enumerate() {
@@ -205,23 +217,23 @@ impl Log {
         text
     }
 
-    /// How to turn on the checks of records, if they are not.
-    fn explain_table(&self, config: &Config) -> Option<String> {
-        if config.record_limit().is_some() {
-            return None;
+    /// What to do in a repository that has no config yet.
+    fn explain_init(&self, long: &[&Draft]) -> String {
+        let mut text = "Run `loadline init`, and do what it says. It writes a config with which \
+                        `loadline check` looks at every record, and at citations and links."
+            .to_owned();
+        if !self.has_baseline && !long.is_empty() {
+            let _ = write!(
+                text,
+                " It also writes {BASELINE_FILE}, so that {} over the limit may stay as long as \
+                 now, but not grow.",
+                match long.len() {
+                    1 => "the record that is".to_owned(),
+                    number => format!("the {} records that are", thousands(number)),
+                }
+            );
         }
-        Some(if config.has_file() {
-            format!(
-                "Add this line at the end of {CONFIG_FILE}, and `loadline check` looks at every \
-                 record, and at citations and links:\n\n     [records]\n"
-            )
-        } else {
-            format!(
-                "Create {CONFIG_FILE} at the top of the repository with these lines, and `loadline \
-                 check` looks at every record, and at citations and links:\n\n     version = 1\n     \
-                 [records]\n"
-            )
-        })
+        text
     }
 
     /// Which records need one that says it replaced them.
@@ -285,13 +297,25 @@ impl Log {
         format!(
             "Look at the records, then delete {}. It has not changed, so its IDs are in two places \
              until then, and what is in no record would be lost. Links to it lead nowhere from then \
-             on. {}`loadline check` names those in records, entry files and Markdown files with a \
-             limit.",
+             on. {}{} names those in records, entry files and Markdown files with a limit.",
             self.path,
             match find {
                 Some(command) => format!("{command} finds what mentions it, and "),
                 None => String::new(),
+            },
+            if self.is_set_up {
+                "`loadline check`"
+            } else {
+                "`loadline init`"
             }
         )
     }
+}
+
+/// How to turn on the checks of records in a config that has no table for them.
+fn explain_table() -> String {
+    format!(
+        "Add this line at the end of {CONFIG_FILE}, and `loadline check` looks at every record, and \
+         at citations and links:\n\n     [records]\n"
+    )
 }

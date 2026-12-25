@@ -316,6 +316,11 @@ impl Log {
                         ""
                     }
                 )
+            } else if !self.is_set_up {
+                "`loadline check` fails on those that are too long once it looks at records. If \
+                 they should stay as they are, run `loadline init` afterwards, which has room for \
+                 them."
+                    .to_owned()
             } else {
                 format!(
                     "`loadline check` fails on those that are too long once it looks at records. \

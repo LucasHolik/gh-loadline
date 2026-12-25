@@ -955,21 +955,9 @@ mod next_steps {
         ];
         let repo = repo_with(&sandbox, &log, &more);
         let text = written(&sandbox, &repo, &[]);
-        // Before the first step, `check` does not look.
+        // Before `init`, `check` does not look.
         assert_eq!(check(&sandbox, &repo).code, Some(0));
-        let first = "1. Create loadline.toml at the top of the repository with these lines";
-        assert_has(&text, &[first]);
-        write(
-            &repo,
-            "loadline.toml",
-            lines_after(&text, "citations and links:"),
-        );
-
-        let named = lines_after(&text, "fails from then on:");
-        let failed = check(&sandbox, &repo).stdout;
-        for line in named.lines() {
-            assert_has(&failed, &[line]);
-        }
+        let named = lines_after(&text, "once it looks at records:");
         assert_has(&named, &["D-002-new.md:7: this cites D-099"]);
         assert_eq!(named.lines().count(), 1, "{named}");
         let new = "docs/decisions/D-002-new.md";
@@ -984,24 +972,53 @@ mod next_steps {
             new,
             own.replacen("\n---", "\nsupersedes: [D-001]\n---", 1),
         );
-        let baseline = lines_after(&text, "with these lines:");
-        write(&repo, "loadline-baseline.toml", baseline);
-        let run = check(&sandbox, &repo);
-        assert_eq!(run.code, Some(0), "{run:?}");
 
         let command = "`git grep --untracked -nF log.md`";
         assert_has(&text, &[command, "then delete docs/log.md"]);
         let arguments: Vec<_> = command.trim_matches('`').split(' ').skip(1).collect();
         assert_has(&sandbox.git(&repo, &arguments), &["CLAUDE.md:1:"]);
         fs::remove_file(repo.join(LOG)).unwrap();
+
+        let expected = "4. Run `loadline init`, and do what it says. ";
+        let room = "so that the record that is over the limit may stay as long as now";
+        assert_has(&text, &[expected, room, "`loadline init` names those in"]);
+        let run = run(&mut sandbox.loadline(&repo, &["init"]));
+        assert_eq!((run.code, run.stderr.as_str()), (Some(0), ""), "{run:?}");
+        let text = run.stdout;
         assert_has(
-            &check(&sandbox, &repo).stdout,
-            &["CLAUDE.md:1: the link to docs/log.md"],
+            &text,
+            &[
+                "docs/decisions/D-003-long.md: 2,",
+                "over the limit of 1,500",
+            ],
         );
-        write(&repo, "CLAUDE.md", "See [decisions](docs/decisions).\n");
+        let line = lines_after(&text, "outside of code:");
+        assert_eq!(line, "@AGENTS.md\n");
+        let named = lines_after(&text, "once it looks at records:");
+        assert_has(&named, &["CLAUDE.md:1: the link to docs/log.md"]);
+        assert_eq!(named.lines().count(), 1, "{named}");
+        let own = format!("See [decisions](docs/decisions).\n{line}");
+        write(&repo, "CLAUDE.md", own);
+        let table = lines_after(&text, "citations and links:");
+        assert_eq!(table, "[records]\n");
+        let config = read(&repo, "loadline.toml") + &table;
+        write(&repo, "loadline.toml", config);
         let run = check(&sandbox, &repo);
         assert_eq!((run.code, run.stderr.as_str()), (Some(0), ""), "{run:?}");
         assert_lacks(&run.stdout, &["warning", "note"]);
+    }
+
+    /// Without a config, the preview must not have anybody create a baseline by hand, because
+    /// `init` would then add no other file that is too long.
+    #[test]
+    fn the_preview_names_init_for_long_records() {
+        let sandbox = Sandbox::new();
+        let long = "x".repeat(8_000);
+        let log = format!("## Closed\n### D-001. A\n\n{long}\n");
+        let repo = repo_with(&sandbox, &log, &[]);
+        let preview = import(&sandbox, &repo, &[]).stdout;
+        assert_has(&preview, &["run `loadline init` afterwards"]);
+        assert_lacks(&preview, &["loadline-baseline.toml"]);
     }
 
     #[test]
