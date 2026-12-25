@@ -23,8 +23,8 @@ const MOST_NOTES: usize = 10;
 /// Every entry of the baseline, with what became of its file.
 pub struct Review<'c> {
     entries: Vec<(&'c BaselineEntry, State)>,
-    /// Files over their limits without an entry, with their tokens, the smallest
-    /// first. One may be a file that has another name now.
+    /// Files over their limits without an entry, with the tokens that an entry is
+    /// compared with, the smallest first. One may be a file that has another name now.
     without_entry: Vec<(usize, FilePath)>,
 }
 
@@ -32,7 +32,7 @@ pub struct Review<'c> {
 enum State {
     /// It is over its limit.
     Over {
-        tokens: usize,
+        file: Measured,
         /// Whether `check` measures it, and not only once records are checked.
         is_checked: bool,
     },
@@ -75,7 +75,7 @@ pub fn review<'c>(
         };
         // A smaller size may only mean that something it loads is not here.
         let is_smaller = match state {
-            State::Over { tokens, .. } => tokens < entry.tokens,
+            State::Over { ref file, .. } => file.tokens < entry.tokens,
             State::NotNeeded { .. } => true,
             State::Gone | State::Unknown(_) => false,
         };
@@ -111,13 +111,16 @@ pub fn review<'c>(
 
     let over = measured.iter().filter(|own| own.is_over());
     let over = over.filter(|own| own.baseline.is_none());
-    let mut without_entry: Vec<_> = over.map(|own| (own.tokens, own.path.clone())).collect();
+    let counted = |path: &FilePath, tokens| measure::without_fields(records, path, tokens);
+    let over = over.map(|own| (counted(&own.path, own.tokens), own.path.clone()));
+    let mut without_entry: Vec<_> = over.collect();
     if config.record_limit().is_none() {
         let records = records.all().iter().filter_map(|own| {
             let tokens = records.tokens(&own.file)?;
             let has_none = baseline.tokens_for(&own.file).is_none()
                 && measure::limit_for(config, records, &own.file).is_none();
-            (tokens > DEFAULT_RECORD_LIMIT && has_none).then(|| (tokens, own.file.clone()))
+            (tokens > DEFAULT_RECORD_LIMIT && has_none)
+                .then(|| (counted(&own.file, tokens), own.file.clone()))
         });
         without_entry.extend(records);
     }
@@ -187,10 +190,11 @@ fn examine(
         let names = list_in_words(&load.too_large, FilePath::to_string);
         return State::Unknown(format!("it loads {names}, too large to read"));
     }
-    let tokens = load.tokens();
-    if tokens > limit.tokens && entry.tokens > limit.tokens {
-        return State::Over { tokens, is_checked };
+    let file = Measured::new(config, records, path.clone(), limit.tokens, &load);
+    if file.baseline.is_some() {
+        return State::Over { file, is_checked };
     }
+    let tokens = file.tokens;
     let limit = thousands(limit.tokens);
     let reason = if tokens > entry.tokens {
         format!("has a limit of {limit} tokens now, which is no less than its entry")
@@ -248,9 +252,9 @@ impl Review<'_> {
         let states = self.entries.iter();
         let is_lowerable = |(entry, state): &&(&BaselineEntry, State)| match state {
             State::Over {
-                tokens,
+                file,
                 is_checked: true,
-            } => *tokens < entry.tokens,
+            } => file.tokens < entry.tokens,
             _ => false,
         };
         states.filter(is_lowerable).count()
@@ -302,13 +306,13 @@ pub fn lower(repo: &Repo, config: &Config, records: &Records) -> Result<Written,
             None
         };
         sizes.push(match state {
-            State::Over { tokens, .. } if *tokens < entry.tokens => {
-                let new = count(*tokens, "token");
+            State::Over { file, .. } if file.tokens < entry.tokens => {
+                let new = count(file.tokens, "token");
                 lowered.push(format!("- {path}: {} to {new}", thousands(entry.tokens)));
-                Some(*tokens)
+                Some(file.tokens)
             }
-            State::Over { tokens, .. } => {
-                larger.extend((*tokens > entry.tokens).then_some(path));
+            State::Over { file, .. } => {
+                larger.extend(file.has_grown().then_some(path));
                 Some(entry.tokens)
             }
             State::NotNeeded { reason, .. } => remove(reason),

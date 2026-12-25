@@ -91,8 +91,8 @@ pub fn run(repo: &Repo, config: &Config, records: &Records, strict: bool) -> Rep
         // Otherwise the size is unknown, so it is not given as if it were. A
         // finding says so, and fails the check.
         let is_size_known = load.too_large.is_empty();
-        let measured = Measured::new(config, path, limit, &load);
-        let is_over = measured.tokens > measured.allowed();
+        let measured = Measured::new(config, records, path, limit, &load);
+        let is_over = measured.is_over() && !measured.is_excused();
         let over = is_over.then(|| over_limit(measured.clone(), &mut load));
         found.extend(load.not_counted.into_iter().map(Found::NotCounted));
         found.extend(over.map(Found::OverLimit));
@@ -139,7 +139,7 @@ fn add_found(findings: &mut Findings, repo: &Repo, imports: &Imports, found: Vec
                 own: item.own,
                 tokens: item.file.tokens,
                 limit: item.file.limit,
-                allowed: item.file.allowed(),
+                allowed: item.file.baseline.unwrap_or(item.file.limit),
             }),
             Found::NotCounted(NotCounted {
                 reason: Reason::Missing(path),
@@ -180,9 +180,11 @@ fn add_found(findings: &mut Findings, repo: &Repo, imports: &Imports, found: Vec
 fn over_limit(file: Measured, load: &mut Load) -> OverLimit {
     let own = load.files[0].1;
     let limit = thousands(file.limit);
+    let without = |body| format!("{} without its frontmatter, ", thousands(body));
     let over = match file.baseline {
         Some(most) => format!(
-            "more than the {} that it may have in {BASELINE_FILE}, and over the limit of {limit}",
+            "{}more than the {} that it may have in {BASELINE_FILE}, and over the limit of {limit}",
+            file.body().map(without).unwrap_or_default(),
             thousands(most)
         ),
         None => format!("over the limit of {limit}"),
@@ -477,9 +479,7 @@ impl Report {
     /// How many files are over their limits, but no larger than the baseline allows.
     /// Every run says so, so that nobody forgets them.
     fn explain_baseline(&self) -> Option<String> {
-        let files = self.files.iter();
-        let files = files.filter(|own| own.is_over() && own.tokens <= own.allowed());
-        let files = files.count();
+        let files = self.files.iter().filter(|own| own.is_excused()).count();
         (files > 0).then(|| {
             let lowerable = match self.lowerable {
                 0 => String::new(),

@@ -440,15 +440,122 @@ mod records {
 
     const LONG: &str = "docs/decisions/D-001-long.md";
 
+    /// A record whose whole file is exactly as large as its entry, with these fields
+    /// added since then.
+    fn grown_in_its_fields(sandbox: &Sandbox, fields: &str) -> PathBuf {
+        let record = decision("D-001", 2_000).replace("---\n\n", &format!("{fields}---\n\n"));
+        let files = [RECORDS, (LONG, &record), ("src/a.rs", "")];
+        repo(sandbox, &files, &format!("\"{LONG}\" = 2000\n"))
+    }
+
+    /// The first thing that anyone does with a record from a log is to add `paths`.
     #[test]
-    fn long_records_may_stay_too() {
+    fn the_fields_of_a_record_do_not_count_as_growth() {
         let sandbox = Sandbox::new();
-        let files = [RECORDS, (LONG, &decision("D-001", 2_000))];
-        let repo = repo(&sandbox, &files, &format!("\"{LONG}\" = 2000\n"));
+        let repo = grown_in_its_fields(&sandbox, "paths:\n  - src/a.rs # why\n");
+        assert_ok(
+            &check(&sandbox, &repo),
+            "ok: no file within its limit (estimated, 1 file in the baseline)",
+        );
+        let value = json_of(&sandbox, &repo, &["check"]);
+        assert_eq!(value["findings"], json!([]));
+        let file = json!({"path": LONG, "tokens": 2_007, "limit": 1_500, "import_count": 0,
+                          "baseline": 2_000, "body_tokens": 1_988});
+        assert_eq!(value["files"], json!([file]));
+        let run = run(&mut sandbox.loadline(&repo, &["status"]));
+        assert_says(
+            &run.stdout,
+            &[
+                "D-001-long.md 2,007 of 1,500 tokens, over, with 2,000 in the baseline (its \
+               frontmatter does not count)\n",
+            ],
+        );
+        let before = contents(&repo);
+        let run = lower(&sandbox, &repo);
+        assert_ok(
+            &run,
+            "Nothing to lower or remove in loadline-baseline.toml, which has 1 entry. Nothing was \
+             changed.",
+        );
+        // The same without a table, although nothing has a limit then.
+        fs::remove_file(repo.join("loadline.toml")).unwrap();
+        assert_eq!(lower(&sandbox, &repo).stderr, "");
+        assert_eq!(contents(&repo), before);
+    }
+
+    #[test]
+    fn superseding_a_record_does_not_break_its_entry() {
+        let sandbox = Sandbox::new();
+        let repo = grown_in_its_fields(&sandbox, "");
+        let args = ["new", "decision", "Another", "--supersedes=D-001"];
+        assert_ok(
+            &run(&mut sandbox.loadline(&repo, &args)),
+            "docs/decisions/D-002-another.md",
+        );
+        let value = json_of(&sandbox, &repo, &["check"]);
+        assert_eq!(value["files"][0]["tokens"], 2_001);
+        assert_eq!(value["findings"], json!([]));
+    }
+
+    #[test]
+    fn a_record_whose_text_outgrows_its_entry_is_an_error() {
+        let sandbox = Sandbox::new();
+        let repo = grown_in_its_fields(&sandbox, "");
+        let start = "---\nid: D-001\ntitle: A title\nstatus: accepted\n---\n";
+        write(&repo, LONG, format!("{start}{}", text(2_000)));
         assert_eq!(findings(&sandbox, &repo), []);
-        write(&repo, LONG, decision("D-001", 2_001));
-        let expected = [found("file-over-baseline", LONG, None)];
+        write(&repo, LONG, format!("{start}{}x", text(2_000)));
+        assert_eq!(
+            findings(&sandbox, &repo),
+            [found("file-over-baseline", LONG, None)]
+        );
+        let expected = "D-001-long.md is 2,013 tokens, 2,001 without its frontmatter, more than \
+                        the 2,000 that it may have in loadline-baseline.toml, and over the limit";
+        assert_problem(&check(&sandbox, &repo), &[expected]);
+        let run = run(&mut sandbox.loadline(&repo, &["status"]));
+        assert_says(&run.stdout, &["over its 2,000 in the baseline"]);
+        assert_says(
+            &lower(&sandbox, &repo).stderr,
+            &["is larger than its entry"],
+        );
+    }
+
+    /// Nobody can tell where its text starts.
+    #[test]
+    fn a_record_whose_frontmatter_never_ends_counts_whole() {
+        let sandbox = Sandbox::new();
+        let repo = grown_in_its_fields(&sandbox, "");
+        write(&repo, LONG, format!("---\nid: D-001\n{}", text(2_000)));
+        let found = findings(&sandbox, &repo);
+        assert!(found.contains(&super::found("file-over-baseline", LONG, None)));
+    }
+
+    /// Agents load all of it, whatever it starts with, and even if it is a record too.
+    #[test]
+    fn the_first_lines_of_an_entry_file_count() {
+        let sandbox = Sandbox::new();
+        let long = decision("D-001", 5_001);
+        let nested = "docs/decisions/AGENTS.md";
+        let files = [("AGENTS.md", &*long), (nested, &long)];
+        let entries = format!("\"AGENTS.md\" = 5000\n\"{nested}\" = 5000\n");
+        let repo = repo(&sandbox, &files, &entries);
+        let expected = ["AGENTS.md", nested].map(|path| found("file-over-baseline", path, None));
         assert_eq!(findings(&sandbox, &repo), expected);
+        let value = json_of(&sandbox, &repo, &["check"]);
+        assert!(!value.to_string().contains("body_tokens"));
+    }
+
+    #[test]
+    fn a_renamed_record_with_new_fields_is_still_found() {
+        let sandbox = Sandbox::new();
+        let repo = grown_in_its_fields(&sandbox, "paths: [src/a.rs]\n");
+        let new = "docs/decisions/D-001-new.md";
+        fs::rename(repo.join(LONG), repo.join(new)).unwrap();
+        for table in ["", "[records]\n"] {
+            write(&repo, "loadline.toml", format!("version = 1\n{table}"));
+            let run = check(&sandbox, &repo);
+            assert_says(&run.stdout, &[&format!("If {new} is the same file")]);
+        }
     }
 
     /// They have no limit yet, but `init` and `import` list them already.

@@ -62,7 +62,7 @@ pub fn find<'r>(repo: &Repo, config: &'r Config, records: &'r Records) -> Status
     for (path, limit, load) in measure::all(repo, config, records, &mut Imports::new(repo)) {
         match load {
             Ok(Some(load)) if load.too_large.is_empty() => {
-                files.push(Measured::new(config, path, limit, &load));
+                files.push(Measured::new(config, records, path, limit, &load));
             }
             // As for `check`, there is nothing to measure.
             Ok(None) | Err(ReadError::Missing | ReadError::Folder) => {}
@@ -267,9 +267,13 @@ impl Status<'_> {
             let all = count(self.files.len(), "file");
             let files = self.files.iter().map(|file| {
                 let mark = match file.baseline {
-                    Some(most) if file.tokens > most => {
+                    Some(most) if file.has_grown() => {
                         format!(", over, and over its {} in the baseline", thousands(most))
                     }
+                    Some(most) if file.tokens > most => format!(
+                        ", over, with {} in the baseline (its frontmatter does not count)",
+                        thousands(most)
+                    ),
                     Some(most) => format!(", over, with {} in the baseline", thousands(most)),
                     None if file.is_over() => ", over".to_owned(),
                     None => String::new(),

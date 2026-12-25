@@ -22,6 +22,8 @@ pub struct Measured {
     /// The most tokens that the baseline allows it, if it is over its limit and that
     /// is more.
     pub baseline: Option<usize>,
+    /// The tokens that the baseline compares with that. See `without_fields`.
+    counted: usize,
 }
 
 /// The limit of a file. Any in the config, or its defaults, comes before that of all
@@ -89,11 +91,26 @@ pub fn why_nothing(config: &Config) -> String {
     reason
 }
 
+/// The part of a file's size that must not grow, given all of it. The frontmatter of a
+/// record does not count, because adding `paths` to it or changing its status must not
+/// be a mistake. Agents load the whole of an entry file, whatever it starts with.
+pub fn without_fields(records: &Records, path: &FilePath, tokens: usize) -> usize {
+    let body = records.body_tokens(path);
+    body.filter(|_| !entry::is_entry(path)).unwrap_or(tokens)
+}
+
 impl Measured {
-    pub fn new(config: &Config, path: FilePath, limit: usize, load: &Load) -> Self {
+    pub fn new(
+        config: &Config,
+        records: &Records,
+        path: FilePath,
+        limit: usize,
+        load: &Load,
+    ) -> Self {
         let tokens = load.tokens();
         let entry = config.baseline().and_then(|own| own.tokens_for(&path));
         Self {
+            counted: without_fields(records, &path, tokens),
             path,
             tokens,
             imports: load.files.len() - 1,
@@ -106,9 +123,20 @@ impl Measured {
         self.tokens > self.limit
     }
 
-    /// The most tokens that it may have.
-    pub fn allowed(&self) -> usize {
-        self.baseline.unwrap_or(self.limit)
+    /// Whether it is larger than the baseline allows. This may be false although
+    /// `tokens` is greater, because of `without_fields`.
+    pub fn has_grown(&self) -> bool {
+        self.baseline.is_some_and(|most| self.counted > most)
+    }
+
+    /// Whether it is over its limit, and the baseline allows that.
+    pub fn is_excused(&self) -> bool {
+        self.baseline.is_some() && !self.has_grown()
+    }
+
+    /// Its size without the frontmatter, if it is a record in the baseline.
+    pub fn body(&self) -> Option<usize> {
+        (self.baseline.is_some() && self.counted != self.tokens).then_some(self.counted)
     }
 
     /// Puts the one that uses more of its limit first. Where the limits are the same,
@@ -146,6 +174,8 @@ impl Measured {
         ];
         let baseline = self.baseline.map(Value::Number);
         fields.extend(baseline.map(|tokens| ("baseline", tokens)));
+        let body = self.body().map(Value::Number);
+        fields.extend(body.map(|tokens| ("body_tokens", tokens)));
         Value::Object(fields)
     }
 }

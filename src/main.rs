@@ -183,8 +183,9 @@ loadline.toml or loadline-baseline.toml, or a failure.";
 /// What `baseline --help` says after the options.
 const BASELINE_HELP: &str = "\
 loadline-baseline.toml lists files that were over their limits before Loadline came. They may stay
-so, but `loadline check` fails if one of them grows. Run this after you have shortened one, and
-commit the result. Raising a number means editing the file by hand, and is for a person to agree to.
+so, but `loadline check` fails if one of them grows. The frontmatter of a record does not count as
+growth. Run this after you have shortened one, and commit the result. Raising a number means editing
+the file by hand, and is for a person to agree to.
 
 A file whose size is not known now keeps its entry, for example if it cannot be read or a sparse
 checkout left it out.

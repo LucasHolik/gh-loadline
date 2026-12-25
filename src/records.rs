@@ -43,10 +43,18 @@ pub struct Records {
     /// The tokens in every file that is held to the limit for records. Nothing
     /// for one that cannot be read, or is binary, because the check has a rule of
     /// its own for those.
-    sizes: HashMap<FilePath, Option<usize>>,
+    sizes: HashMap<FilePath, Option<Size>>,
     /// The limit in tokens, if records are checked.
     limit: Option<usize>,
     findings: Vec<Finding>,
+}
+
+/// The tokens in the file of a record.
+#[derive(Clone, Copy)]
+struct Size {
+    all: usize,
+    /// Those after the frontmatter, unless it never ends.
+    body: Option<usize>,
 }
 
 /// What citations need to know about IDs.
@@ -209,8 +217,8 @@ impl Records {
             };
             let is_binary = tokens::is_binary(&contents);
             match reader.read(contents) {
-                Found::Record(source, tokens) => {
-                    sizes.insert(path.clone(), (!is_binary).then_some(tokens));
+                Found::Record(source, size) => {
+                    sizes.insert(path.clone(), (!is_binary).then_some(size));
                     if source.record.is_none() {
                         problems.insert(path, first_problem(&findings[known..]));
                     }
@@ -427,7 +435,13 @@ impl Records {
     /// The tokens in the file of a record, which need not be read again. Nothing
     /// for any other file, and for a binary one.
     pub fn tokens(&self, path: &FilePath) -> Option<usize> {
-        self.sizes.get(path).copied().flatten()
+        Some(self.sizes.get(path)?.as_ref()?.all)
+    }
+
+    /// The tokens in a record without its frontmatter. Nothing for any other file, for
+    /// a binary one, and if the frontmatter never ends.
+    pub fn body_tokens(&self, path: &FilePath) -> Option<usize> {
+        self.sizes.get(path)?.as_ref()?.body
     }
 }
 
@@ -740,8 +754,8 @@ fn lead_on(replaced_by: &[Option<Vec<usize>>]) -> Vec<bool> {
 
 /// What a file in the folder of a type turned out to be.
 enum Found {
-    /// A record, readable or not, with its size in tokens.
-    Record(Box<Source>, usize),
+    /// A record, readable or not, with its size.
+    Record(Box<Source>, Size),
     /// Only its name, which starts with this ID, says that it is one.
     NoFrontmatter {
         id: String,
@@ -795,7 +809,11 @@ impl Reader<'_, '_> {
             Some(position) => Err(not_utf8(&text, position)),
             None => document.fields(),
         };
-        let tokens = tokens::estimate(text.as_bytes());
+        let has_end = document.body_start().is_some();
+        let size = Size {
+            all: tokens::estimate(text.as_bytes()),
+            body: has_end.then(|| tokens::estimate(document.body().as_bytes())),
+        };
         let mut source = Source {
             file: self.path.clone(),
             id: None,
@@ -814,7 +832,7 @@ impl Reader<'_, '_> {
                 }
             }
         }
-        Found::Record(Box::new(source), tokens)
+        Found::Record(Box::new(source), size)
     }
 
     /// Takes every ID in the frontmatter for one that the record may supersede.
