@@ -18,9 +18,26 @@ Tests with a time bound must leave room for the Intel macOS runner (B-002).
 
 **Status**: done, in three attempts. `src/logs/create.rs` and `src/logs/moved.rs`. D-040 and E-140 to E-145 have the rules. `writing::write` takes several records, and `Baseline::with` adds entries. Without a baseline, the output prints the lines for one by hand, because `init` does not exist yet.
 
-## Part 4: `init`
+## Part 4a: messages about renamed files, and paths through the alias
 
-**Status**: todo
+**Status**: in progress, built next to part 4b. Split from part 4, so that each is one reviewable diff.
+
+**Goal**: what the reviews of part 1 left over, and what `init` needs before it can suggest the alias.
+
+**Changes**
+
+- Messages of `check` (E-127): a renamed file that also grew a little is still named by the warning about its old entry, the error for a renamed file points to that warning, an entry file is not offered as the new name of another kind of file or the reverse, and missing imports in nested repositories are looked up only if there is a baseline.
+- Paths given to a command through `git config alias.loadline '!gh loadline'` from a subfolder lead where the person meant (E-103). Git runs such an alias from the top, with the subfolder in `GIT_PREFIX`.
+
+**Tests**: each of these, and a real alias run from a subfolder, also in a linked worktree.
+
+**Acceptance criteria**: no file is offered as a new name on weak grounds, and nothing changes for commands that are not run through an alias.
+
+**Existing tests affected**: only those that quote the changed messages.
+
+## Part 4b: `init`
+
+**Status**: in progress, on the branch `phase-3-part4b-init`
 
 **Goal**: one command from nothing to a passing `check`.
 
@@ -31,10 +48,9 @@ Tests with a time bound must leave room for the Intel macOS runner (B-002).
 - **The `[records]` table** is written only in a new `loadline.toml`, and only if `check` with it finds no error apart from length. Even a repository without records can fail, for example with a broken link in AGENTS.md. It is not written either if a document cites IDs that no record has, because `check` would pass only until the first record exists (E-082): that is a log to `import` first. In each case, and with a `loadline.toml` that exists, the output says why, and prints the table to add.
 - The block tells agents to run `context` before changing code, `check` before committing, `new` to record something, and never to raise a limit without a person's agreement. It is updated between its marks only, and refused with an explanation if a mark is missing or doubled.
 - The first draft of the block is measured against the limit of AGENTS.md. If adding it takes the file over, the new baseline has the size with the block, and the output says so.
-- Suggests the alias of the specification without setting it, and paths work through it from a subfolder (E-103).
+- Suggests the alias of the specification without setting it.
 - `docs/spec.md` is brought up to date: which entries `init` and `import` may add, `--status`, and the table.
 - **`import --write`** names `loadline init` where it now prints the lines for a baseline or for a new `loadline.toml` by hand, if that is simpler for the reader. Following its steps must still end with a passing `check`.
-- **Left over from the reviews of part 1**, all about messages of `check`: a renamed file that also grew a little should still be named by the warning about its old entry (E-127), the error for a renamed file should point to that warning, an entry file should not be offered as the new name of another kind of file or the reverse, and missing imports in nested repositories should be looked up only if there is a baseline.
 
 **Tests**: an empty repository, one with everything already there, AGENTS.md that is a symlink to CLAUDE.md and the other way round, CRLF, a block that somebody edited, running it twice, a block that has grown between two runs, a file that went over its limit between them, adding the printed table after `init` and `import`, in both orders, with a record over 1,500 tokens, and `--dry-run` that changes nothing.
 
