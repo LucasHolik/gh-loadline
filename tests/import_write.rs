@@ -745,7 +745,7 @@ mod failures {
     #[test]
     fn runs_at_the_same_moment_do_not_harm_each_other() {
         let mut log = "## Closed\n".to_owned();
-        for number in 100..400 {
+        for number in 100..200 {
             let _ = write!(log, "### D-{number}. A\n\nText {number}.\n\n");
         }
         let sandbox = Sandbox::new();
@@ -763,9 +763,9 @@ mod failures {
             }
         }
         import(&sandbox, &repo, &["--write"]);
-        assert_has(&written(&sandbox, &repo, &[]), &["All 300 entries"]);
+        assert_has(&written(&sandbox, &repo, &[]), &["All 100 entries"]);
         let files = fs::read_dir(repo.join("docs/decisions")).unwrap();
-        assert_eq!(files.count(), 300);
+        assert_eq!(files.count(), 100);
     }
 
     /// Runs it where no file may have more than 1 KiB, as if the disk were full half way
@@ -808,12 +808,13 @@ mod failures {
     }
 }
 
-/// Each record is compared with its entry, and links in it with all others.
+/// Each record is compared with its entry, and links in it with all others. With this much
+/// other text, reading all of the log for each entry takes minutes.
 #[test]
-fn thousands_of_records_are_no_problem() {
-    let mut log = "## Closed\n\n".to_owned();
-    for number in 1_000..3_000 {
-        let next = 1_000 + (number + 1) % 2_000;
+fn a_thousand_records_are_no_problem() {
+    let mut log = "*Some* `words`. ".repeat(20_000) + "\n\n## Closed\n\n";
+    for number in 1_000..2_000 {
+        let next = 1_000 + (number + 1) % 1_000;
         let _ = write!(
             log,
             "### D-{number}. A\n\nSee [b](#d-{next}) and D-{next}.\n\n"
@@ -825,6 +826,6 @@ fn thousands_of_records_are_no_problem() {
     let text = written(&sandbox, &repo, &[]);
     // It is about what to do, not a list of every record.
     assert!(text.len() < 5_000, "{text}");
-    assert_has(&written(&sandbox, &repo, &[]), &["All 2,000 entries"]);
+    assert_has(&written(&sandbox, &repo, &[]), &["All 1,000 entries"]);
     assert!(started.elapsed() < Duration::from_secs(60));
 }

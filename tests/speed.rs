@@ -271,8 +271,7 @@ fn citations_of_five_thousand_superseded_records_are_checked_quickly() {
     assert!(time < 5 * MOST, "{time:?}");
 }
 
-/// Every entry has links to correct and a definition to copy. Each file must reach the
-/// disk, which takes most of the time and depends on the computer.
+/// Every entry has links to correct and a definition to copy.
 #[test]
 #[ignore = "a benchmark, which writes 5,000 files and needs a computer that is not busy"]
 fn a_log_of_five_thousand_entries_becomes_records_quickly() {
@@ -291,7 +290,7 @@ fn a_log_of_five_thousand_entries_becomes_records_quickly() {
     write(&repo, "loadline.toml", "version = 1\n[records]\n");
     for (args, most, expected) in [
         (&[][..], MOST, "would become records"),
-        (&["--write"], 10 * MOST, "5,000 records from"),
+        (&["--write"], 2 * MOST, "5,000 records from"),
         (&["--write"], MOST, "are records already"),
     ] {
         let args = [&["import", "docs/log.md"], args].concat();

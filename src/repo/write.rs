@@ -404,8 +404,8 @@ fn permissions_of(path: &Path) -> io::Result<Permissions> {
     Ok(permissions)
 }
 
-/// Creates a file that must not exist, and closes it once it is safely on disk. If
-/// that fails half way, `unfinished` has its path.
+/// Creates a file that must not exist, and closes it once it is filled. If that fails half
+/// way, `unfinished` has its path.
 fn create(
     path: &Path,
     contents: &[u8],
@@ -428,10 +428,15 @@ fn create(
     Ok(())
 }
 
+/// Writes a file. One that has the permissions of another takes its place, so it must be
+/// safely on disk before the other goes, or a crash could lose both. What is in a new file
+/// is still where it came from, and waiting for the disk each time could take minutes for
+/// thousands of files, above all on macOS.
 fn fill(mut file: File, contents: &[u8], permissions: Option<&Permissions>) -> io::Result<()> {
-    if let Some(permissions) = permissions {
-        file.set_permissions(permissions.clone())?;
-    }
+    let Some(permissions) = permissions else {
+        return file.write_all(contents);
+    };
+    file.set_permissions(permissions.clone())?;
     file.write_all(contents)?;
     match file.sync_all() {
         // Some file systems cannot do this.
