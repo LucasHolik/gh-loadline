@@ -196,6 +196,26 @@ fn a_deleted_file_is_not_mistaken_for_one_at_the_top() {
     assert_eq!(value["missing_paths"], json!(["src/both.rs"]));
 }
 
+/// Git knows the file only by its path without the symlink.
+///
+/// Creating symlinks on Windows needs a privilege that a user may not have.
+#[cfg(unix)]
+#[test]
+fn a_deleted_file_behind_a_symlink_is_not_mistaken_for_one_at_the_top() {
+    let sandbox = Sandbox::new();
+    let repo = repo(&sandbox);
+    write(&repo, "link/deep.rs", "");
+    std::os::unix::fs::symlink("a b", repo.join("src/link")).unwrap();
+    sandbox.commit(&repo);
+    fs::remove_file(repo.join("src/a b/deep.rs")).unwrap();
+    let args = ["context", "--json", "link/deep.rs"];
+    let direct = run(&mut sandbox.loadline(&repo.join("src"), &args));
+    let through = run(&mut alias(&sandbox, &repo.join("src"), &args));
+    assert_eq!(through.stdout, direct.stdout);
+    let value = json_of(&through);
+    assert_eq!(value["paths"], json!(["src/link/deep.rs"]));
+}
+
 /// The variable may be left over from another program, or be nonsense.
 #[test]
 fn a_prefix_that_cannot_be_from_an_alias_changes_nothing() {

@@ -35,10 +35,11 @@ enum Sign {
     /// The last names of their paths, as many as this. A folder that got another name
     /// has many files that are gone, so more than the name of the file counts.
     Names(usize),
+    /// What follows the ID in the name of a record, which was renumbered. That is done if
+    /// two have one ID, so it comes before the ID, which the other one still has.
+    AfterId,
     /// The ID of a record, which got another title.
     Id,
-    /// What follows the ID in the name of a record, which was renumbered.
-    AfterId,
     /// Only what sort of file it is, so all depends on the size.
     Sort,
 }
@@ -64,8 +65,8 @@ const GROUNDS: [(Size, &[Sign]); 4] = [
             Sign::Names(3),
             Sign::Names(2),
             Sign::Names(1),
-            Sign::Id,
             Sign::AfterId,
+            Sign::Id,
         ],
     ),
     (Size::NoLarger, &ENOUGH),

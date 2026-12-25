@@ -20,7 +20,7 @@ Tests with a time bound must leave room for the Intel macOS runner (B-002).
 
 ## Part 4a: messages about renamed files, and paths through the alias
 
-**Status**: in progress on `phase-3-part4a-messages`: attempt 2 of 3. The first review found that a file of any size with the same name or ID was offered before a better one of the same size, and rules that no test covered. Both are fixed, and the second review is under way. Split from part 4, so that each is one reviewable diff.
+**Status**: done, in three attempts. Split from part 4, so that each is one reviewable diff. D-041 and D-042 have the rules. `renumber` could move the entry of the baseline itself (E-127), if somebody needs it.
 
 **Goal**: what the reviews of part 1 left over, and what `init` needs before it can suggest the alias.
 
