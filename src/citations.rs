@@ -2,7 +2,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::path::Path;
 
+use crate::config::BASELINE_FILE;
 use crate::frontmatter;
 use crate::markdown::{Link, Markdown, holds};
 use crate::records::{FEWEST_DIGITS, Records};
@@ -66,12 +68,15 @@ impl<'r> Citations<'r> {
 
     /// Finds the IDs that the text of a file cites, each once, in the order of
     /// their first lines. Code in Markdown cites nothing, and neither do the
-    /// frontmatter of a record and its own ID.
+    /// frontmatter of a record, its own ID and the names of records in the baseline.
     ///
     /// An ID without a record does not count if it says where a link leads, or is
     /// in a bare URL or the text of a link to the same ID. Then it means something
     /// elsewhere, or the link is what is broken.
     pub fn in_text(&self, path: &FilePath, text: &str) -> Vec<Citation> {
+        if path.as_ref() == Path::new(BASELINE_FILE) {
+            return Vec::new();
+        }
         let mut lines = Lines::new(text);
         let mut known: HashMap<&str, usize> = HashMap::new();
         let mut found: Vec<Citation> = Vec::new();

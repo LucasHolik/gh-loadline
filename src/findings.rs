@@ -63,6 +63,10 @@ pub enum Kind {
     CitationMissingElsewhere,
     CitationSuperseded,
     CitationsNotChecked,
+    FileOverBaseline,
+    BaselineNotNeeded,
+    BaselineFileGone,
+    BaselineIgnored,
 }
 
 /// One thing that was found, and what to do about it.
@@ -152,6 +156,10 @@ impl Kind {
             Self::CitationMissingElsewhere => (Warning, "citation-missing-elsewhere"),
             Self::CitationSuperseded => (Warning, "citation-superseded"),
             Self::CitationsNotChecked => (Note, "citations-not-checked"),
+            Self::FileOverBaseline => (Error, "file-over-baseline"),
+            Self::BaselineNotNeeded => (Warning, "baseline-not-needed"),
+            Self::BaselineFileGone => (Warning, "baseline-file-gone"),
+            Self::BaselineIgnored => (Warning, "baseline-ignored"),
         }
     }
 }
@@ -440,6 +448,10 @@ mod tests {
             Warning CitationMissingElsewhere "citation-missing-elsewhere",
             Warning CitationSuperseded "citation-superseded",
             Note CitationsNotChecked "citations-not-checked",
+            Error FileOverBaseline "file-over-baseline",
+            Warning BaselineNotNeeded "baseline-not-needed",
+            Warning BaselineFileGone "baseline-file-gone",
+            Warning BaselineIgnored "baseline-ignored",
         }
         let names = Severity::ALL.map(Severity::name);
         assert_eq!(names, ["error", "warning", "note"]);

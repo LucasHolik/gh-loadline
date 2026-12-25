@@ -43,10 +43,19 @@ pub struct Records {
     /// The tokens in every file that is held to the limit for records. Nothing
     /// for one that cannot be read, or is binary, because the check has a rule of
     /// its own for those.
-    sizes: HashMap<FilePath, Option<usize>>,
+    sizes: HashMap<FilePath, Option<Size>>,
     /// The limit in tokens, if records are checked.
     limit: Option<usize>,
     findings: Vec<Finding>,
+}
+
+/// The tokens in the file of a record.
+#[derive(Clone, Copy)]
+struct Size {
+    all: usize,
+    /// Those before the text. 0 if the frontmatter never ends, because then nobody
+    /// can tell where the text starts.
+    frontmatter: usize,
 }
 
 /// What citations need to know about IDs.
@@ -209,8 +218,8 @@ impl Records {
             };
             let is_binary = tokens::is_binary(&contents);
             match reader.read(contents) {
-                Found::Record(source, tokens) => {
-                    sizes.insert(path.clone(), (!is_binary).then_some(tokens));
+                Found::Record(source, size) => {
+                    sizes.insert(path.clone(), (!is_binary).then_some(size));
                     if source.record.is_none() {
                         problems.insert(path, first_problem(&findings[known..]));
                     }
@@ -418,10 +427,23 @@ impl Records {
         })
     }
 
+    /// Whether a file is held to the limit for records, or would be if records were
+    /// checked.
+    pub fn is_measured(&self, path: &FilePath) -> bool {
+        self.sizes.contains_key(path)
+    }
+
     /// The tokens in the file of a record, which need not be read again. Nothing
     /// for any other file, and for a binary one.
     pub fn tokens(&self, path: &FilePath) -> Option<usize> {
-        self.sizes.get(path).copied().flatten()
+        Some(self.sizes.get(path)?.as_ref()?.all)
+    }
+
+    /// How many of those are in its frontmatter: 0 for any other file, for a binary
+    /// one, and if the frontmatter never ends.
+    pub fn frontmatter_tokens(&self, path: &FilePath) -> usize {
+        let size = self.sizes.get(path).copied().flatten();
+        size.map_or(0, |size| size.frontmatter)
     }
 }
 
@@ -734,8 +756,8 @@ fn lead_on(replaced_by: &[Option<Vec<usize>>]) -> Vec<bool> {
 
 /// What a file in the folder of a type turned out to be.
 enum Found {
-    /// A record, readable or not, with its size in tokens.
-    Record(Box<Source>, usize),
+    /// A record, readable or not, with its size.
+    Record(Box<Source>, Size),
     /// Only its name, which starts with this ID, says that it is one.
     NoFrontmatter {
         id: String,
@@ -789,7 +811,16 @@ impl Reader<'_, '_> {
             Some(position) => Err(not_utf8(&text, position)),
             None => document.fields(),
         };
-        let tokens = tokens::estimate(text.as_bytes());
+        let all = tokens::estimate(text.as_bytes());
+        let has_end = document.body_start().is_some();
+        let size = Size {
+            all,
+            frontmatter: if has_end {
+                all - tokens::estimate(document.body().as_bytes())
+            } else {
+                0
+            },
+        };
         let mut source = Source {
             file: self.path.clone(),
             id: None,
@@ -808,7 +839,7 @@ impl Reader<'_, '_> {
                 }
             }
         }
-        Found::Record(Box::new(source), tokens)
+        Found::Record(Box::new(source), size)
     }
 
     /// Takes every ID in the frontmatter for one that the record may supersede.

@@ -143,7 +143,17 @@ limit = 1500
 
 Keys may be globs, and the most specific wins. Test the defaults against realistic repositories and adjust them.
 
-A check that fails on day one gets switched off. So `init` writes a baseline file with the current size of each file already over its limit. Those files may shrink but not grow. `loadline baseline` lowers recorded sizes and removes entries that are no longer needed, and never raises them. Raising one means editing the file by hand, which shows up in review.
+A check that fails on day one gets switched off. So `init` writes a baseline file, `loadline-baseline.toml`, with the current size of each file already over its limit. Those files may shrink but not grow. `loadline baseline` lowers recorded sizes and removes entries that are no longer needed, and never raises them. Raising one means editing the file by hand, which shows up in review.
+
+```toml
+version = 1
+
+[files]
+"AGENTS.md" = 6400
+"docs/decisions/D-012-keep-sessions-in-cookies.md" = 2100
+```
+
+Each key is the exact path of one file, and each number its estimated tokens, with its imports if it is an entry file. `check` counts these files in its last line, so that nobody forgets them, and warns about entries that are no longer needed. Up to 250 tokens of the frontmatter of a record do not count as growth, so that `paths` can be added to one that was imported. The rest is in D-038.
 
 ## Safety and quality
 
