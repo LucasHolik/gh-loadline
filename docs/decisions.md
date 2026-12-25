@@ -236,6 +236,24 @@ None.
 - **`show`**: problems come first, above the records, so that a long record cannot push them out of sight. An ID in another letter case is accepted if only one can be meant. Any other mistake, such as `D-12` for `D-012`, is answered with "Did you mean", because showing a record that was not asked for could mislead. No limit, because whoever names a record wants all of it.
 - **`failed`** is the status in the JSON of `show` with exit code 1, as for `check`.
 - **`status`** exits with 0 whatever it finds, because `check` is what fails. Its text stays on one screen, and `--json` has everything. It finds the records that `context .` does not find with the search of `context` itself, so that the two cannot disagree. A record with a pattern that is not valid is named as one that cannot be used, but still counted, because its status is known.
-- **B-003**: a replacement that is known is named next to the one that is only possible, in the entry of the record. At most three of each are named and the others counted, because a list for each record grew with the cube of their number: a hostile repository of 2 MB took 1 GB.
+- **B-003**: a replacement that is known is named next to the one that is only possible, in the entry of the record. At most three of each are named, and other known ones counted, because a list for each record grew with the cube of their number: a hostile repository of 2 MB took 1 GB.
 - **The JSON reference** moves from the README to `docs/json.md`, because it had become longer than the rest of what a newcomer reads.
 - **Decided by**: overseer, 2026-12-24.
+
+### D-033. How Loadline writes
+
+- **One place**: `Repo::write` takes a list of changes, and makes all of them or none. It never overwrites a file that is new or has changed, and never writes through a symlink, out of the repository, into `.git` or into another repository. If undoing fails too, the error names whatever is left.
+- **Reading back**: text is read with the project's own reader before it is written, and refused if it would not say the same. A block of YAML with a comment is refused, because replacing it would lose the comment.
+- **`check` after writing**: both commands open the repository again, and report what `check` finds that it did not find before. So "it passes, unless the command said otherwise" does not depend on foreseeing every case.
+- **Output**: only the path on stdout of `new`, everything else on stderr. If stdout cannot be written, the error says that the change was made, so that nobody makes it twice. No `--json`, which can be added when somebody needs it.
+- **No lock**: two runs at once can take one ID. Every run but the first to finish says so, and `renumber` settles it.
+- **`--supersedes`** takes over the `paths` of the old record unless some are given. Otherwise `context` would no longer find the rule, and nothing would say so. `new` refuses to supersede a record that has been superseded, and names what replaced it.
+- **Decided by**: overseer, 2026-12-25.
+
+### D-034. How the next ID is chosen
+
+- **Choice**: one above the highest ID of that type in records and file names, here and in every local and remote-tracking branch, and in what Markdown files here mention. The last is for logs that have not been imported (E-082), whose headings may have the ID in backticks, so code counts in headings. Other code does not.
+- **Not counted**: a mention with more than six digits, such as `D-20261224`, and IDs that only other files mention, such as `E-404` in code, which are passed over. If a mention decides the number, the output says where it is.
+- **Branches**: only names of files, from Git's objects, so nothing is compared and no program runs. In a partial clone nothing is fetched. A branch that cannot be read, is over 50 folders deep or has a listing over 10 MiB is named.
+- **`renumber`** refuses if no other record has the ID, because every citation would then lead nowhere. It lists mentions and changes none, because each may mean either record.
+- **Decided by**: overseer, 2026-12-25.

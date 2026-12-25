@@ -139,7 +139,7 @@ fn ends_as_folder(typed: &Path) -> bool {
     last.is_some_and(|&last| std::path::is_separator(char::from(last)))
 }
 
-fn differs_in_case(one: &Path, other: &Path) -> bool {
+pub(super) fn differs_in_case(one: &Path, other: &Path) -> bool {
     let lower = |path: &Path| path.to_string_lossy().to_lowercase();
     one != other && lower(one) == lower(other)
 }

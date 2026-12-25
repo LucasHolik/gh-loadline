@@ -14,15 +14,19 @@ mod layout;
 mod links;
 mod markdown;
 mod measure;
+mod new;
+mod next_id;
 mod patterns;
 mod records;
 mod references;
+mod renumber;
 mod repeats;
 mod repo;
 mod show;
 mod status;
 mod text;
 mod tokens;
+mod writing;
 
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -33,8 +37,10 @@ use clap::{Parser, Subcommand};
 use config::{Config, ConfigError};
 use context::Question;
 use json::Value;
+use new::Request;
 use records::Records;
 use repo::{DiscoverError, Repo};
+use writing::Written;
 
 const PROBLEMS_FOUND: u8 = 1;
 const INTERNAL_FAILURE: u8 = 2;
@@ -91,6 +97,33 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Create a record with the next free ID, such as a decision or a bug, and print its path
+    #[command(after_help = WRITING_EXIT_CODES, after_long_help = NEW_HELP)]
+    New {
+        /// decision, bug, edge-case, or a type that loadline.toml adds
+        #[arg(value_name = "TYPE")]
+        record_type: String,
+        /// One line that says what it is about
+        title: String,
+        /// Files that it applies to: a path or pattern from the top of the repository, such as
+        /// "src/auth/**". Repeat it for more
+        #[arg(long = "path", value_name = "PATTERN")]
+        paths: Vec<String>,
+        /// The first open status of the type unless given, or with --supersedes the first active
+        /// one
+        #[arg(long)]
+        status: Option<String>,
+        /// A record that this one replaces, whose status becomes superseded, and whose paths this
+        /// one takes over unless --path is given. Repeat it for more
+        #[arg(long, value_name = "ID")]
+        supersedes: Vec<String>,
+    },
+    /// Give a record another ID if two have the same one, and list what mentions the old ID
+    #[command(after_help = WRITING_EXIT_CODES, after_long_help = RENUMBER_HELP)]
+    Renumber {
+        /// The record to change, which should be the newer of the two
+        file: PathBuf,
+    },
     /// Print records whole, given their IDs, with what replaced them
     #[command(after_help = SHOW_EXIT_CODES)]
     Show {
@@ -110,6 +143,36 @@ enum Command {
         json: bool,
     },
 }
+
+const WRITING_EXIT_CODES: &str = "Exit codes: 0 done, perhaps with warnings on stderr, 2 wrong \
+                                  usage, a mistake in loadline.toml, or a failure.";
+
+/// What `new --help` says after the options.
+const NEW_HELP: &str = "\
+Examples:
+  loadline new decision \"Keep sessions in cookies\" --path \"src/auth/**\"
+  loadline new bug \"Login fails: no cookie\" --path src/auth/login.rs
+  loadline new decision \"Keep sessions in a database\" --supersedes D-012
+
+The ID is one above the highest that a record has, here or in any branch in this clone, or that a
+Markdown file here mentions. Files in other branches count only by their names. Nothing is fetched,
+staged or overwritten. Only the path of the new file goes to stdout. A _template.md in the folder of
+the type replaces the text below the frontmatter.
+
+Exit codes: 0 the record was written, perhaps with warnings on stderr, 2 wrong usage, a mistake in
+loadline.toml, or a failure.";
+
+/// What `renumber --help` says after the options.
+const RENUMBER_HELP: &str = "\
+Example:
+  loadline renumber docs/decisions/D-012-keep-sessions-in-cookies.md
+
+Two branches can give the same ID to different records, which shows once they are merged. This
+changes the `id` of the one named here and the ID in the name of its file. Whatever cites the old ID
+may mean either record, so it is listed for review and not changed.
+
+Exit codes: 0 the record was changed, perhaps with warnings on stderr, 2 wrong usage, a mistake in
+loadline.toml, or a failure.";
 
 const CONTEXT_EXIT_CODES: &str = "Exit codes: 0 whether or not a record applies, 2 wrong usage, a \
                                   mistake in loadline.toml, or a failure such as no Git \
@@ -161,8 +224,8 @@ struct Failure {
     line: Option<usize>,
 }
 
-/// What a command prints, and its exit code.
-type Outcome = Result<(String, u8), Failure>;
+/// What a command still has to print, if anything, and its exit code.
+type Outcome = Result<(Option<String>, u8), Failure>;
 
 fn main() -> ExitCode {
     let (json, outcome) = match Cli::parse().command {
@@ -181,11 +244,35 @@ fn main() -> ExitCode {
             };
             (json, find_context(&question, limit, json))
         }
+        Command::New {
+            record_type,
+            title,
+            paths,
+            status,
+            supersedes,
+        } => {
+            let request = Request {
+                record_type,
+                title,
+                paths,
+                status,
+                supersedes,
+            };
+            let create =
+                |repo: &_, config: &_, records: &_| new::create(repo, config, records, &request);
+            (false, change(create))
+        }
+        Command::Renumber { file } => {
+            let renumber = |repo: &_, config: &_, records: &_| {
+                renumber::renumber(repo, config, records, &file)
+            };
+            (false, change(renumber))
+        }
         Command::Show { ids, json } => (json, show(&ids, json)),
         Command::Status { json } => (json, show_status(json)),
     };
     let (output, code) = match outcome {
-        Ok((output, code)) => (Some(output), code),
+        Ok(done) => done,
         Err(failure) => {
             print_error(&failure.message);
             let output = json.then(|| failure.to_json().to_string());
@@ -227,12 +314,12 @@ fn write_as(
     json: bool,
     to_json: impl FnOnce() -> Value,
     to_text: impl FnOnce() -> String,
-) -> String {
-    if json {
+) -> Option<String> {
+    Some(if json {
         to_json().to_string()
     } else {
         to_text()
-    }
+    })
 }
 
 fn check(strict: bool, json: bool) -> Outcome {
@@ -244,7 +331,7 @@ fn check(strict: bool, json: bool) -> Outcome {
 
 fn find_context(question: &Question, limit: usize, json: bool) -> Outcome {
     let own = Workspace::open()?;
-    let context = context::find(&own.repo, &own.records, question).map_err(Failure::new)?;
+    let context = context::find(&own.repo, &own.records, question).map_err(Failure::from)?;
     let output = write_as(json, || context.to_json(limit), || context.to_text(limit));
     Ok((output, 0))
 }
@@ -268,15 +355,25 @@ fn show_status(json: bool) -> Outcome {
     Ok((output, 0))
 }
 
-impl Failure {
-    fn new(message: String) -> Self {
-        Self {
-            message,
-            path: None,
-            line: None,
-        }
+/// Runs a command that writes, and prints its result, and all else to stderr. If the
+/// result cannot be printed, it goes to stderr too, so that nobody makes the change
+/// again.
+fn change(work: impl FnOnce(&Repo, &Config, &Records) -> Result<Written, String>) -> Outcome {
+    let own = Workspace::open()?;
+    let Written { output, notes } = work(&own.repo, &own.config, &own.records)?;
+    for note in notes {
+        let _ = writeln!(io::stderr(), "{note}");
     }
+    write_to_stdout(&output).map_err(|error| {
+        format!(
+            "the change was made, so do not run this again, but its result could not be written \
+             to stdout: {error}. It is:\n{output}"
+        )
+    })?;
+    Ok((None, 0))
+}
 
+impl Failure {
     /// The error has the fields of a finding that apply to it. The findings are
     /// left out rather than empty, because nobody looked.
     fn to_json(&self) -> Value {
@@ -287,9 +384,19 @@ impl Failure {
     }
 }
 
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            path: None,
+            line: None,
+        }
+    }
+}
+
 impl From<DiscoverError> for Failure {
     fn from(error: DiscoverError) -> Self {
-        Self::new(error.to_string())
+        error.to_string().into()
     }
 }
 
@@ -311,11 +418,16 @@ fn print_error(message: &str) {
 /// Writes to stdout. Unlike `println!`, it does not panic if the reader has
 /// gone away, as in `loadline check | head -0`.
 fn print(output: &str) -> Result<(), String> {
-    let mut stdout = io::stdout().lock();
-    match writeln!(stdout, "{output}").and_then(|()| stdout.flush()) {
+    match write_to_stdout(output) {
         Err(error) if error.kind() != io::ErrorKind::BrokenPipe => Err(format!(
             "could not write the report: {error}. Check where the output is being sent."
         )),
         _ => Ok(()),
     }
+}
+
+fn write_to_stdout(output: &str) -> io::Result<()> {
+    let mut stdout = io::stdout().lock();
+    writeln!(stdout, "{output}")?;
+    stdout.flush()
 }

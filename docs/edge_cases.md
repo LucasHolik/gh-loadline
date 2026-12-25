@@ -91,8 +91,8 @@ Entries that are not handled say in which phase that is expected, if any.
 
 Numbers in brackets are parts of phase 2 in `docs/plan.md`.
 
-- **E-070. A title with a colon, such as `title: Use a: b`.** Not valid YAML. The error says to put quotes around it. Handled in `check`: `frontmatter_that_is_not_valid_names_the_line`. Not yet when writing (5).
-- **E-071. A title with a hash, such as `title: Fix #12`.** YAML silently reads only `Fix`. A warning names what was lost. Handled in `check`: `a_title_cut_at_a_hash_is_a_warning`. Not yet when writing (5).
+- **E-070. A title with a colon, such as `title: Use a: b`.** Not valid YAML. The error says to put quotes around it. Handled in `check`: `frontmatter_that_is_not_valid_names_the_line`. When writing: `any_title_is_read_back_as_it_was_given`.
+- **E-071. A title with a hash, such as `title: Fix #12`.** YAML silently reads only `Fix`. A warning names what was lost. Handled in `check`: `a_title_cut_at_a_hash_is_a_warning`. When writing: the same test as E-070.
 - **E-072. A pattern without quotes that starts with `*`.** YAML reads `- **/x.md` as an alias and fails. The error says to put quotes around it. Handled: `frontmatter_that_is_not_valid_names_the_line`.
 - **E-073. A field given twice.** The parser does not notice, so Loadline must. Handled: tested in `tests/records.rs`.
 - **E-074. Frontmatter that never ends, or a rule (`---`) in the body.** Only a first line of `---` starts it. Handled: `frontmatter_that_is_not_valid_names_the_line`.
@@ -103,7 +103,7 @@ Numbers in brackets are parts of phase 2 in `docs/plan.md`.
 - **E-079. Generated and vendored files full of text like IDs, such as `B-737`.** At most a warning, because they are not managed documents, and only if that type has a record. Handled: `text_that_only_looks_like_a_citation_is_left_alone`. Nothing can silence such a warning in code yet, so `--strict` fails for ever on one.
 - **E-080. Links with percent-encoding, spaces, brackets or a different letter case.** Read as GitHub does. A link that differs only in case is broken, because it is on GitHub and Linux. Handled: `links_that_lead_to_files_are_fine`, `a_link_in_the_wrong_case_is_broken_everywhere`.
 - **E-081. Links out of the repository.** Not read, and not called broken. Handled: `links_that_are_not_to_files_here_are_left_alone`.
-- **E-082. Records next to a log that has not been imported.** `new` never gives out an ID that the log uses. With a `[records]` table, managed documents that cite entries of the log get errors, so the table should come after `import` (phase 3). Not handled (5).
+- **E-082. Records next to a log that has not been imported.** `new` never gives out an ID that the log here uses: `it_is_above_what_a_log_mentions`. With a `[records]` table, managed documents that cite entries of the log get errors, so the table should come after `import` (phase 3). Not handled further.
 - **E-083. A filter named in the repository's config.** Git runs it whenever it compares the content of a file on disk. `git diff`, `git status` and `git ls-files -m` do. So do `git diff-index` and `git diff-files`, if a file is as new as the index, when looking for renames, and inside submodules (tried with Git 2.43). `git ls-files` with `--stage` or `--others`, the listings that `check` uses, does not. For `--changed`, every filter is switched off (D-031). Handled: the tests in `programs_named_in_the_config` in `tests/changed.rs`.
 - **E-084. A mistyped optional field, such as `path:` or `supercedes:`, or a record all in lower case, such as `d-012-x.md`.** An unknown field is allowed, and a name or `id` in lower case is not an ID, so nothing is said. Not handled, low priority.
 - **E-085. A mistyped `folder` in `[records.<type>]`.** A note says that no file is in it. Any file there, such as a README, silences it. It also appears if a sparse checkout left the folder out. Handled: `a_folder_for_records_without_any_file_is_a_note`.
@@ -130,7 +130,7 @@ Numbers in brackets are parts of phase 2 in `docs/plan.md`.
 - **E-103. A `git loadline` alias run from a subfolder.** Git runs it from the top, so a relative path is wrong. Not handled, phase 3.
 - **E-104. Records or files that a sparse checkout left out.** Counted, never called missing. Handled: `records_that_a_sparse_checkout_left_out_are_said_to_be`, `a_changed_file_that_a_sparse_checkout_left_out_is_counted`. A path that was asked about and left out is still also said not to exist.
 - **E-105. A cited record that was superseded by nobody knows what.** Named, with the files that may have replaced it. Handled: the tests in `superseded_by_what_is_not_known`.
-- **E-106. A superseded record that applies only by its pattern.** Counted as retired. Its replacement is found only by its own `paths` or a citation. Not handled, low priority.
+- **E-106. A superseded record that applies only by its pattern.** Counted as retired. Its replacement is found only by its own `paths` or a citation. `new --supersedes` takes over the `paths` (D-033). Not handled for records written by hand, low priority.
 - **E-107. A folder of records that is itself a submodule.** `context` says that it found none there. Not handled, low priority.
 - **E-108. Hundreds of records with hundreds of patterns each that start with `**/`.** `check` and `context` take minutes. Not handled, low priority.
 - **E-109. A file marked `--skip-worktree` by hand and then deleted.** `context` says that a sparse checkout left it out, and the advice does not bring it back. Not handled, low priority.
@@ -138,3 +138,16 @@ Numbers in brackets are parts of phase 2 in `docs/plan.md`.
 - **E-111. Records that all supersede each other.** Memory stays small, but time grows with the cube of their number: `context` takes 4 seconds for 1,000 and 40 for 2,000. Handled for output and memory: `records_that_supersede_each_other_do_not_fill_the_output`. Not handled for time, no plan to.
 - **E-112. Fields that Loadline does not know, such as `severity: critical` in a bug.** `show` and `context` do not print them. Not handled, phase 4 will show whether they are missed.
 - **E-113. `show` of an ID that only a symlink's name has.** Says that the file is no record, but not where the link leads. Not handled, low priority.
+- **E-123. An ID with thousands of digits.** Printed whole by `status`, which then no longer fits on one screen. Not handled, low priority.
+
+## Writing records
+
+- **E-114. An entry of a log that exists only in another branch.** `new` looks only at file names there, so it can give out the same ID. Not handled, low priority.
+- **E-115. A record that is not committed in another worktree.** Not seen, so both may take one ID. `check` finds it after the merge. Not handled, low priority.
+- **E-116. Killed while writing.** The old record is always whole. A new record that is empty or cut short, both names of a renamed one, or a `.loadline-*.tmp` may stay. Not handled, low priority.
+- **E-117. Replacing the text of a record makes a new file.** Hard links are cut, and extended attributes and another owner are lost. Permissions stay. Not handled, no plan to.
+- **E-118. Fields in `_template.md`.** Not taken over, and a note names them. Not handled further, low priority.
+- **E-119. stdout that is closed, as with `>&-`.** Rust opens it as `/dev/null`, so the path is lost and nothing says so. A stdout that fails is noticed. Not handled, low priority.
+- **E-120. Hostile trees in a branch, such as ones that point to themselves many times.** Read once each, to a depth of 50 folders. Handled: tested in `tests/new.rs`.
+- **E-121. File names in scripts with vowel signs, or with accents that macOS and Git may write in two ways.** Signs of Indic and South-East Asian scripts stay, and accents typed as a character of their own are dropped from the name but not the title. Handled: tested in `src/new.rs`. A few vowels typed in two parts, as in Bengali, may still change on macOS. Not handled, low priority.
+- **E-122. A folder of records with a name that Windows reserves, such as `NUL`.** Not handled, low priority.

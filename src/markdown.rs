@@ -14,6 +14,7 @@ pub struct Markdown {
     /// Links and images, in the order of their places. A bare address, such as
     /// `<me@example.com>`, is not here.
     pub links: Vec<Link>,
+    headings: Vec<Range<usize>>,
     /// Code spans and blocks. These lists are in order and do not overlap.
     code: Vec<Range<usize>>,
     /// Whole links and definitions, and the text in them that readers see.
@@ -52,6 +53,7 @@ impl Markdown {
             match event {
                 Event::Code(_) => found.code.push(place(range)),
                 Event::Start(Tag::CodeBlock(_)) => found.code.push(place(range)),
+                Event::Start(Tag::Heading { .. }) => found.headings.push(place(range)),
                 Event::Start(
                     Tag::Link {
                         link_type,
@@ -111,6 +113,11 @@ impl Markdown {
     /// Whether a place is in a code span or block.
     pub fn is_code(&self, place: usize) -> bool {
         holds(&self.code, place)
+    }
+
+    /// Whether a place is in a heading, whatever else it is in.
+    pub fn is_heading(&self, place: usize) -> bool {
+        holds(&self.headings, place)
     }
 
     /// Whether a place is in a link but not in its text, so that it says where the

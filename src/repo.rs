@@ -1,7 +1,10 @@
-//! Finds the Git repository being checked, lists its files and reads them safely.
+//! Finds the Git repository being checked, lists its files, and reads and changes
+//! them safely.
 
 mod asked;
 mod changed;
+mod names;
+mod write;
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -17,6 +20,7 @@ use crate::text::{mebibytes, printable};
 use crate::tokens;
 
 pub use asked::Asked;
+pub use write::Change;
 
 /// The largest file that is read, in bytes, to bound the memory used (E-003).
 const MAX_SIZE: u64 = 10 << 20;

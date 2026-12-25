@@ -28,6 +28,14 @@ pub struct Citation {
     pub times: usize,
 }
 
+/// An ID that a text uses in any way, once for each place.
+pub struct Use<'t> {
+    pub id: &'t str,
+    pub line: usize,
+    /// Whether it would only be an example with backticks around it.
+    pub can_be_code: bool,
+}
+
 impl<'r> Citations<'r> {
     pub fn new(records: &'r Records) -> Self {
         Self::with_prefixes(records, records.prefixes())
@@ -39,7 +47,8 @@ impl<'r> Citations<'r> {
         Self::with_prefixes(records, records.possible_prefixes())
     }
 
-    fn with_prefixes(records: &'r Records, prefixes: &'r HashSet<String>) -> Self {
+    /// Finds IDs with these prefixes, whether or not any record has them.
+    pub fn with_prefixes(records: &'r Records, prefixes: &'r HashSet<String>) -> Self {
         let longest = prefixes.iter().map(String::len).max();
         Self {
             records,
@@ -69,24 +78,92 @@ impl<'r> Citations<'r> {
     /// in a bare URL or the text of a link to the same ID. Then it means something
     /// elsewhere, or the link is what is broken.
     pub fn in_text(&self, path: &FilePath, text: &str) -> Vec<Citation> {
+        let mut lines = Lines::new(text);
+        let mut known: HashMap<&str, usize> = HashMap::new();
+        let mut found: Vec<Citation> = Vec::new();
+        for (place, id) in self.cited(path, text, false) {
+            let index = *known.entry(id).or_insert(found.len());
+            if index == found.len() {
+                found.push(Citation {
+                    id: id.to_owned(),
+                    line: lines.at(place),
+                    times: 0,
+                });
+            }
+            found[index].times += 1;
+        }
+        found
+    }
+
+    /// Every place in the text of a file that cites this ID, in order. Unlike for
+    /// `in_text`, the frontmatter of a record counts, because `supersedes` is there.
+    ///
+    /// A record does not cite its own ID, unless `counts_own` says that the ID is no
+    /// longer its own.
+    pub fn places_of(&self, path: &FilePath, text: &str, id: &str, counts_own: bool) -> Vec<usize> {
         let own_ids = self.records.ids_in(path);
-        let start = own_ids.and_then(|_| {
-            let document = frontmatter::split(text)?;
-            Some(document.body_start().unwrap_or(text.len()))
-        });
-        let mut ids = self.ids(text, start.unwrap_or(0)).peekable();
+        let is_own = own_ids.is_some_and(|own| own.iter().any(|own| own == id));
+        if is_own && !counts_own {
+            return Vec::new();
+        }
+        let start = own_ids.map_or(0, |_| body_start(text));
+        let places = self.ids(&text[..start], 0);
+        let places = places.chain(self.cited(path, text, counts_own));
+        let places = places.filter(|&(_, own)| own == id);
+        places.map(|(place, _)| place).collect()
+    }
+
+    /// Every ID that a text uses in any way, so that none of them is given to a new
+    /// record. Unlike for `in_text`, this includes the frontmatter
+    /// and own ID of a record, links to files, and code in a heading, which a log may
+    /// have for each entry. Other code and web addresses do not count.
+    pub fn in_use<'t>(&self, path: &FilePath, text: &'t str) -> Vec<Use<'t>> {
+        let mut ids = self.ids(text, 0).peekable();
+        let is_markdown = path.is_markdown() && ids.peek().is_some();
+        let markdown = is_markdown.then(|| Markdown::parse(text));
+        let links = markdown.as_ref().map_or(&[][..], |own| &own.links);
+        let linked = self.in_links(links, |link, _| link.destination.contains("://"));
+        let start = body_start(text);
+        let mut words = Words::new(text);
+        let mut urls = Urls::new(text);
+        let mut lines = Lines::new(text);
+        let mut found = Vec::new();
+        for (place, id) in ids {
+            let can_be_code = markdown.as_ref().is_some_and(|markdown| {
+                place >= start && !markdown.is_heading(place) && !markdown.is_destination(place)
+            });
+            let is_code = markdown.as_ref().is_some_and(|markdown| {
+                (markdown.is_code(place) || words.is_in_backticks(place, markdown))
+                    && !markdown.is_heading(place)
+            });
+            let is_elsewhere =
+                linked.get(id).is_some_and(|links| holds(links, place)) || urls.hold(place);
+            if !is_code && !is_elsewhere {
+                found.push(Use {
+                    id,
+                    line: lines.at(place),
+                    can_be_code,
+                });
+            }
+        }
+        found
+    }
+
+    /// Every citation in a text, as `in_text` describes them, with its place.
+    fn cited<'t>(&self, path: &FilePath, text: &'t str, counts_own: bool) -> Vec<(usize, &'t str)> {
+        let own_ids = self.records.ids_in(path);
+        let start = own_ids.map_or(0, |_| body_start(text));
+        let mut ids = self.ids(text, start).peekable();
         // Reading Markdown is slow, and most files cite nothing.
         let is_markdown = path.is_markdown() && ids.peek().is_some();
         let markdown = is_markdown.then(|| Markdown::parse(text));
         let links = markdown.as_ref().map_or(&[][..], |own| &own.links);
-        let linked = self.missing_in_links(links);
+        let linked = self.in_links(links, |_, id| !self.records.exists(id));
         let mut words = Words::new(text);
         let mut urls = Urls::new(text);
-        let mut lines = Lines::new(text);
-        let mut known: HashMap<&str, usize> = HashMap::new();
-        let mut found: Vec<Citation> = Vec::new();
+        let mut found = Vec::new();
         for (place, id) in ids {
-            let is_own = own_ids.is_some_and(|own| own.iter().any(|own| own == id));
+            let is_own = !counts_own && own_ids.is_some_and(|own| own.iter().any(|own| own == id));
             let is_code = markdown.as_ref().is_some_and(|markdown| {
                 markdown.is_code(place) || words.is_in_backticks(place, markdown)
             });
@@ -102,28 +179,24 @@ impl<'r> Citations<'r> {
             if !self.records.exists(id) && leads_elsewhere() {
                 continue;
             }
-            let index = *known.entry(id).or_insert(found.len());
-            if index == found.len() {
-                found.push(Citation {
-                    id: id.to_owned(),
-                    line: lines.at(place),
-                    times: 0,
-                });
-            }
-            found[index].times += 1;
+            found.push((place, id));
         }
         found
     }
 
-    /// The IDs without a record that links lead to, each with those links. The
+    /// The IDs in where these links lead, if they count, each with those links. The
     /// links of one ID are in order and do not overlap.
-    fn missing_in_links<'l>(&self, links: &'l [Link]) -> HashMap<&'l str, Vec<Range<usize>>> {
+    fn in_links<'l>(
+        &self,
+        links: &'l [Link],
+        counts: impl Fn(&Link, &str) -> bool,
+    ) -> HashMap<&'l str, Vec<Range<usize>>> {
         let mut links: Vec<_> = links.iter().collect();
         links.sort_by_key(|link| link.range.start);
         let mut found: HashMap<&str, Vec<Range<usize>>> = HashMap::new();
         for link in links {
             for (_, id) in self.ids(&link.destination, 0) {
-                if self.records.exists(id) {
+                if !counts(link, id) {
                     continue;
                 }
                 let own = found.entry(id).or_default();
@@ -161,6 +234,11 @@ impl<'r> Citations<'r> {
             (is_known && is_start).then(|| (first, &text[first..hyphen + 1 + digits]))
         })
     }
+}
+
+/// Where the text after the frontmatter starts, or the end if it never ends.
+fn body_start(text: &str) -> usize {
+    frontmatter::split(text).map_or(0, |document| document.body_start().unwrap_or(text.len()))
 }
 
 /// Finds out which words have backticks around them, going forward through a text

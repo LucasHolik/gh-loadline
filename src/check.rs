@@ -412,6 +412,15 @@ impl Report {
         self.findings.count(Severity::Error) == 0 && self.failing_warnings() == 0
     }
 
+    /// What this check found that an earlier one did not. See `Findings::since`.
+    pub fn since<'f>(
+        &'f self,
+        before: &'f Self,
+        renamed: Option<(&'f str, &'f str)>,
+    ) -> Vec<&'f Finding> {
+        self.findings.since(&before.findings, renamed)
+    }
+
     /// How many warnings fail the check.
     fn failing_warnings(&self) -> usize {
         if self.strict {

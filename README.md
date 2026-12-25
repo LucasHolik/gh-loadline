@@ -10,7 +10,7 @@ A load line is the mark on a ship's hull showing how much it can safely carry.
 
 ## Status
 
-In early development. Four commands work so far: `check`, and `context`, `show` and `status`, which are not released yet. Their text may change in any version, while their [JSON](#json) and exit codes are meant to stay the same.
+In early development. `check` is released. `context`, `show`, `status`, `new` and `renumber` work, but are not released yet. Their text may change in any version, while their [JSON](#json) and exit codes are meant to stay the same.
 
 ## Install
 
@@ -46,7 +46,7 @@ ok: CLAUDE.md 2,903 tokens with 1 import, AGENTS.md 2,900 tokens, web/AGENTS.md 
 
 The estimate is characters divided by 4, rounded up. Files that Git ignores are not checked, unless Git already tracks them. Neither are submodules and other nested repositories, so run Loadline inside those separately.
 
-Loadline only reads files, and never runs a program named in the repository's Git config. It follows symlinks, including those that Git on Windows checks out as small text files, but never out of the repository. A symlink that is broken or leads outside is reported as a problem.
+Only [`new` and `renumber`](#creating-records) write files, and only records. Loadline never runs a program named in the repository's Git config. It follows symlinks, including those that Git on Windows checks out as small text files, but never out of the repository. A symlink that is broken or leads outside is reported as a problem.
 
 ### Limits
 
@@ -147,6 +147,16 @@ With the table, `check` also finds what leads nowhere:
 - **Superseded records**: a file that is not Markdown, or an entry file, gets a warning if it cites one, with the record that replaced it.
 - **Links**: a relative link to a missing file is an error in a record, an entry file or a Markdown file with a limit. Upper and lower case must match, as they must on GitHub. Web addresses, headings, absolute paths and links out of the repository are not checked.
 
+### Creating records
+
+These commands are not released yet. They arrive in 0.2.0, and need no `loadline.toml`.
+
+`loadline new decision "Keep sessions in cookies" --path "src/auth/**"` writes a record with the next free ID and prints its path. The ID is above every record here and in any branch of this clone, and above every ID that a Markdown file here mentions. `--supersedes D-012` marks the old record superseded, and the new one takes over its `paths` unless you give `--path`. Repeat either option for more. A `_template.md` in the folder of the type gives the text, but not its fields.
+
+If a merge leaves two records with one ID, `loadline renumber <file>` gives the newer one another, and lists what mentions the old ID for you to review.
+
+Neither overwrites a file, writes through a symlink or out of the repository, stages anything or uses the network. If `check` would then find something that it did not find before, a message on stderr says so.
+
 ### Context
 
 This command is not released yet. It arrives in 0.2.0.
@@ -207,7 +217,7 @@ Loadline reads no file over 10 MiB. A larger text file is an error if it has a l
 
 ## Not done yet
 
-- Commands to create and renumber records.
+- Setting up Loadline in an existing repository, and splitting existing logs into records.
 
 The [rough plan](https://github.com/LucasHolik/gh-loadline/blob/main/docs/rough_plan.md) says what is coming, and the [specification](https://github.com/LucasHolik/gh-loadline/blob/main/docs/spec.md) says how it should behave.
 
