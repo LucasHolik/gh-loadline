@@ -292,3 +292,80 @@ fn explain_no_entries(path: &FilePath, types: &[RecordType], split: &Split) -> S
         refused.or(unknown).or(stray).unwrap_or_default()
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whatever the log looks like, each entry becomes a record that reads back as it
+    /// was shown, title, status, date and size.
+    #[test]
+    fn every_entry_makes_a_valid_record() {
+        let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs");
+        let own = |name| std::fs::read_to_string(docs.join(name)).unwrap();
+        let titles = [
+            "a: b #1",
+            "'a' \"b\"",
+            "true",
+            "2026",
+            "- x",
+            "`a` \\ b",
+            "[a](b.md)",
+            "",
+            "\u{1b}",
+            "\u{a0}",
+            "\u{fffe}x",
+            "@a",
+            "%",
+            "*",
+            "---",
+            "...",
+            "é \u{2013} ü",
+            "a\u{85}b",
+            "\u{feff}a",
+        ];
+        let headings = titles.iter().enumerate().map(|(number, title)| {
+            format!("### D-1{number:02}. {title}\n\n---\nid: x\n---\nDate: 2026-12-24\n\n")
+        });
+        let items = titles
+            .iter()
+            .enumerate()
+            .map(|(number, title)| format!("- **E-1{number:02}. {title}.** Text\n\n      code\n"));
+        let hostile = headings.chain(items).collect::<String>();
+        for log in [
+            own("decisions.md"),
+            own("bugs.md"),
+            own("edge_cases.md"),
+            hostile.replace('\n', "\r\n"),
+            hostile,
+        ] {
+            let folder = tempfile::tempdir().unwrap();
+            std::fs::write(folder.path().join("log.md"), &log).unwrap();
+            let repo = Repo::with_files(folder.path(), &["log.md"]);
+            let config = Config::load(&repo).unwrap();
+            let mut split = Split::new(&log, config.record_types());
+            assert!(split.entries.len() >= 5);
+            for entry in &mut split.entries {
+                let own_type = &config.record_types()[entry.record_type];
+                entry.status.get_or_insert("open".to_owned());
+                let text = contents(entry, own_type, &log).unwrap();
+                let path = path_for(own_type, &entry.id, &entry.title.text);
+                let full = folder.path().join(path.as_ref());
+                std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+                std::fs::write(&full, &text).unwrap();
+                let repo = Repo::with_files(folder.path(), &[&path.exact()]);
+                let records = Records::load(&repo, &config);
+                let [record] = records.all() else {
+                    panic!("{text:?} is not a record");
+                };
+                assert_eq!(record.id, entry.id);
+                assert_eq!(record.title, entry.title.text);
+                assert_eq!(Some(&record.status), entry.status.as_ref());
+                assert_eq!(record.date, entry.date);
+                let tokens = tokens::estimate(text.as_bytes());
+                assert_eq!(records.tokens(&path), Some(tokens));
+                assert!(records.unreadable().is_empty());
+            }
+        }
+    }
+}

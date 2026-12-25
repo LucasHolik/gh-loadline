@@ -197,9 +197,9 @@ Examples:
 An entry is a heading that starts with an ID, such as `### D-012. Title`, with everything below it,
 or an item of a list, such as `- **E-073. Title.** Text`. The ID says of which type the record is.
 
-An entry gets its status from the nearest heading above it, if that is a status of its type, such as
-`## Open`. `## Closed` stands for accepted decisions and fixed bugs. Nothing else is guessed. Every
-line of the log that no record would have is listed.
+An entry gets its status from the headings above it: the nearest one that is a status of its type,
+such as `## Open`. `## Closed` right above it stands for accepted decisions and fixed bugs. Nothing
+else is guessed. Every line of the log that no record would have is listed.
 
 Exit codes: 0 the entries of the log are listed, 2 it has none, wrong usage, a mistake in
 loadline.toml, or a failure.";

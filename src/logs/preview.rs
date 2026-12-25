@@ -117,8 +117,7 @@ impl Log {
                 format!("`{}`", excerpt(own))
             });
             found.push(format!(
-                "{} of the type `{}` {} no status, because the nearest heading above does not name \
-                 one. Give all of them one with --status, or add headings to the log. The type has \
+                "{} of the type `{}` {} no status, because the headings above do not name one. Give all of them one with --status, or add headings to the log. The type has \
                  {statuses}.",
                 thousands(number),
                 own_type.name,
