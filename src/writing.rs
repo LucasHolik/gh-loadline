@@ -103,13 +103,25 @@ pub fn write(
 /// Looks at the repository again after a file that is no record was written, and
 /// returns notes like those of `write`, given what `check` found until then.
 pub fn explain_after(before: &Report, path: &str) -> Option<String> {
+    explain_rest_after(before, format!("{path} was"), |_| false)
+}
+
+/// The same after several files were written, with a text such as `a.md was` that names
+/// them. `before` may be what the caller expects `check` to find now, and `is_known` says
+/// which other findings it explains itself.
+pub fn explain_rest_after(
+    before: &Report,
+    written: String,
+    is_known: impl Fn(&Finding) -> bool,
+) -> Option<String> {
     let (repo, config) = match look_again() {
         Ok(found) => found,
-        Err(error) => return Some(cannot_look_again(format!("{path} was"), &error)),
+        Err(error) => return Some(cannot_look_again(written, &error)),
     };
     let records = Records::load(&repo, &config);
     let after = check::run(&repo, &config, &records, false);
-    let new = after.since(before, None);
+    let mut new = after.since(before, None);
+    new.retain(|own| !is_known(own));
     let mut found = Findings::default();
     new.iter().for_each(|&finding| found.add(finding.clone()));
     (!new.is_empty()).then(|| explain_new(&found))

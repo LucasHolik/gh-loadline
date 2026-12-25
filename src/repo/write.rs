@@ -64,35 +64,7 @@ impl Repo {
     /// Changes by others at the same moment are noticed as far as the system allows,
     /// but there is no lock. The files that this `Repo` lists stay as they were.
     pub fn write(&self, changes: &[Change]) -> Result<(), String> {
-        let mut steps = Vec::new();
-        for change in changes {
-            let permissions = match change {
-                Change::Rename { from, .. } => permissions_of(&self.root.join(from)).ok(),
-                _ => None,
-            };
-            let mut add = |path, before, after| {
-                steps.push(Step {
-                    path,
-                    before,
-                    after,
-                    permissions: permissions.clone(),
-                });
-            };
-            match *change {
-                Change::Create { path, new } => add(path, None, Some(new)),
-                Change::Replace { path, old, new } => add(path, Some(old), Some(new)),
-                Change::Rename { from, to, old, new } => {
-                    add(to, None, Some(new));
-                    add(from, Some(old), None);
-                }
-            }
-        }
-        // Most failures are found here, before anything has changed.
-        for step in &steps {
-            self.check_step(step)
-                .map_err(|reason| format!("{} {reason} Nothing was changed.", step.path))?;
-        }
-
+        let steps = self.steps(changes)?;
         let mut made = Made::default();
         for (index, step) in steps.iter().enumerate() {
             let Err(error) = self.take_step(step, &mut made) else {
@@ -123,6 +95,45 @@ impl Repo {
             return Err(message);
         }
         Ok(())
+    }
+
+    /// Finds out whether `write` could make these changes, as far as that shows without
+    /// trying. The error is the one that it would give.
+    pub fn check_changes(&self, changes: &[Change]) -> Result<(), String> {
+        self.steps(changes).map(drop)
+    }
+
+    /// What to do for these changes, once it is known that each step can be taken.
+    fn steps<'a>(&self, changes: &[Change<'a>]) -> Result<Vec<Step<'a>>, String> {
+        let mut steps = Vec::new();
+        for change in changes {
+            let permissions = match change {
+                Change::Rename { from, .. } => permissions_of(&self.root.join(from)).ok(),
+                _ => None,
+            };
+            let mut add = |path, before, after| {
+                steps.push(Step {
+                    path,
+                    before,
+                    after,
+                    permissions: permissions.clone(),
+                });
+            };
+            match *change {
+                Change::Create { path, new } => add(path, None, Some(new)),
+                Change::Replace { path, old, new } => add(path, Some(old), Some(new)),
+                Change::Rename { from, to, old, new } => {
+                    add(to, None, Some(new));
+                    add(from, Some(old), None);
+                }
+            }
+        }
+        // Most failures are found here, before anything has changed.
+        for step in &steps {
+            self.check_step(step)
+                .map_err(|reason| format!("{} {reason} Nothing was changed.", step.path))?;
+        }
+        Ok(steps)
     }
 
     /// Why no file can be created in the folder of this path, whatever its name, as far
@@ -157,6 +168,17 @@ impl Repo {
         let Some(metadata) = metadata else {
             return Err("is gone. Try again.".to_owned());
         };
+        let is_replaced = |real: FilePath| real.as_ref() == path;
+        if !metadata.is_symlink()
+            && self.links.contains_key(path)
+            && self.locate(path).is_ok_and(is_replaced)
+        {
+            return Err(format!(
+                "is a file now, but Git still has it as a symlink. Run `git rm --cached` and then \
+                 `git add` with {}, and try again.",
+                step.path
+            ));
+        }
         if metadata.is_symlink() || self.links.contains_key(path) {
             return Err(
                 "is a symlink, and Loadline never writes through one. Use the file that it leads \

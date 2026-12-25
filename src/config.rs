@@ -19,7 +19,7 @@ use crate::repo::{FilePath, ReadError, Repo};
 use crate::text::{excerpt, nearest, printable};
 use source::{Format, Source, explain_unquoted, in_order, positive};
 
-pub use baseline::{Baseline, Entry as BaselineEntry, FILE as BASELINE_FILE, line_for};
+pub use baseline::{Baseline, Entry as BaselineEntry, FILE as BASELINE_FILE, Growth, line_for};
 pub use source::ConfigError;
 
 /// The path of the config from the top of the repository.
@@ -114,6 +114,34 @@ struct Entry {
     line: usize,
     key: String,
     tokens: usize,
+}
+
+/// The text of a new config with only the defaults, and with a `[records]` table or not.
+pub fn new_file(with_records: bool) -> String {
+    let mut text = format!(
+        "\
+# Settings of Loadline, which keeps the documents that AI agents rely on small, linked and
+# current. Sizes are in estimated tokens. If a file outgrows its limit, shorten the file
+# rather than raise the limit.
+#
+# Every AGENTS.md, CLAUDE.md and GEMINI.md has a limit of {DEFAULT_LIMIT}, with what it imports. To set
+# others, add lines like these:
+#
+# [limits]
+# \"docs/plan.md\" = 5000
+version = 1
+"
+    );
+    if with_records {
+        text.push_str(&format!(
+            "
+# With this table, `loadline check` looks at every record of a decision, bug or edge case,
+# and at citations and links. A record may have {DEFAULT_RECORD_LIMIT} tokens, unless `limit` says otherwise.
+[records]
+"
+        ));
+    }
+    text
 }
 
 impl Config {

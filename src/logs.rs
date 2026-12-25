@@ -93,6 +93,26 @@ pub fn read(
     status: Option<&str>,
 ) -> Result<Log, String> {
     let (path, text) = find(repo, records, typed)?;
+    work_out(repo, config, records, path, text, status)
+}
+
+/// The IDs of the entries in a listed file that are no records yet. None if `import` would
+/// refuse the file.
+pub fn ids_in(repo: &Repo, config: &Config, records: &Records, path: &FilePath) -> Vec<String> {
+    let log = open(repo, records, path, path.to_string())
+        .and_then(|(path, text)| work_out(repo, config, records, path, text, None));
+    let drafts = log.map_or(Vec::new(), |log| log.drafts);
+    drafts.into_iter().map(|own| own.entry.id).collect()
+}
+
+fn work_out(
+    repo: &Repo,
+    config: &Config,
+    records: &Records,
+    path: FilePath,
+    text: String,
+    status: Option<&str>,
+) -> Result<Log, String> {
     let types = config.record_types();
     let mut split = Split::new(&text, types);
     if split.entries.is_empty() {
@@ -305,7 +325,22 @@ fn find(repo: &Repo, records: &Records, typed: &Path) -> Result<(FilePath, Strin
             "{shown} is a folder. Name one Markdown file in it that has many entries."
         ));
     }
-    let own = asked.real.as_ref().unwrap_or(&asked.path);
+    open(
+        repo,
+        records,
+        asked.real.as_ref().unwrap_or(&asked.path),
+        shown,
+    )
+}
+
+/// Reads the text of the log at a path from the top, if it can be one. The errors name it
+/// by a text that is safe to print.
+fn open(
+    repo: &Repo,
+    records: &Records,
+    own: &FilePath,
+    shown: String,
+) -> Result<(FilePath, String), String> {
     if repo.nested_around(own).is_some() {
         return Err(format!(
             "{shown} is in another repository inside this one. Run this command there."
@@ -324,7 +359,7 @@ fn find(repo: &Repo, records: &Records, typed: &Path) -> Result<(FilePath, Strin
              an ID."
         ));
     }
-    let (path, contents) = repo.locate_and_read(&asked.path).map_err(|error| {
+    let (path, contents) = repo.locate_and_read(own).map_err(|error| {
         let (reason, next_step) = error.explain();
         // For a log, which nobody can shorten without losing text.
         let next_step = match error {

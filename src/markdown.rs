@@ -388,6 +388,35 @@ fn destination_at(text: &str, range: Range<usize>) -> Option<Range<usize>> {
     Some(range.start + start..range.start + start + end)
 }
 
+/// Where something starts that is neither all in this part of a text nor all outside it,
+/// such as a code block or an HTML comment that nobody closed. Nothing if the part reads
+/// as if it stood alone.
+pub fn cut_through(text: &str, part: &Range<usize>) -> Option<usize> {
+    let start = start_of_markdown(text);
+    if part.start < start && !text[..part.start].trim_start_matches('\u{feff}').is_empty() {
+        return Some(0);
+    }
+    let mut depth = 0;
+    let events = Parser::new_ext(&text[start..], options()).into_offset_iter();
+    for (event, range) in events {
+        let own = start + range.start..start + range.end;
+        let is_outermost = depth == 0;
+        match event {
+            Event::Start(_) => depth += 1,
+            Event::End(_) => depth -= 1,
+            _ => {}
+        }
+        // What ends with this part may include the end of its last line.
+        let is_cut = |place: usize| {
+            own.start < place && place < own.end && !text[place..own.end].trim().is_empty()
+        };
+        if is_outermost && (is_cut(part.start) || is_cut(part.end)) {
+            return Some(own.start);
+        }
+    }
+    None
+}
+
 fn options() -> Options {
     Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_FOOTNOTES
 }

@@ -44,6 +44,34 @@ pub struct Entry {
     value: Range<usize>,
 }
 
+/// A file that is larger because of what Loadline itself has just written, in the file or
+/// in one that agents load with it. The sizes are those that count, in tokens.
+pub struct Growth {
+    pub path: FilePath,
+    pub limit: usize,
+    pub before: usize,
+    pub after: usize,
+}
+
+/// An entry that got room for that.
+pub struct Raised {
+    pub path: FilePath,
+    /// Nothing if it had none.
+    pub old: Option<usize>,
+    pub new: usize,
+}
+
+/// What a new baseline starts with.
+const NEW_FILE: &str = "\
+# Files that were over their limits when Loadline was set up here, each with the most
+# tokens that it may have. They may stay that long, but not grow, and `loadline check`
+# fails if one does. After you shorten one, run `loadline baseline`, which lowers its
+# number. Shorten files rather than add or raise a number, unless a person agrees.
+version = 1
+
+[files]
+";
+
 impl Baseline {
     /// Reads the baseline, if there is one.
     pub fn load(repo: &Repo) -> Result<Option<Self>, ConfigError> {
@@ -54,13 +82,30 @@ impl Baseline {
             repo.files().binary_search(path).is_ok() || repo.left_out().contains(path)
         };
         let entries = parse(&contents, is_listed)?;
+        // All of it is valid, because it could be parsed.
+        let text = String::from_utf8_lossy(&contents).into_owned();
+        Ok(Some(Self::new(text, entries)))
+    }
+
+    /// The text of a new file with an entry for each of these files. The error is safe to
+    /// print.
+    pub fn first(files: &[(&FilePath, usize)]) -> Result<String, String> {
+        let empty = Self::parse(NEW_FILE.to_owned()).map_err(|error| error.to_string())?;
+        empty.with(files)
+    }
+
+    fn parse(text: String) -> Result<Self, ConfigError> {
+        let entries = parse(text.as_bytes(), |_| true)?;
+        Ok(Self::new(text, entries))
+    }
+
+    fn new(text: String, entries: Vec<Entry>) -> Self {
         let paths = entries.iter().map(|own| own.path.clone());
-        Ok(Some(Self {
+        Self {
             by_path: paths.zip(0..).collect(),
-            // All of it is valid, because it could be parsed.
-            text: String::from_utf8_lossy(&contents).into_owned(),
+            text,
             entries,
-        }))
+        }
     }
 
     /// Every entry, in the order of the file.
@@ -93,9 +138,59 @@ impl Baseline {
     /// The error is safe to print, and then nothing was changed.
     pub fn lower(&self, repo: &Repo, sizes: &[Option<usize>]) -> Result<(), String> {
         let sizes = self.entries.iter().zip(sizes);
-        let new: Vec<_> = sizes
-            .map(|(own, new)| (own, new.map(|tokens| tokens.min(own.tokens))))
-            .collect();
+        let sizes = sizes.map(|(own, new)| new.map(|tokens| tokens.min(own.tokens)));
+        let changed = self.with_sizes(&sizes.collect::<Vec<_>>())?;
+        repo.write(&[Change::Replace {
+            path: &FilePath::from_the_top(Path::new(FILE)),
+            old: self.text.as_bytes(),
+            new: changed.as_bytes(),
+        }])
+    }
+
+    /// The text of the file with room for what Loadline itself has just written, and what
+    /// became of each entry. This is the only way in which a command raises an entry
+    /// (D-041), and only `init` may use it.
+    ///
+    /// It holds these limits, whatever the caller asks. Room is only for a file that was
+    /// allowed its size before, and is not now. It is exactly the size that the file has,
+    /// which is never more than it may have had plus what it grew. So no error that was
+    /// there before goes away.
+    pub fn with_room_for_own_text(
+        &self,
+        grown: &[Growth],
+    ) -> Result<(String, Vec<Raised>), String> {
+        let mut sizes: Vec<_> = self.entries.iter().map(|own| Some(own.tokens)).collect();
+        let mut added = Vec::new();
+        let mut raised = Vec::new();
+        for own in grown {
+            let index = self.by_path.get(&own.path).copied();
+            let old = index.map(|index| self.entries[index].tokens);
+            let allowed = own.limit.max(old.unwrap_or(0));
+            if own.before > allowed || own.after <= allowed {
+                continue;
+            }
+            match index {
+                Some(index) => sizes[index] = Some(own.after),
+                None => added.push((&own.path, own.after)),
+            }
+            raised.push(Raised {
+                path: own.path.clone(),
+                old,
+                new: own.after,
+            });
+        }
+        let text = self.with_sizes(&sizes)?;
+        if added.is_empty() {
+            return Ok((text, raised));
+        }
+        let changed = Self::parse(text).map_err(|error| error.to_string())?;
+        Ok((changed.with(&added)?, raised))
+    }
+
+    /// The text of the file with these sizes, one for each entry in the same order, or
+    /// nothing to remove it.
+    fn with_sizes(&self, sizes: &[Option<usize>]) -> Result<String, String> {
+        let new: Vec<_> = self.entries.iter().zip(sizes.iter().copied()).collect();
         let text = &self.text;
         let mut changed = String::with_capacity(text.len());
         let mut done = 0;
@@ -122,11 +217,7 @@ impl Baseline {
                  {ONE_LINE_EACH}"
             ));
         }
-        repo.write(&[Change::Replace {
-            path: &FilePath::from_the_top(Path::new(FILE)),
-            old: self.text.as_bytes(),
-            new: changed.as_bytes(),
-        }])
+        Ok(changed)
     }
 
     /// The text of the file, which `with` changes.
@@ -330,6 +421,44 @@ mod tests {
     use super::*;
 
     /// Linux allows almost anything in the name of a folder.
+    /// Whatever it is asked, it makes room only for what a file grew.
+    #[test]
+    fn an_entry_is_raised_only_for_own_text() {
+        let text = "version = 1\n[files]\n\"a.md\" = 500 # why\n\"b.md\" = 90\n";
+        let baseline = Baseline::parse(text.to_owned()).unwrap();
+        let growth = |path: &str, before, after| Growth {
+            path: FilePath::from_the_top(Path::new(path)),
+            limit: 100,
+            before,
+            after,
+        };
+        let raise = |growth: Growth| {
+            let (text, raised) = baseline.with_room_for_own_text(&[growth]).unwrap();
+            let raised: Vec<_> = raised.iter().map(|own| (own.old, own.new)).collect();
+            (text, raised)
+        };
+        for unchanged in [
+            // Over what it may have already, with an entry and without.
+            growth("a.md", 501, 550),
+            growth("c.md", 101, 150),
+            // Within its entry, and within its limit.
+            growth("a.md", 450, 500),
+            growth("c.md", 50, 100),
+            growth("b.md", 50, 100),
+        ] {
+            assert_eq!(raise(unchanged), (text.to_owned(), vec![]));
+        }
+        let (new, raised) = raise(growth("a.md", 490, 540));
+        assert_eq!(new, text.replace("500", "540"));
+        assert_eq!(raised, [(Some(500), 540)]);
+        let (new, raised) = raise(growth("b.md", 90, 101));
+        assert_eq!(new, text.replace("90", "101"));
+        assert_eq!(raised, [(Some(90), 101)]);
+        let (new, raised) = raise(growth("c.md", 100, 101));
+        assert_eq!(new, text.to_owned() + "\"c.md\" = 101\n");
+        assert_eq!(raised, [(None, 101)]);
+    }
+
     #[test]
     fn a_line_for_a_file_reads_back_as_the_same_path() {
         for name in [

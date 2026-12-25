@@ -10,6 +10,7 @@ mod entry;
 mod findings;
 mod frontmatter;
 mod imports;
+mod init;
 mod json;
 mod layout;
 mod links;
@@ -72,6 +73,15 @@ enum Command {
         /// Fail with exit code 1 on warnings too, such as an import of a missing file
         #[arg(long)]
         strict: bool,
+    },
+    /// Set up Loadline in this repository, so that `loadline check` passes: loadline.toml, a block
+    /// for agents in AGENTS.md, CLAUDE.md if there is none, and a list of the files that are too
+    /// long already. Safe to run twice
+    #[command(after_help = WRITING_EXIT_CODES, after_long_help = INIT_HELP)]
+    Init {
+        /// Say what would be written, and write nothing
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Print every open and active record that applies to files or folders: decisions, bugs, edge
     /// cases and any other type. Run it before you change them
@@ -166,6 +176,21 @@ enum Command {
 const WRITING_EXIT_CODES: &str = "Exit codes: 0 done, perhaps with warnings on stderr, 2 wrong \
                                   usage, a mistake in loadline.toml or loadline-baseline.toml, or \
                                   a failure.";
+
+/// What `init --help` says after the options.
+const INIT_HELP: &str = "\
+It works on the whole repository, wherever you run it, and writes everything or nothing:
+
+- loadline.toml, if there is none. It gets a [records] table if `loadline check` passes with it.
+- One block in AGENTS.md that tells agents how to use Loadline. Only the text between its two marks
+  is ever replaced.
+- CLAUDE.md with the line `@AGENTS.md`, if Claude Code has no instructions here.
+- loadline-baseline.toml, if there is none, with the size of each file that is over its limit
+  already. Those may stay so, but not grow. If there is one, a run makes room in it only for what
+  that run writes, and says so.
+
+Exit codes: 0 done, or there was nothing to do, perhaps with things left to correct, 2 wrong usage, a
+mistake in loadline.toml or loadline-baseline.toml, or a failure, and then nothing was changed.";
 
 /// What `new --help` says after the options.
 const NEW_HELP: &str = "\
@@ -292,6 +317,17 @@ type Outcome = Result<(Option<String>, u8), Failure>;
 fn main() -> ExitCode {
     let (json, outcome) = match Cli::parse().command {
         Command::Check { json, strict } => (json, check(strict, json)),
+        Command::Init { dry_run } => {
+            let set_up = |repo: &_, config: &_, records: &_| {
+                let setup = init::plan(repo, config, records)?;
+                if dry_run {
+                    Ok(setup.preview())
+                } else {
+                    setup.write(repo)
+                }
+            };
+            (false, change(set_up))
+        }
         Command::Context {
             paths,
             changed,
