@@ -183,7 +183,7 @@ These commands are not released yet. They arrive in 0.2.0, and need no `loadline
 
 `loadline show D-012 B-003` prints records whole, in that order, with what each supersedes, what superseded it, and its `paths`. An ID that no record has is named above the records, with the nearest one, and so is a file that cannot be read as a record. The others are still printed, and the exit code is 1.
 
-`loadline status` shows the state of the repository on one screen: how many records there are of each type and status, the open ones, and the files over or nearest to their limits. It also counts open and active records that have no `paths` and that no file cites, because `context` never finds them. Long lists are cut and counted, and `--json` has all of them. The exit code is 0 whatever it finds, because `check` is what fails.
+`loadline status` shows the state of the repository on one screen: how many records there are of each type and status, the open ones, and the files over or nearest to their limits. It also names records that cannot be used, and counts open and active ones that have no `paths` and that no file in Git's list cites, because `loadline context .` does not find them. Long lists are cut and counted, and `--json` has all of them. The exit code is 0 whatever it finds, because `check` is what fails.
 
 ### Errors, warnings and notes
 

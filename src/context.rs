@@ -116,16 +116,16 @@ pub fn find<'r>(
     question: &Question,
 ) -> Result<Context<'r>, String> {
     let mut found = Found::default();
-    let mut unreadable = Vec::new();
-    let mut patterns = Matcher::new(records, |record, problem| {
-        if question.all || record.group != Group::Retired {
-            unreadable.push(Unreadable {
-                file: &record.file,
-                id: Some(&record.id),
-                problem,
-            });
-        }
-    })?;
+    let is_wanted = |own: &&Record| question.all || own.group != Group::Retired;
+    let unreadable = records.all().iter().filter(is_wanted).filter_map(|own| {
+        Some(Unreadable {
+            file: &own.file,
+            id: Some(&own.id),
+            problem: own.problem_in_paths()?,
+        })
+    });
+    let mut unreadable: Vec<_> = unreadable.collect();
+    let mut patterns = Matcher::new(records)?;
     // Whether each file was named, rather than found in a folder or by Git.
     let mut files: BTreeMap<FilePath, bool> = BTreeMap::new();
     let mut named = Vec::new();
@@ -247,10 +247,10 @@ pub fn find<'r>(
     })
 }
 
-/// Finds the open and active records that no question leads to, whatever it is about:
-/// those without `paths` that no file cites, and none that replaced one either. Also
-/// gives a sentence about files that could not be searched, if any.
-pub fn out_of_reach<'r>(repo: &Repo, records: &'r Records) -> (Vec<&'r Record>, Option<String>) {
+/// Finds the open and active records that a question about the whole repository does
+/// not lead to: those without `paths`, if no file that Git lists cites them or one that
+/// they replaced. Also gives a sentence about files that could not be searched, if any.
+pub fn unlinked<'r>(repo: &Repo, records: &'r Records) -> (Vec<&'r Record>, Option<String>) {
     let all = records.all().iter();
     let mut alone: Vec<_> = all
         .filter(|own| own.group != Group::Retired && own.paths.is_empty())
@@ -528,43 +528,19 @@ struct Matcher<'r> {
 const ANY_NAME: &str = "\0";
 
 impl<'r> Matcher<'r> {
-    /// Calls `invalid` with each record that has a pattern which cannot be used, and
-    /// what is wrong with it.
-    fn new(
-        records: &'r Records,
-        mut invalid: impl FnMut(&'r Record, Problem),
-    ) -> Result<Self, String> {
+    /// Takes every pattern that is valid.
+    fn new(records: &'r Records) -> Result<Self, String> {
         let mut texts: BTreeMap<&str, Vec<&Record>> = BTreeMap::new();
         for record in records.all() {
-            let mut problems = Vec::new();
-            for pattern in &record.paths {
-                match patterns::check(&pattern.text) {
-                    Ok(()) => {
-                        let owners = texts.entry(&pattern.text).or_default();
-                        if !owners
-                            .last()
-                            .is_some_and(|last| std::ptr::eq(*last, record))
-                        {
-                            owners.push(record);
-                        }
-                    }
-                    Err(mistake) => problems.push((pattern, mistake)),
+            let all = record.paths.iter().map(|own| &*own.text);
+            for pattern in all.filter(|own| patterns::check(own).is_ok()) {
+                let owners = texts.entry(pattern).or_default();
+                if !owners
+                    .last()
+                    .is_some_and(|last| std::ptr::eq(*last, record))
+                {
+                    owners.push(record);
                 }
-            }
-            if let Some((pattern, mistake)) = problems.first() {
-                let problem = Problem {
-                    message: format!(
-                        "{}:{}: \"{}\" in `paths` {}",
-                        record.file,
-                        pattern.line,
-                        excerpt(&pattern.text),
-                        printable(mistake.problem),
-                    ),
-                    next_step: printable(&mistake.next_step),
-                    line: Some(pattern.line),
-                    more: problems.len() - 1,
-                };
-                invalid(record, problem);
             }
         }
         let texts: Vec<_> = texts.into_iter().collect();

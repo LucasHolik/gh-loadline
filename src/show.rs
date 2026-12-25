@@ -7,12 +7,19 @@ use crate::json::{self, Value};
 use crate::layout::{self, and_more, texts};
 use crate::records::{Lost, Problem, Record, Records, Unreadable};
 use crate::repo::{FilePath, Repo};
-use crate::text::{count, excerpt, list_at_most, list_in_words, thousands};
+use crate::text::{
+    count, excerpt, list_and_more, list_at_most, list_in_words, printable, thousands,
+};
 
-/// The most IDs, patterns or files that one line names.
+/// The most IDs or files that one line names, apart from what is in a record itself.
 const MOST_IN_LINE: usize = 10;
 /// The most files without an ID that are named because one may be meant.
 const MOST_WITHOUT_ID: usize = 5;
+/// The most `unreplaced_records` of one record in JSON. Where many records supersede
+/// each other, each of them has all the others.
+const MOST_UNREPLACED: usize = 10;
+/// Why nothing is known if a record is superseded, but `Records` says that it is not.
+const SHARED_ID: &str = "another file has this ID and another status";
 
 /// The records that were asked for, and what is wrong with the rest.
 pub struct Shown<'r> {
@@ -24,6 +31,8 @@ pub struct Shown<'r> {
     missing: Vec<Missing<'r>>,
     /// Files whose IDs nobody can tell, if any was missing.
     without_id: Vec<&'r Unreadable>,
+    /// Sentences about records that may be missing from `records`. Safe to print.
+    not_listed: Vec<String>,
     /// Sentences about files that may be meant but were not looked at, or may be
     /// confused with one that is printed. Safe to print.
     gaps: Vec<String>,
@@ -69,6 +78,9 @@ pub fn find<'r>(repo: &Repo, config: &Config, records: &'r Records, typed: &[Str
         unusable: Vec::new(),
         missing: Vec::new(),
         without_id: Vec::new(),
+        not_listed: (records.explain_left_out().into_iter())
+            .chain(layout::explain_git_warnings(repo))
+            .collect(),
         gaps: Vec::new(),
     };
     let mut known = HashSet::new();
@@ -80,7 +92,7 @@ pub fn find<'r>(repo: &Repo, config: &Config, records: &'r Records, typed: &[Str
         match id {
             Some(id) => shown.add(repo, id, &index.files[id]),
             None => {
-                let missing = explain_missing(repo, config, records, &index, typed);
+                let missing = explain_missing(&shown, repo, config, &index, typed);
                 shown.missing.push(missing);
             }
         }
@@ -89,7 +101,13 @@ pub fn find<'r>(repo: &Repo, config: &Config, records: &'r Records, typed: &[Str
         let unreadable = records.unreadable().iter();
         let has_no_id = |own: &&Unreadable| records.ids_in(&own.file).is_none_or(<[_]>::is_empty);
         shown.without_id = unreadable.filter(has_no_id).collect();
-        shown.gaps.extend(records.explain_left_out());
+    }
+    let is_lost = |own: &Record| !records.successors(&own.id).unknown.is_empty();
+    // Finding what replaced thousands of records takes long, so it comes last.
+    if !shown.not_listed.is_empty()
+        && (!shown.missing.is_empty() || shown.printed.iter().any(|(own, _)| is_lost(own)))
+    {
+        shown.gaps.extend(shown.not_listed.iter().cloned());
     }
     shown
 }
@@ -177,12 +195,14 @@ fn parts(typed: &str) -> Option<(&str, &str)> {
 
 /// Says that no record has an ID, without a claim that goes too far, and what to do.
 fn explain_missing<'r>(
+    shown: &Shown<'r>,
     repo: &Repo,
     config: &Config,
-    records: &'r Records,
     index: &Index<'r>,
     typed: &str,
 ) -> Missing<'r> {
+    let records = shown.records;
+    let no_record = shown.no_record();
     let mut id = excerpt(typed);
     let is_plain = |letter: char| letter.is_alphanumeric() || letter == '-';
     if id.is_empty() || !id.chars().all(is_plain) {
@@ -194,7 +214,7 @@ fn explain_missing<'r>(
         return Missing {
             id: typed.to_owned(),
             message: format!(
-                "No record has the ID {id}, although the name of {file} starts with it."
+                "{no_record} has the ID {id}, although the name of {file} starts with it."
             ),
             next_step: "A record is a Markdown file, and not a link to another record or to a \
                         folder."
@@ -203,12 +223,7 @@ fn explain_missing<'r>(
         };
     }
 
-    let here = if records.explain_left_out().is_some() {
-        " here"
-    } else {
-        ""
-    };
-    let mut message = format!("No record{here} has the ID {id}");
+    let mut message = format!("{no_record} has the ID {id}");
     let in_other_case = index.in_lower_case.get(&typed.to_ascii_lowercase());
     let (nearest, is_same) = match in_other_case {
         Some(ids) => (ids.clone(), true),
@@ -265,6 +280,15 @@ fn file_named_after<'r>(repo: &'r Repo, config: &Config, id: &str) -> Option<&'r
 }
 
 impl<'r> Shown<'r> {
+    /// Starts a sentence about an ID, without a claim about files that were not listed.
+    fn no_record(&self) -> &'static str {
+        if self.not_listed.is_empty() {
+            "No record"
+        } else {
+            "No record here"
+        }
+    }
+
     /// Adds everything that these files, which have one ID, say.
     fn add(&mut self, repo: &Repo, id: &'r str, files: &[File<'r>]) {
         let mut named_only = Vec::new();
@@ -316,7 +340,10 @@ impl<'r> Shown<'r> {
         let others: Vec<_> = named_only.iter().map(|own| &*own.id).collect();
         self.missing.push(Missing {
             id: id.to_owned(),
-            message: format!("No record has the ID {id}, although it starts the name of {names}."),
+            message: format!(
+                "{} has the ID {id}, although it starts the name of {names}.",
+                self.no_record()
+            ),
             next_step: format!(
                 "Correct whichever is wrong. `loadline show {}` prints what is there.",
                 others[0]
@@ -373,25 +400,22 @@ impl<'r> Shown<'r> {
         let mut lines = Vec::new();
         if record.is_superseded() {
             let next = self.records.successors(&record.id);
-            let mut next: Vec<_> = next
-                .known
-                .iter()
-                .map(|own| own.id.clone())
-                .chain(next.unknown.iter().map(|lost| explain_lost(record, lost)))
-                .collect();
-            if next.is_empty() {
-                next.push("not known, because another file has this ID and another status".into());
+            let more = (next.known.len() + next.unknown.len()).saturating_sub(MOST_IN_LINE);
+            let known = next.known.iter().map(|own| own.id.clone());
+            let unknown = next.unknown.iter().map(|lost| explain_lost(record, lost));
+            let mut named: Vec<_> = known.chain(unknown).take(MOST_IN_LINE).collect();
+            if named.is_empty() {
+                named.push(format!("not known, because {SHARED_ID}"));
             }
-            let next = list_at_most(MOST_IN_LINE, &next, String::clone);
-            lines.push(format!("Superseded by: {next}"));
+            lines.push(format!("Superseded by: {}", list_and_more(&named, more)));
         }
+        // These are in the record, so nothing is cut.
         if !record.supersedes.is_empty() {
-            let old = list_at_most(MOST_IN_LINE, &record.supersedes, String::clone);
-            lines.push(format!("Supersedes: {old}"));
+            lines.push(format!("Supersedes: {}", record.supersedes.join(", ")));
         }
         if !record.paths.is_empty() {
-            let paths = list_at_most(MOST_IN_LINE, &record.paths, |own| {
-                let pattern = excerpt(&own.text);
+            let paths = record.paths.iter().map(|own| {
+                let pattern = printable(&own.text);
                 // Otherwise it would look like two.
                 if pattern.contains(',') {
                     format!("\"{pattern}\"")
@@ -399,7 +423,8 @@ impl<'r> Shown<'r> {
                     pattern
                 }
             });
-            lines.push(format!("Paths: {paths}"));
+            let paths: Vec<_> = paths.collect();
+            lines.push(format!("Paths: {}", paths.join(", ")));
         }
         lines
     }
@@ -415,12 +440,22 @@ impl<'r> Shown<'r> {
                 let next = self.records.successors(&record.id);
                 let known = next.known.iter().map(|own| &own.id);
                 fields.push(("replaced_by", Value::List(texts(known))));
-                let unknown = next.unknown.iter().map(|lost| {
+                let unknown = next.unknown.iter().take(MOST_UNREPLACED).map(|lost| {
                     let mut fields = vec![("id", lost.record.id.as_str().into())];
                     fields.extend(layout::lost(lost));
                     Value::Object(fields)
                 });
-                fields.push(("unreplaced_records", Value::List(unknown.collect())));
+                let mut unknown: Vec<_> = unknown.collect();
+                if next.known.is_empty() && unknown.is_empty() {
+                    let mut fields = vec![("id", record.id.as_str().into())];
+                    let reason = format!("Not known, because {SHARED_ID}.");
+                    fields.push(("message", Value::Text(reason)));
+                    unknown.push(Value::Object(fields));
+                }
+                fields.push(("unreplaced_records", Value::List(unknown)));
+                let more = next.unknown.len().saturating_sub(MOST_UNREPLACED);
+                fields
+                    .extend((more > 0).then_some(("more_unreplaced_records", Value::Number(more))));
             }
             fields.push(("body", body.as_str().into()));
             Value::Object(fields)
@@ -461,8 +496,8 @@ impl<'r> Shown<'r> {
 
 /// Says that what replaced a record, or one that replaced it, is not known.
 fn explain_lost(record: &Record, lost: &Lost) -> String {
-    let files = list_in_words(lost.perhaps_by, ToString::to_string);
-    if !lost.known.is_empty() {
+    let files = list_in_words(&lost.clues.perhaps_by, ToString::to_string);
+    if !lost.clues.also_by.is_empty() {
         return format!("perhaps {files}");
     }
     let mut what = "a record that is not known".to_owned();

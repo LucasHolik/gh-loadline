@@ -3,7 +3,7 @@
 use crate::json::{Fields, Value};
 use crate::records::{Lost, Problem, Record};
 use crate::repo::{FilePath, ReadError, Repo};
-use crate::text::{is_unsafe, printable, thousands};
+use crate::text::{count, is_unsafe, printable, thousands};
 
 /// The most characters of a title in a list.
 const LONGEST_TITLE: usize = 120;
@@ -112,15 +112,31 @@ pub fn unusable(id: Option<&str>, file: &FilePath, problem: &Problem) -> Value {
 /// its ID.
 pub fn lost(lost: &Lost) -> Fields {
     let mut fields = Fields::new();
-    if !lost.known.is_empty() {
-        let known = lost.known.iter().map(|own| &own.id);
-        fields.push(("replaced_by", Value::List(texts(known))));
+    let clues = lost.clues;
+    if !clues.also_by.is_empty() {
+        fields.push(("also_replaced_by", Value::List(texts(&clues.also_by))));
     }
-    if !lost.perhaps_by.is_empty() {
-        let files = lost.perhaps_by.iter().map(path);
+    if clues.more > 0 {
+        fields.push(("more_replacements", Value::Number(clues.more)));
+    }
+    if !clues.perhaps_by.is_empty() {
+        let files = clues.perhaps_by.iter().map(path);
         fields.push(("perhaps_by", Value::List(files.collect())));
     }
     fields
+}
+
+/// A sentence about files that Git may not have listed. Show it, next to that about
+/// what a sparse checkout left out, wherever something could be missed.
+pub fn explain_git_warnings(repo: &Repo) -> Option<String> {
+    let warnings = repo.git_warnings().len();
+    (warnings > 0).then(|| {
+        format!(
+            "Git gave {} when it listed the files, so some may be missing here. `loadline check` \
+             has the text.",
+            count(warnings, "warning")
+        )
+    })
 }
 
 /// A path as JSON gives it.

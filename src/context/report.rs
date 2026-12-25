@@ -8,7 +8,7 @@ use std::fmt::Display;
 use super::{Applying, Citing, Context, Unreplaced};
 use crate::json::{self, Fields, Value};
 use crate::layout::{self, and_more, texts};
-use crate::text::{count, excerpt, list_in_words, printable, thousands};
+use crate::text::{count, excerpt, list_and_more, list_in_words, printable, thousands};
 use crate::tokens::CHARACTERS_PER_TOKEN;
 
 /// One group of notes, or the list of records that are not printed, gets this
@@ -584,11 +584,15 @@ impl Unreplaced<'_> {
         if let Some(old) = &self.citing.replaced {
             place.push_str(&format!(" cites {old}, which this replaced"));
         }
-        let files = list_in_words(self.lost.perhaps_by, ToString::to_string);
+        let clues = self.lost.clues;
+        let files = list_in_words(&clues.perhaps_by, ToString::to_string);
         let id = &self.lost.record.id;
         // The heading says that it is not known, which is not so if one of them is.
-        if !self.lost.known.is_empty() {
-            let known = list_in_words(&self.lost.known, |own| own.id.clone());
+        if !clues.also_by.is_empty() {
+            let known = match clues.more {
+                0 => list_in_words(&clues.also_by, String::clone),
+                more => list_and_more(&clues.also_by, more),
+            };
             return format!(
                 "perhaps {id} ({place}, superseded by {known}, and perhaps by {files})"
             );

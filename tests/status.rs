@@ -23,10 +23,15 @@ fn status(sandbox: &Sandbox, repo: &Path) -> Run {
     run(&mut sandbox.loadline(repo, &["status"]))
 }
 
-/// Runs the command with `--json`, which must succeed.
 #[track_caller]
 fn status_json(sandbox: &Sandbox, repo: &Path) -> Value {
-    let run = run(&mut sandbox.loadline(repo, &["status", "--json"]));
+    run_json(sandbox, repo, &["status"])
+}
+
+/// Runs a command with `--json`, which must succeed.
+#[track_caller]
+fn run_json(sandbox: &Sandbox, repo: &Path, args: &[&str]) -> Value {
+    let run = run(&mut sandbox.loadline(repo, &[args, &["--json"]].concat()));
     assert_eq!((run.code, run.stderr.as_str()), (Some(0), ""), "{run:?}");
     let json: Value = serde_json::from_str(&run.stdout).unwrap();
     assert_eq!(json["status"], "passed");
@@ -59,7 +64,8 @@ fn the_state_of_a_repository_is_shown() {
     write(&repo, "a.rs", "// D-001 E-001");
     write(&repo, "AGENTS.md", "@rules.md\n");
     write(&repo, "rules.md", "x".repeat(20_000));
-    write(&repo, "web/AGENTS.md", "x".repeat(4_000));
+    // The first by its path.
+    write(&repo, "ADMIN/AGENTS.md", "x".repeat(4_000));
     write(&repo, "GEMINI.md", "x".repeat(8_000));
     let expected = "\
 6 records: 3 open, 2 active and 1 retired
@@ -75,10 +81,10 @@ fn the_state_of_a_repository_is_shown() {
 3 files with a limit, 1 over it (estimated):
 - AGENTS.md 5,003 of 4,000 tokens with 1 import, over
 - GEMINI.md 2,000 of 4,000 tokens
-- web/AGENTS.md 1,000 of 4,000 tokens
+- ADMIN/AGENTS.md 1,000 of 4,000 tokens
 
-note: 1 open or active record has no `paths`, and no file cites it, so `loadline context` never \
-finds it: B-001. Add `paths` to it, or cite it in the code.";
+note: 1 open or active record has no `paths`, and no file that Git lists cites it, so \
+`loadline context .` does not find it: B-001. Add `paths` to it, or cite it in the code.";
     assert_ok(&status(&sandbox, &repo), expected);
 
     let json = status_json(&sandbox, &repo);
@@ -128,7 +134,7 @@ finds it: B-001. Add `paths` to it, or cite it in the code.";
         "files": [
             file("AGENTS.md", 5_003, 1),
             file("GEMINI.md", 2_000, 0),
-            file("web/AGENTS.md", 1_000, 0),
+            file("ADMIN/AGENTS.md", 1_000, 0),
         ],
         "unmeasured_files": [],
         "gaps": [],
@@ -224,6 +230,15 @@ fn what_a_sparse_checkout_left_out_is_said() {
          what they cite.",
     ];
     assert_eq!(json["gaps"], json!(gaps));
+    // A file that was left out cites it.
+    let run = status(&sandbox, &repo);
+    let note = "\nnote: 1 open or active record has no `paths`, and no file that was searched cites \
+                it, so `loadline context .` does not find it: D-001.";
+    assert!(run.stdout.contains(note), "{run:?}");
+    sandbox.git(&repo, &["sparse-checkout", "set", "--cone", "docs"]);
+    let gap = "A sparse checkout left out 1 file in all, so nothing is said here about its size and \
+               what it cites.";
+    assert_eq!(status_json(&sandbox, &repo)["gaps"], json!([gap]));
     sandbox.git(&repo, &["sparse-checkout", "set", "--cone", "none"]);
     let run = status(&sandbox, &repo);
     let start = "No records here that can be used.\n\nNo file here with a limit.\n\nnote: ";
@@ -234,7 +249,48 @@ fn what_a_sparse_checkout_left_out_is_said() {
     assert!(run.stdout.starts_with(start), "{run:?}");
 }
 
-/// E-094. `context` never finds these.
+/// `context` names them too, and without the table `check` does not.
+#[test]
+fn records_with_a_pattern_that_is_not_valid_are_named() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    record(&repo, "D-001", "open", "paths: ['**/{a}.rs', x, '{b}.rs']");
+    record(&repo, "D-002", "withdrawn", "paths: '{a}.rs'");
+    let run = status(&sandbox, &repo);
+    let start = "1 record cannot be used:\n- docs/decisions/D-001.md:5: \"**/{a}.rs\" in `paths` ";
+    let text = run.stdout.split("\n\n").nth(1).unwrap();
+    assert!(text.starts_with(start), "{run:?}");
+    assert!(text.ends_with(" (and 1 more problem there)"), "{run:?}");
+    // The rest of it is known.
+    assert!(run.stdout.starts_with("2 records: 1 open, "), "{run:?}");
+    let json = status_json(&sandbox, &repo);
+    let context = run_json(&sandbox, &repo, &["context", "a.rs"]);
+    assert_eq!(json["unreadable"], context["unreadable"]);
+    assert_eq!(ids(&json, "unreadable"), ["D-001"]);
+    assert_eq!(ids(&json, "open_records"), ["D-001"]);
+
+    record(&repo, "E-001", "opn", "");
+    let run = status(&sandbox, &repo);
+    let line = "\n2 records cannot be used, and 1 of them is not counted above:\n- docs/decisions/";
+    assert!(run.stdout.contains(line), "{run:?}");
+}
+
+/// Git may have left some out.
+#[cfg(unix)]
+#[test]
+fn a_warning_from_git_is_noted() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    // Even root cannot read this.
+    write(&repo, "a/x", "");
+    std::os::unix::fs::symlink(".gitignore", repo.join("a/.gitignore")).unwrap();
+    let gap = "Git gave 1 warning when it listed the files, so some may be missing here. `loadline \
+               check` has the text.";
+    assert_eq!(status_json(&sandbox, &repo)["gaps"], json!([gap]));
+}
+
+/// E-094. `context` does not find these, unless somebody asks about a file that Git
+/// does not list.
 #[test]
 fn records_that_nothing_leads_to_are_counted() {
     let sandbox = Sandbox::new();
@@ -255,15 +311,21 @@ fn records_that_nothing_leads_to_are_counted() {
         record(&repo, &format!("D-{number}"), "accepted", "");
     }
     let run = status(&sandbox, &repo);
-    let note = "\nnote: 13 open or active records have no `paths`, and no file cites them, so \
-                `loadline context` never finds them: D-100, D-101, D-105, D-200, D-201 and 8 more. \
-                Add `paths` to them, or cite them in the code.\n";
+    let note = "\nnote: 13 open or active records have no `paths`, and no file that Git lists \
+                cites them, so `loadline context .` does not find them: D-100, D-101, D-105, D-200, \
+                D-201 and 8 more. Add `paths` to them, or cite them in the code.\n";
     assert!(run.stdout.ends_with(note), "{run:?}");
+
+    write(&repo, ".gitignore", "ignored.rs");
+    write(&repo, "ignored.rs", "D-100");
+    assert!(status(&sandbox, &repo).stdout.ends_with(note));
+    let json = run_json(&sandbox, &repo, &["context", "ignored.rs"]);
+    assert_eq!(ids(&json, "records"), ["D-100"]);
 
     // A file that cannot be searched may cite them.
     write(&repo, "large.txt", "D-100 ".repeat(2_000_000));
     let run = status(&sandbox, &repo);
-    let note = "no file that was searched cites them, so `loadline context` may never find them: ";
+    let note = "no file that was searched cites them, so `loadline context .` does not find them: ";
     assert!(run.stdout.contains(note), "{run:?}");
     let json = status_json(&sandbox, &repo);
     let gap = json["gaps"][0].as_str().unwrap();

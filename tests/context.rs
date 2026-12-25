@@ -412,7 +412,7 @@ mod superseded_by_what_is_not_known {
             "id": "D-001",
             "path": "a.rs",
             "line": 1,
-            "replaced_by": ["D-002"],
+            "also_replaced_by": ["D-002"],
             "perhaps_by": [three],
         }]);
         assert_eq!(json, expected);
@@ -422,7 +422,40 @@ mod superseded_by_what_is_not_known {
         let (line, json) = unreplaced(&sandbox, &repo);
         let start = format!("D-001 (a.rs:1, perhaps by {three}), D-002 (a.rs:1 cites D-001");
         assert!(line.starts_with(&start), "{line}");
-        assert_eq!(json[0].get("replaced_by"), None);
+        assert_eq!(json[0].get("also_replaced_by"), None);
+        // Neither does this one where another does, and nor does the record itself.
+        record(&repo, "D-001", "status: superseded\nsupersedes: D-001", "");
+        record(&repo, "D-004", "supersedes: D-001", "");
+        let (line, json) = unreplaced(&sandbox, &repo);
+        let start = "perhaps D-001 (a.rs:1, superseded by D-004, and perhaps by ";
+        assert!(line.starts_with(start), "{line}");
+        assert_eq!(json[0]["also_replaced_by"], json!(["D-004"]));
+    }
+
+    /// However many replacements are known, the entry must not lose its place to them.
+    #[test]
+    fn names_only_a_few_of_many_replacements_that_are_known() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        record(&repo, "D-001", "status: superseded", "");
+        record(&repo, "D-002", "supersedes: {by: D-001}", "");
+        for number in 100..500 {
+            record(&repo, &format!("D-{number}"), "supersedes: D-001", "");
+        }
+        write(&repo, "a.rs", "// D-001");
+        let (line, json) = unreplaced(&sandbox, &repo);
+        let expected = "perhaps D-001 (a.rs:1, superseded by D-100, D-101, D-102 and 397 more, and \
+                        perhaps by docs/decisions/D-002.md).";
+        assert_eq!(line, expected);
+        let expected = json!([{
+            "id": "D-001",
+            "path": "a.rs",
+            "line": 1,
+            "also_replaced_by": ["D-100", "D-101", "D-102"],
+            "more_replacements": 397,
+            "perhaps_by": ["docs/decisions/D-002.md"],
+        }]);
+        assert_eq!(json, expected);
     }
 
     #[test]

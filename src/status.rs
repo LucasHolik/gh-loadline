@@ -10,7 +10,7 @@ use crate::imports::Imports;
 use crate::json::{self, Value};
 use crate::layout::{self, texts};
 use crate::measure::{self, Measured};
-use crate::records::{Record, Records};
+use crate::records::{Record, Records, Unreadable};
 use crate::repo::{FilePath, ReadError, Repo};
 use crate::text::{count, excerpt, list_at_most, list_in_words, printable, thousands};
 
@@ -29,7 +29,10 @@ pub struct Status<'r> {
     counts: Vec<Count<'r>>,
     /// Those that are still to be dealt with, by type, the newest first.
     open: Vec<&'r Record>,
-    /// Open and active records that `context` never finds.
+    /// Records that cannot be used, and open and active ones with a pattern that is not
+    /// valid, which are counted all the same.
+    unusable: Vec<Unreadable>,
+    /// Open and active records that `context` does not find in the whole repository.
     unlinked: Vec<&'r Record>,
     /// Whether every file was searched for citations of them.
     is_all_searched: bool,
@@ -68,7 +71,19 @@ pub fn find<'r>(repo: &Repo, config: &'r Config, records: &'r Records) -> Status
     }
     files.sort_by(Measured::compare_share);
 
-    let (unlinked, not_searched) = context::out_of_reach(repo, records);
+    let (unlinked, not_searched) = context::unlinked(repo, records);
+    let current = records.all().iter();
+    let current = current.filter(|own| own.group != Group::Retired);
+    let with_problem = current.filter_map(|own| {
+        Some(Unreadable {
+            file: own.file.clone(),
+            id: Some(own.id.clone()),
+            problem: own.problem_in_paths()?,
+        })
+    });
+    let mut unusable = records.unreadable().to_vec();
+    unusable.extend(with_problem);
+    unusable.sort_by(|a, b| a.file.cmp(&b.file));
     let has_all_files = repo.left_out().is_empty();
     let mut open: Vec<_> = records.all().iter().collect();
     open.retain(|own| own.group == Group::Open);
@@ -77,6 +92,7 @@ pub fn find<'r>(repo: &Repo, config: &'r Config, records: &'r Records) -> Status
         records,
         counts: count_all(config, records),
         open,
+        unusable,
         unlinked,
         is_all_searched: has_all_files && not_searched.is_none(),
         files,
@@ -116,9 +132,13 @@ fn gaps(repo: &Repo, records: &Records, not_searched: Option<String>) -> Vec<Str
     let mut gaps = Vec::from_iter(records.explain_left_out());
     let left_out = repo.left_out();
     if !left_out.is_empty() {
+        let (their_sizes, they_cite) = match left_out.len() {
+            1 => ("its size", "it cites"),
+            _ => ("their sizes", "they cite"),
+        };
         gaps.push(format!(
-            "A sparse checkout left out {} in all, so nothing is said here about their sizes and \
-             what they cite.",
+            "A sparse checkout left out {} in all, so nothing is said here about {their_sizes} and \
+             what {they_cite}.",
             count(left_out.len(), "file")
         ));
     }
@@ -138,14 +158,7 @@ fn gaps(repo: &Repo, records: &Records, not_searched: Option<String>) -> Vec<Str
             thousands(many)
         )),
     }
-    let warnings = repo.git_warnings().len();
-    if warnings > 0 {
-        gaps.push(format!(
-            "Git gave {} when it listed the files, so some may be missing here. `loadline check` \
-             has the text.",
-            count(warnings, "warning")
-        ));
-    }
+    gaps.extend(layout::explain_git_warnings(repo));
     gaps
 }
 
@@ -167,18 +180,23 @@ impl Status<'_> {
     /// Writes about one screen of text.
     pub fn to_text(&self) -> String {
         let mut paragraphs = vec![self.explain_counts()];
-        let unreadable = self.records.unreadable();
-        if !unreadable.is_empty() {
-            let all = count(unreadable.len(), "record");
-            let are = if unreadable.len() == 1 { "is" } else { "are" };
+        if !self.unusable.is_empty() {
+            let all = count(self.unusable.len(), "record");
+            let not_counted = self.records.unreadable().len();
+            let are = if not_counted == 1 { "is" } else { "are" };
+            let not_counted = match not_counted {
+                0 => String::new(),
+                own if own == self.unusable.len() => format!(", and {are} not counted above"),
+                own => format!(", and {} of them {are} not counted above", thousands(own)),
+            };
             let check = if self.is_checked {
                 ". `loadline check` has every mistake"
             } else {
                 ""
             };
             paragraphs.push(section(
-                &format!("{all} cannot be used, and {are} not counted above{check}:"),
-                unreadable
+                &format!("{all} cannot be used{not_counted}{check}:"),
+                self.unusable
                     .iter()
                     .map(|own| format!("- {}", own.problem.explain())),
                 MOST_UNREADABLE,
@@ -273,14 +291,15 @@ impl Status<'_> {
             1 => ("record has", "it"),
             _ => ("records have", "them"),
         };
-        let (searched, never) = if self.is_all_searched {
-            ("", "never finds")
+        // One that Git ignores may cite them, and leads to them if somebody asks about it.
+        let no_file = if self.is_all_searched {
+            "no file that Git lists"
         } else {
-            (" that was searched", "may never find")
+            "no file that was searched"
         };
         Some(format!(
-            "{} open or active {have} no `paths`, and no file{searched} cites {them}, so \
-             `loadline context` {never} {them}: {ids}. Add `paths` to {them}, or cite {them} in the code.",
+            "{} open or active {have} no `paths`, and {no_file} cites {them}, so `loadline context \
+             .` does not find {them}: {ids}. Add `paths` to {them}, or cite {them} in the code.",
             thousands(self.unlinked.len()),
         ))
     }
@@ -302,7 +321,7 @@ impl Status<'_> {
                 ("count", Value::Number(own.number)),
             ])
         });
-        let unreadable = self.records.unreadable().iter();
+        let unreadable = self.unusable.iter();
         let unreadable =
             unreadable.map(|own| layout::unusable(own.id.as_deref(), &own.file, &own.problem));
         let files = self.files.iter().map(Measured::to_json);

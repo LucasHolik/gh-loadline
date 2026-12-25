@@ -46,9 +46,13 @@ pub fn list<T>(items: &[T], describe: impl Fn(&T) -> String) -> String {
 /// Names up to this many items, and counts the rest.
 pub fn list_at_most<T>(most: usize, items: &[T], describe: impl Fn(&T) -> String) -> String {
     let named: Vec<_> = items.iter().take(most).map(describe).collect();
+    list_and_more(&named, items.len().saturating_sub(most))
+}
+
+/// Names all of these, and says how many more there are.
+pub fn list_and_more(named: &[String], more: usize) -> String {
     let mut list = named.join(", ");
-    if items.len() > most {
-        let more = items.len() - most;
+    if more > 0 {
         list.push_str(&format!(" and {} more", thousands(more)));
     }
     list

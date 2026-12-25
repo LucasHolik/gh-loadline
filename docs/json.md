@@ -41,7 +41,7 @@ The `status` is `passed` whenever the command could run.
 | `limit`, `limit_for_all` | The limit used, and one at which every record is printed, if some did not fit. Other lists may still be cut there. |
 | `retired_left_out` | How many retired records apply too, without `--all`. |
 | `unreadable` | Records that might apply but cannot be used. Each has a `path`, a `message` and a `next_step`, and if known an `id` and a `line`. `more_problems` counts its other mistakes. |
-| `unreplaced_records` | Superseded records that are cited, but whose replacement is not known. Each has the `id`, the `path` and `line` that cite it, and if they apply `replaced_id`, the ID cited there, `replaced_by`, the IDs of records that did replace it, if there is only perhaps another, and `perhaps_by`, the files that may be the replacement. |
+| `unreplaced_records` | Superseded records that are cited, but whose replacement is not known, or perhaps not all of it. Each has the `id`, the `path` and `line` that cite it, and if they apply `replaced_id`, the ID cited there, `perhaps_by`, up to three files that may be the replacement, and `also_replaced_by`, the IDs of up to three records that did replace it. `more_replacements` counts the others of these. |
 | `no_records_in` | The folders where Loadline looked, if it found no records at all. |
 | `missing_records` | IDs that are cited but that no record has, each with an `id`, `path` and `line`. |
 | `missing_paths`, `gaps` | Paths that do not exist, and sentences that say what could not be looked at. |
@@ -53,18 +53,19 @@ The `status` is `failed` if an ID leads to no record that can be printed. `gaps`
 
 | Field | Meaning |
 | --- | --- |
-| `records` | The records, in the order asked. Each has the fields that `context` gives, without `reasons`, and `paths` and `supersedes`. A superseded one also has `replaced_by`, the IDs of the records that replaced it in the end, and `unreplaced_records`, each with an `id`, where the replacement is not known. |
+| `records` | The records, in the order asked. Each has the fields that `context` gives, without `reasons`, and `paths` and `supersedes`. A superseded one also has `replaced_by`, the IDs of all records that replaced it in the end, and `unreplaced_records`, up to ten records on the way there whose replacement is not known. Each of those has an `id`, and if they apply `perhaps_by`, `also_replaced_by` and `more_replacements`, as for `context`, or a `message` with the reason. `more_unreplaced_records` counts the others. |
 | `missing_records` | IDs that no record has. Each has the `id` as it was typed, a `message`, a `next_step` and `nearest`, the IDs that may have been meant. |
 | `unreadable` | Files that have an ID asked for but cannot be used, as in `context`. If an ID is missing, also those whose ID nobody can tell, without an `id`. |
 
 ## `status`
 
-The `status` is `passed` whenever the command could run. `unreadable`, `gaps` and `no_records_in` are as for `context`.
+The `status` is `passed` whenever the command could run. `gaps` and `no_records_in` are as for `context`.
 
 | Field | Meaning |
 | --- | --- |
 | `record_counts` | How many records have each status. Each has a `type`, `status`, `group` and `count`. |
 | `open_records` | Every open record, by type, the highest ID first, with the fields that `context` gives, without `reasons` and `body`. |
-| `unlinked_records` | Open and active records without `paths` that no file cites, in the same form. |
+| `unlinked_records` | Open and active records without `paths` that no file in Git's list cites, in the same form. |
 | `files` | As for `check`, but the one that uses most of its limit first. |
 | `unmeasured_files` | The paths of files with a limit whose size is not known. |
+| `unreadable` | Records that cannot be used, as for `context`. Open and active ones with a pattern that is not valid are here too, although they are counted. |

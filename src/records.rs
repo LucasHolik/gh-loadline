@@ -7,6 +7,7 @@ use std::path::Path;
 use crate::config::{self, Config, Group, Limit, RecordType};
 use crate::findings::{Finding, Kind};
 use crate::frontmatter::{self, Document, Field, Mistake, Node, Text, Value};
+use crate::patterns;
 use crate::repo::{FilePath, ReadError, Repo};
 use crate::text::{count, excerpt, list_at_most, list_in_words, nearest, printable};
 use crate::tokens;
@@ -21,6 +22,8 @@ pub const FEWEST_DIGITS: usize = 3;
 const MOST_STATUSES: usize = 10;
 /// The most files that are kept as those that may supersede one record.
 const MOST_CLAIMS: usize = 3;
+/// The most records that are named as those that supersede one with such a file.
+const MOST_KNOWN: usize = 3;
 
 /// Every record of a repository. The text after the frontmatter is not kept,
 /// because thousands of records could fill the memory with it.
@@ -61,9 +64,9 @@ struct Ids {
     /// For each superseded record, the positions of those that supersede it, and
     /// nothing for any other. Records that share an ID count as the first of them.
     replaced_by: Vec<Option<Vec<usize>>>,
-    /// For the IDs of superseded records, files that may supersede them, but have a
-    /// mistake that hides it.
-    may_replace: HashMap<String, Vec<FilePath>>,
+    /// By the IDs of superseded records, for those that a file may supersede which
+    /// has a mistake that hides it.
+    clues: HashMap<String, Clues>,
     /// The position of the first record with each ID.
     first: HashMap<String, usize>,
 }
@@ -89,6 +92,7 @@ pub struct Record {
 }
 
 /// A file that is a record, but not a readable one.
+#[derive(Clone)]
 pub struct Unreadable {
     pub file: FilePath,
     /// From the `id` field, or else the name of the file.
@@ -117,16 +121,33 @@ pub struct Successors<'r> {
 
 /// A superseded record of which nobody can tell what replaced it, or whether that is
 /// all.
+///
+/// It is small, because where thousands of records supersede each other, each of them
+/// may lead to all the others.
 #[derive(Clone)]
 pub struct Lost<'r> {
     pub record: &'r Record,
-    /// The records that supersede it for certain. Empty if none of them leads to a
-    /// record that is not superseded.
-    pub known: Vec<&'r Record>,
+    pub clues: &'r Clues,
+}
+
+/// What can be said about the replacement of a record that is not known. All of it
+/// may be empty.
+pub struct Clues {
     /// Up to three files that may supersede it, but have a mistake in their
     /// frontmatter that hides it.
-    pub perhaps_by: &'r [FilePath],
+    pub perhaps_by: Vec<FilePath>,
+    /// The IDs of up to three other records that supersede it for certain, and lead to
+    /// one that is not superseded.
+    pub also_by: Vec<String>,
+    /// How many more there are of these.
+    pub more: usize,
 }
+
+static NO_CLUES: Clues = Clues {
+    perhaps_by: Vec::new(),
+    also_by: Vec::new(),
+    more: 0,
+};
 
 /// The types, with quick ways to find one.
 struct Types<'a> {
@@ -348,16 +369,15 @@ impl Records {
         let mut seen = vec![false; self.records.len()];
         let mut next = Vec::from_iter(start);
         while let Some(position) = next.pop() {
-            if std::mem::replace(&mut seen[position], true) {
-                continue;
-            }
+            seen[position] = true;
             match &self.ids.replaced_by[position] {
                 Some(newer) => {
                     let id = &self.records[position].id;
-                    if newer.is_empty() || self.ids.may_replace.contains_key(id) {
+                    if newer.is_empty() || self.ids.clues.contains_key(id) {
                         unknown.push(position);
                     }
-                    next.extend(newer.iter().filter(|&&newer| !seen[newer]));
+                    let mut is_new = |own: usize| !std::mem::replace(&mut seen[own], true);
+                    next.extend(newer.iter().filter(|&&own| is_new(own)));
                 }
                 None if Some(position) != start => known.push(position),
                 None => {}
@@ -368,26 +388,16 @@ impl Records {
         if known.is_empty() && unknown.is_empty() {
             unknown.extend(start.filter(is_lost));
         }
-        let records = |positions: &[usize]| -> Vec<&Record> {
-            let mut positions = positions.to_vec();
-            positions.sort_unstable();
-            positions.dedup();
-            positions.iter().map(|&own| &self.records[own]).collect()
-        };
-        let leads_somewhere = !known.is_empty();
+        known.sort_unstable();
         unknown.sort_unstable();
         let unknown = unknown.into_iter().map(|position| {
             let record = &self.records[position];
-            let newer = self.ids.replaced_by[position].as_deref();
-            Lost {
-                record,
-                known: records(newer.filter(|_| leads_somewhere).unwrap_or_default()),
-                perhaps_by: (self.ids.may_replace.get(&record.id)).map_or(&[], Vec::as_slice),
-            }
+            let clues = self.ids.clues.get(&record.id).unwrap_or(&NO_CLUES);
+            Lost { record, clues }
         });
         Successors {
             unknown: unknown.collect(),
-            known: records(&known),
+            known: known.into_iter().map(|own| &self.records[own]).collect(),
         }
     }
 
@@ -431,6 +441,26 @@ impl Record {
         let (_, number) = self.id.split_once('-').unwrap_or_default();
         let number = number.trim_start_matches('0');
         (number.len(), number)
+    }
+
+    /// What is wrong with its patterns, if any of them is not valid. Nobody can tell
+    /// what such a record applies to.
+    pub fn problem_in_paths(&self) -> Option<Problem> {
+        let all = self.paths.iter();
+        let mut wrong = all.filter_map(|own| Some((own, patterns::check(&own.text).err()?)));
+        let (pattern, mistake) = wrong.next()?;
+        Some(Problem {
+            message: format!(
+                "{}:{}: \"{}\" in `paths` {}",
+                self.file,
+                pattern.line,
+                excerpt(&pattern.text),
+                printable(mistake.problem),
+            ),
+            next_step: printable(&mistake.next_step),
+            line: Some(pattern.line),
+            more: wrong.count(),
+        })
     }
 
     /// Whether another record takes its place, by its status.
@@ -644,27 +674,62 @@ impl Ids {
                 }
             }
         }
-        let mut may_replace = HashMap::new();
+        let leads_on = lead_on(&replaced_by);
+        let mut clues = HashMap::new();
         for record in records.iter().filter(|own| own.status == SUPERSEDED) {
             let files = claimed.get(&record.id).into_iter().flatten();
             let files = files.filter(|&&file| *file != record.file);
             let files = files.take(MOST_CLAIMS);
             let files: Vec<FilePath> = files.map(|&file| file.clone()).collect();
-            if !files.is_empty() {
-                may_replace.insert(record.id.clone(), files);
+            if files.is_empty() {
+                continue;
             }
+            let position = first[&record.id];
+            let newer = replaced_by[position].iter().flatten().copied();
+            // One that supersedes itself says nothing.
+            let newer = newer.filter(|&own| own != position && leads_on[own]);
+            let newer = Vec::from_iter(newer.collect::<BTreeSet<_>>());
+            let named = newer.iter().take(MOST_KNOWN);
+            let own = Clues {
+                perhaps_by: files,
+                also_by: named.map(|&own| records[own].id.clone()).collect(),
+                more: newer.len().saturating_sub(MOST_KNOWN),
+            };
+            clues.insert(record.id.clone(), own);
         }
         Self {
             known,
             of_files,
             prefixes,
             possible_prefixes,
-            may_replace,
+            clues,
             set_apart,
             replaced_by,
             first,
         }
     }
+}
+
+/// Whether each record is not superseded, or leads to one that is not, however many
+/// steps away. For each superseded one, this takes the positions of those that
+/// supersede it.
+fn lead_on(replaced_by: &[Option<Vec<usize>>]) -> Vec<bool> {
+    let mut older = vec![Vec::new(); replaced_by.len()];
+    for (old, newer) in replaced_by.iter().enumerate() {
+        for &newer in newer.iter().flatten() {
+            older[newer].push(old);
+        }
+    }
+    let mut leads: Vec<_> = replaced_by.iter().map(Option::is_none).collect();
+    let mut next: Vec<_> = (0..leads.len()).filter(|&own| leads[own]).collect();
+    while let Some(position) = next.pop() {
+        for &old in &older[position] {
+            if !std::mem::replace(&mut leads[old], true) {
+                next.push(old);
+            }
+        }
+    }
+    leads
 }
 
 /// What a file in the folder of a type turned out to be.
@@ -1758,6 +1823,13 @@ mod tests {
         ];
         let expected = [vec![0, 1], vec![2, 3, 4], vec![5]];
         assert_eq!(loops(&edges), expected);
+    }
+
+    /// Thousands of records may each lead to all the others, so a list in every one of
+    /// these would fill the memory.
+    #[test]
+    fn where_a_trail_is_lost_takes_no_more_than_two_references() {
+        assert_eq!(size_of::<Lost>(), 2 * size_of::<usize>());
     }
 
     #[test]

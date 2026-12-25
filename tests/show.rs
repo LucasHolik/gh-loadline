@@ -153,6 +153,8 @@ fn an_unknown_id_is_named_above_the_others() {
         ),
         ("D-150", "D-150", "The nearest is D-031."),
         ("d-013", "d-013", "The nearest is D-012."),
+        // Any type may be meant, so none is nearer than the others.
+        ("13", "13", "IDs in this repository look like B-012, D-031."),
         (
             &format!("D-{}", "9".repeat(60)),
             &format!("D-{}", "9".repeat(60)),
@@ -255,6 +257,11 @@ Superseded by: not known, because another file has this ID and another status";
     let json = show_json(&sandbox, &repo, &["D-001"]);
     assert_eq!(ids(&json, "records"), ["D-001", "D-001"]);
     assert_eq!(json["gaps"].as_array().unwrap().len(), 1);
+    let expected = json!([{
+        "id": "D-001",
+        "message": "Not known, because another file has this ID and another status.",
+    }]);
+    assert_eq!(json["records"][1]["unreplaced_records"], expected);
 }
 
 /// What replaced a record, in the text and in the JSON.
@@ -299,10 +306,67 @@ fn what_replaced_a_record_is_said_only_as_far_as_it_is_known() {
     let fields = "id: D-004\ntitle: x\nstatus: acepted\nsupersedes: D-002";
     decision(&repo, "D-004.md", fields, "");
     let four = "docs/decisions/D-004.md";
-    let lost = json!([{"id": "D-002", "replaced_by": ["D-003"], "perhaps_by": [four]}]);
+    let lost = json!([{"id": "D-002", "also_replaced_by": ["D-003"], "perhaps_by": [four]}]);
     let expected = (format!("D-003, perhaps {four}"), json!(["D-003"]), lost);
     assert_eq!(replaced("D-002"), expected);
     assert_eq!(replaced("D-001"), expected);
+}
+
+/// Where every record supersedes every other, each of them leads to all the others.
+#[test]
+fn records_that_supersede_each_other_do_not_fill_the_output() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    let ids: Vec<_> = (100..200).map(|number| format!("D-{number}")).collect();
+    let supersedes = format!("supersedes: [{}]", ids.join(", "));
+    for id in &ids {
+        let fields = format!("id: {id}\ntitle: x\nstatus: superseded\n{supersedes}");
+        decision(&repo, &format!("{id}.md"), &fields, "");
+    }
+    for (id, status) in [("D-998", "acepted"), ("D-999", "accepted")] {
+        let fields = format!("id: {id}\ntitle: x\nstatus: {status}\n{supersedes}");
+        decision(&repo, &format!("{id}.md"), &fields, "");
+    }
+    let ids: Vec<_> = ids.iter().map(String::as_str).collect();
+    let run = show(&sandbox, &repo, &ids);
+    assert_eq!(run.code, Some(0));
+    assert!(run.stdout.len() < 500_000, "{}", run.stdout.len());
+    let json = show_json(&sandbox, &repo, &ids);
+    assert!(json.to_string().len() < 500_000);
+    let first = &json["records"][0];
+    assert_eq!(first["replaced_by"], json!(["D-999"]));
+    assert_eq!(first["unreplaced_records"].as_array().unwrap().len(), 10);
+    assert_eq!(first["more_unreplaced_records"], 90);
+    let expected = json!({
+        "id": "D-100",
+        "also_replaced_by": ["D-101", "D-102", "D-103"],
+        "more_replacements": 97,
+        "perhaps_by": ["docs/decisions/D-998.md"],
+    });
+    assert_eq!(first["unreplaced_records"][0], expected);
+}
+
+/// The end of a chain is complete in JSON, and counted in the text.
+#[test]
+fn every_replacement_is_in_the_json() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    decision(
+        &repo,
+        "D-001.md",
+        "id: D-001\ntitle: x\nstatus: superseded",
+        "",
+    );
+    let newer: Vec<_> = (100..112).map(|number| format!("D-{number}")).collect();
+    for id in &newer {
+        let fields = format!("id: {id}\ntitle: x\nstatus: accepted\nsupersedes: D-001");
+        decision(&repo, &format!("{id}.md"), &fields, "");
+    }
+    let run = show(&sandbox, &repo, &["D-001"]);
+    let line = format!("\nSuperseded by: {} and 2 more\n", newer[..10].join(", "));
+    assert!(run.stdout.ends_with(&line), "{run:?}");
+    let json = show_json(&sandbox, &repo, &["D-001"]);
+    assert_eq!(json["records"][0]["replaced_by"], json!(newer));
 }
 
 mod files_that_cannot_be_used {
@@ -377,6 +441,14 @@ mod files_that_cannot_be_used {
         assert_eq!(show(&sandbox, &repo, &["D-001"]).code, Some(0));
         let json = show_json(&sandbox, &repo, &["D-001"]);
         assert_eq!(json["unreadable"], json!([]));
+
+        for number in 1..7 {
+            let path = format!("docs/decisions/{number}.md");
+            std::fs::remove_file(repo.join(path)).unwrap();
+        }
+        let run = show(&sandbox, &repo, &["D-015"]);
+        let line = "note: The ID of 1 record cannot be read, so it may be what you look for:";
+        assert_eq!(problems(&run)[1], line);
     }
 
     #[test]
@@ -408,11 +480,20 @@ mod files_that_cannot_be_used {
         let repo = sandbox.repo("repo");
         accepted(&repo, "D-001");
         write(&repo, "docs/decisions/D-002-x.png", "x");
-        write(&repo, "other/D-002-x.png", "x");
+        // These come first, but are not in the folder of a type, or have another ID.
+        write(&repo, "a/D-002-x.png", "x");
+        write(&repo, "docs/bugs/D-0021-x.png", "x");
         let run = show(&sandbox, &repo, &["D-002"]);
         let line = "error: No record has the ID D-002, although the name of \
                     docs/decisions/D-002-x.png starts with it.";
         assert!(problems(&run)[0].starts_with(line), "{run:?}");
+
+        sandbox.commit(&repo);
+        let set = ["sparse-checkout", "set", "--cone", "a"];
+        sandbox.git(&repo, &set);
+        let run = show(&sandbox, &repo, &["D-002"]);
+        let line = line.replace("No record has", "No record here has");
+        assert!(problems(&run)[0].starts_with(&line), "{run:?}");
     }
 
     /// Nothing may be called missing because it is not on disk.
@@ -442,24 +523,70 @@ mod files_that_cannot_be_used {
         let gap = format!(
             "note: A sparse checkout left out 1 file in docs/decisions that may be a record. {gets}"
         );
-        assert_eq!(lines[1..], [gap]);
+        assert_eq!(lines[1..], [gap.as_str()]);
+        // What replaced this one may be there.
+        let old = "---\nid: B-002\ntitle: x\nstatus: superseded\n---\n";
+        write(&repo, "docs/bugs/B-002.md", old);
+        let run = show(&sandbox, &repo, &["B-001"]);
+        assert!(run.stdout.starts_with("## B-001: "), "{run:?}");
+        let config = "version = 1\n[records.bug]\nopen = [\"open\"]\nretired = [\"superseded\"]\n";
+        write(&repo, "loadline.toml", config);
+        let run = show(&sandbox, &repo, &["B-001", "B-002"]);
+        assert!(run.stdout.starts_with(&format!("{gap}\n\n")), "{run:?}");
+        let line = "\nSuperseded by: a record that is not known\n";
+        assert!(run.stdout.ends_with(line), "{run:?}");
+        assert_eq!(run.code, Some(0));
+    }
+
+    /// Git may have left out the one that is asked for, or that replaced it.
+    #[cfg(unix)]
+    #[test]
+    fn may_be_missing_if_git_gave_a_warning() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo("repo");
+        let fields = "id: D-001\ntitle: x\nstatus: accepted\nsupersedes: D-004";
+        decision(&repo, "D-001.md", fields, "");
+        for id in ["D-002", "D-004"] {
+            let fields = format!("id: {id}\ntitle: x\nstatus: superseded");
+            decision(&repo, &format!("{id}.md"), &fields, "");
+        }
+        // Even root cannot read this.
+        write(&repo, "a/x", "");
+        std::os::unix::fs::symlink(".gitignore", repo.join("a/.gitignore")).unwrap();
+        let gap = "Git gave 1 warning when it listed the files, so some may be missing here. \
+                   `loadline check` has the text.";
+        let run = show(&sandbox, &repo, &["D-003"]);
+        let error = "error: No record here has the ID D-003. The nearest is D-002.";
+        assert_eq!(problems(&run), [error, &format!("note: {gap}")]);
+        // Nothing is missing here.
+        let json = show_json(&sandbox, &repo, &["D-001", "D-004"]);
+        assert_eq!(json["gaps"], json!([]));
+        let json = show_json(&sandbox, &repo, &["D-001", "D-002"]);
+        assert_eq!(json["gaps"], json!([gap]));
     }
 }
 
+/// They are a part of the record, and nothing in it may alter the terminal.
 #[test]
-fn long_lists_about_a_record_are_counted() {
+fn every_pattern_and_id_in_the_frontmatter_is_printed() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo("repo");
-    let paths: Vec<_> = (0..12).map(|own| format!("'{own}\\e'")).collect();
+    let long = "x".repeat(300);
+    let paths: Vec<_> = (0..12).map(|own| format!("{own}.rs")).collect();
     let paths = paths.join(", ");
-    let fields = format!("id: D-001\ntitle: x\nstatus: accepted\npaths: [{paths}, \"\\e\"]");
+    let old: Vec<_> = (100..112).map(|own| format!("D-{own}")).collect();
+    let old = old.join(", ");
+    let fields = format!(
+        "id: D-001\ntitle: x\nstatus: accepted\npaths: [\"\\e[2J\", {long}, {paths}]\n\
+         supersedes: [{old}]"
+    );
     decision(&repo, "D-001.md", &fields, "");
     let run = show(&sandbox, &repo, &["D-001"]);
-    let line = "\nPaths: 0\\e, 1\\e, 2\\e, 3\\e, 4\\e, 5\\e, 6\\e, 7\\e, 8\\e, 9\\e and 3 more\n";
-    assert!(run.stdout.contains(line), "{run:?}");
+    let lines = format!("\nSupersedes: {old}\nPaths: \\u{{1b}}[2J, {long}, {paths}\n");
+    assert!(run.stdout.contains(&lines), "{run:?}");
     let json = show_json(&sandbox, &repo, &["D-001"]);
     let paths = json["records"][0]["paths"].as_array().unwrap();
-    assert_eq!(paths[12], "\u{1b}");
+    assert_eq!((paths.len(), &paths[0]), (14, &json!("\u{1b}[2J")));
 }
 
 /// Nothing is cut, however long it is.
