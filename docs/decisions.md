@@ -315,7 +315,7 @@ None.
 ### D-041. When a file is offered as the new name of one that is gone
 
 - **Context**: a file in the baseline that was renamed often grows a little too, because its links become longer. It was then not named, and the advice was to remove the entry, which costs its number (E-127). But a wrong name would move the entry of one file to another.
-- **Choice**: a file is offered on the first of these grounds that holds, and none is offered twice. "About the same size" is at most 5% more or less than the entry.
+- **Choice**: a file is offered on the first of these grounds that holds, if no other entry could mean it just as well, and none is offered twice. "About the same size" is at most 5% more or less than the entry.
   1. It is the only one of about the same size that has the same name, the same title for a record that was renumbered, or the same ID of a record, in that order. The title comes first because two records with one ID are what `loadline renumber` is for. For names, the last three and then the last two parts of the path are compared before the last alone, and exactly the same size comes before about the same.
   2. It is the only one left with the same name or ID, and is no larger than the entry. This comes before the third because files get shorter while their entries stay, and one may then have the size that another had.
   3. It is the only one of about the same size with the same extension.
