@@ -527,6 +527,170 @@ mod checking {
         }
     }
 
+    /// D-041. One of the same size is a better sign than a name that is more alike.
+    #[test]
+    fn a_file_of_the_same_size_comes_before_any_with_a_better_name() {
+        let sandbox = Sandbox::new();
+        let config = "version = 1\n[limits]\n\"**/*.md\" = 1000\n";
+        for (old, new, other) in [
+            // The folder of the other one has the same name too.
+            ("web/docs/guide.md", "web/guide.md", "api/docs/guide.md"),
+            (
+                "docs/old/README.md",
+                "docs/old/overview.md",
+                "docs/new/README.md",
+            ),
+        ] {
+            let files = [
+                ("loadline.toml", config),
+                (new, &*text(5_000)),
+                (other, &text(20_000)),
+            ];
+            let repo = repo(&sandbox, &files, &format!("\"{old}\" = 5000\n"));
+            assert_eq!(offered(&sandbox, &repo).as_deref(), Some(new));
+            // Without it, the name is enough.
+            fs::remove_file(repo.join(new)).unwrap();
+            assert_eq!(offered(&sandbox, &repo).as_deref(), Some(other));
+            fs::remove_dir_all(&repo).unwrap();
+        }
+    }
+
+    /// The other record still has the old ID, but only one of them had the entry.
+    #[test]
+    fn a_record_that_loadline_renumbered_is_named_and_not_the_other() {
+        let sandbox = Sandbox::new();
+        let old = "docs/decisions/D-007-foo.md";
+        let files = [
+            RECORDS,
+            (old, &*decision("D-007", 2_001)),
+            ("docs/decisions/D-007-bar.md", &decision("D-007", 3_001)),
+        ];
+        let repo = repo(&sandbox, &files, &format!("\"{old}\" = 2001\n"));
+        let renumber = run(&mut sandbox.loadline(&repo, &["renumber", old]));
+        assert_eq!(renumber.code, Some(0), "{renumber:?}");
+        let new = "docs/decisions/D-008-foo.md";
+        assert_says(
+            &renumber.stderr,
+            &[&format!("If {new} is the same file with another name")],
+        );
+        assert!(!renumber.stderr.contains("If docs/decisions/D-007-bar.md"));
+        assert_eq!(offered(&sandbox, &repo).as_deref(), Some(new));
+    }
+
+    /// The second entry has only the size in common with it, but would be offered it if
+    /// the first had not been.
+    #[test]
+    fn a_file_that_was_offered_is_not_offered_again() {
+        let sandbox = Sandbox::new();
+        let files = [("x/AGENTS.md", &*text(5_000))];
+        let entries = "\"a/AGENTS.md\" = 5000\n\"b/GEMINI.md\" = 5000\n";
+        let repo = repo(&sandbox, &files, entries);
+        let report = check(&sandbox, &repo).stdout;
+        let gone = "is gone, but still has an entry.";
+        assert_says(
+            &report,
+            &[
+                &format!("a/AGENTS.md {gone} If x/AGENTS.md is the same file"),
+                &format!("b/GEMINI.md {gone} Run `loadline baseline`"),
+            ],
+        );
+        write(&repo, FILE, baseline("\"b/GEMINI.md\" = 5000\n"));
+        assert_eq!(offered(&sandbox, &repo).as_deref(), Some("x/AGENTS.md"));
+    }
+
+    /// An entry no greater than the limit has no effect, so moving it would not help.
+    #[test]
+    fn no_file_is_named_for_an_entry_that_would_allow_it_nothing() {
+        let sandbox = Sandbox::new();
+        let files = [("web/AGENTS.md", &*text(4_100))];
+        let repo = repo(&sandbox, &files, "");
+        for (tokens, expected) in [
+            (2_000, None),
+            (3_999, None),
+            (4_000, None),
+            (4_001, Some("web/AGENTS.md")),
+        ] {
+            write(
+                &repo,
+                FILE,
+                baseline(&format!("\"a/AGENTS.md\" = {tokens}\n")),
+            );
+            assert_eq!(offered(&sandbox, &repo).as_deref(), expected, "{tokens}");
+        }
+    }
+
+    /// Its frontmatter does not count as growth, so losing as much as it says is enough.
+    #[test]
+    fn a_renamed_record_has_to_lose_only_what_its_text_has_grown() {
+        let sandbox = Sandbox::new();
+        let old = "docs/decisions/D-007-old-title.md";
+        let new = "docs/decisions/D-007-new-title.md";
+        let files = [RECORDS, (new, &*decision("D-007", 2_100))];
+        let repo = repo(&sandbox, &files, &format!("\"{old}\" = 2000\n"));
+        let report = check(&sandbox, &repo).stdout;
+        let grown = report.split_once("it also has to lose ").unwrap().1;
+        let grown: usize = grown.split_once(" tokens").unwrap().0.parse().unwrap();
+        assert!(grown < 100, "{report}");
+
+        write(&repo, FILE, contents(&repo).replace(old, new));
+        write(&repo, new, decision("D-007", 2_100 - grown + 1));
+        let expected = [found("file-over-baseline", new, None)];
+        assert_eq!(findings(&sandbox, &repo), expected);
+        write(&repo, new, decision("D-007", 2_100 - grown));
+        assert_eq!(findings(&sandbox, &repo), []);
+
+        // All that it has grown by is frontmatter.
+        write(&repo, FILE, contents(&repo).replace(new, old));
+        write(&repo, new, decision("D-007", 2_005));
+        assert_eq!(offered(&sandbox, &repo).as_deref(), Some(new));
+        assert!(!check(&sandbox, &repo).stdout.contains("has grown since"));
+    }
+
+    /// D-007 and B-007 have as little in common as two decisions.
+    #[test]
+    fn records_of_two_types_are_not_offered_for_each_other() {
+        let sandbox = Sandbox::new();
+        let old = "docs/decisions/D-007-a-title.md";
+        for new in ["B-007-other.md", "B-008-a-title.md"] {
+            let new = &format!("docs/bugs/{new}");
+            let bug = decision(&new[10..15], 2_000).replace("accepted", "open");
+            let files = [RECORDS, (new, &*bug)];
+            let repo = repo(&sandbox, &files, &format!("\"{old}\" = 2000\n"));
+            // It is one that would be offered.
+            let expected = [
+                found("baseline-file-gone", FILE, Some(7)),
+                found("file-over-limit", new, None),
+            ];
+            let mut own = findings(&sandbox, &repo);
+            own.sort();
+            assert_eq!(own, expected);
+            assert_eq!(offered(&sandbox, &repo), None, "{new}");
+            fs::remove_dir_all(&repo).unwrap();
+        }
+    }
+
+    /// Either its folder or its name can show that something is a record.
+    #[test]
+    fn what_looks_like_a_record_is_not_offered_on_its_size_alone() {
+        let sandbox = Sandbox::new();
+        let config = "version = 1\n[limits]\n\"**/*.md\" = 1000\n";
+        let guide = "docs/guide.md";
+        for (path, is_record) in [
+            ("docs/decisions/a-title.md", true),
+            // The records may have been here before.
+            ("docs/adr/D-007-a-title.md", true),
+            ("docs/adr/a-title.md", false),
+        ] {
+            for (old, new) in [(path, guide), (guide, path)] {
+                let files = [("loadline.toml", config), (new, &*text(5_000))];
+                let repo = repo(&sandbox, &files, &format!("\"{old}\" = 5000\n"));
+                let expected = (!is_record).then_some(new);
+                assert_eq!(offered(&sandbox, &repo).as_deref(), expected, "{old}");
+                fs::remove_dir_all(&repo).unwrap();
+            }
+        }
+    }
+
     /// D-025. One error is about both files, so it says what to do about both entries.
     #[test]
     fn an_error_about_two_renamed_files_points_to_both_entries() {

@@ -177,7 +177,7 @@ fn find_new_names(
         });
         without_entry.extend(records);
     }
-    let found = renamed::find(config, records, &gone, &without_entry);
+    let found = renamed::find(config, &gone, &without_entry);
     for ((state, old), now) in states.into_iter().zip(&gone).zip(found) {
         *state = now.map(|now| {
             let now = &without_entry[now];

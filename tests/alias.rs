@@ -248,3 +248,61 @@ fn a_prefix_that_cannot_be_from_an_alias_changes_nothing() {
         }
     }
 }
+
+/// Whoever runs a program from an alias may go to another folder in it first.
+#[test]
+fn a_prefix_that_is_left_over_does_not_hide_the_current_folder() {
+    let sandbox = Sandbox::new();
+    let repo = repo(&sandbox);
+    write(&repo, "src/a b/both.rs", "");
+    let args = ["context", "--json", "both.rs"];
+    // The file is in every one of these folders.
+    for (folder, prefix, expected) in [
+        ("src/a b", "src/", "src/a b/both.rs"),
+        ("src", "src/a b/", "src/both.rs"),
+        ("", "src/a b/", "src/a b/both.rs"),
+    ] {
+        let mut command = sandbox.loadline(&repo.join(folder), &args);
+        let own = asked(command.env("GIT_PREFIX", prefix));
+        assert_eq!(own, json!([expected]), "{folder} {prefix}");
+    }
+}
+
+/// Only the value that a rebase sets gives one away.
+#[test]
+fn an_editor_for_rebases_changes_nothing_for_an_alias() {
+    let sandbox = Sandbox::new();
+    let repo = repo(&sandbox);
+    let args = ["context", "--json", "both.rs"];
+    let mut command = alias(&sandbox, &repo.join("src"), &args);
+    let own = asked(command.env("GIT_SEQUENCE_EDITOR", "vim"));
+    assert_eq!(own, json!(["src/both.rs"]));
+}
+
+/// Somebody who did use an alias was in another folder than the current one.
+#[test]
+fn an_error_says_where_the_path_was_looked_up() {
+    let sandbox = Sandbox::new();
+    let repo = repo(&sandbox);
+    let src = repo.join("src");
+    for (args, file) in [
+        (["import", "gone.md"], "the log"),
+        (["renumber", "gone.md"], "the record"),
+    ] {
+        let mut command = alias(&sandbox, &src, &args);
+        let expected = format!(
+            "gone.md does not exist. It was looked up from the top of the repository. Write the \
+             path of {file} from there."
+        );
+        let run = run(command.env("GIT_SEQUENCE_EDITOR", ":"));
+        assert_failure(&run, &[&expected]);
+    }
+    // A full path was not looked up from any folder.
+    let full = repo.join("gone.md");
+    let run = run(&mut alias(
+        &sandbox,
+        &src,
+        &["import", full.to_str().unwrap()],
+    ));
+    assert_failure(&run, &["gone.md does not exist. Write the path"]);
+}

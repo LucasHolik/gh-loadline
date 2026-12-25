@@ -21,7 +21,8 @@ pub struct Asked {
     pub real: Option<FilePath>,
     pub is_folder: bool,
     pub exists: bool,
-    /// The folder that the path was taken from, if it is not the current one. See
+    /// The folder that the path was taken from, if Git ran Loadline, because the person
+    /// may have been in another one. The top itself is empty. See
     /// `Repo::folder_of_alias`.
     pub taken_from: Option<FilePath>,
     /// Its path from the folder where somebody ran an alias of Git, if nothing is there
@@ -68,33 +69,35 @@ impl Repo {
         })
     }
 
-    /// The folder where somebody ran an alias such as `!loadline`, from the top, if it
-    /// is not the top itself (E-103). Git runs such an alias from the top, with that
-    /// folder in GIT_PREFIX.
+    /// The folder where somebody ran an alias such as `!loadline`, from the top (E-103).
+    /// Git runs such an alias from the top, with that folder in GIT_PREFIX. Nothing if
+    /// the current folder is the one that counts. Empty, for the top, if Git ran Loadline
+    /// but not as an alias.
     ///
     /// Hooks and other programs that Git runs get the variable too, and they mean paths
-    /// from the top. Some can be told by other variables. It may also be left over from a
-    /// program that somebody started through an alias, and then the current folder is
-    /// often not the top.
+    /// from the top. Other variables give some of them away. The rest look like an alias:
+    /// `rebase -i -x`, `bisect run`, and hooks such as `pre-rebase`, `pre-push` and
+    /// `post-checkout` (D-042). The variable may also be left over from a program that
+    /// somebody started through an alias, and then the current folder is often not the
+    /// top.
     fn folder_of_alias(&self, here: &Path) -> Option<PathBuf> {
         let folder = PathBuf::from(env::var_os("GIT_PREFIX")?);
-        let is_plain = |part| matches!(part, Component::Normal(_));
-        if here != self.root || folder.as_os_str().is_empty() || !folder.components().all(is_plain)
-        {
+        if here != self.root || folder.as_os_str().is_empty() {
             return None;
         }
-        // The first is set by commits and merges for their hooks, the second by merges,
-        // and the third has this value only during a rebase.
+        let is_plain = |part| matches!(part, Component::Normal(_));
         let is_set = |name| env::var_os(name).is_some();
-        if is_set("GIT_INDEX_FILE")
+        // The first is set by commits and merges for their hooks, the second by merges,
+        // and the third has this value during a rebase, unless it is interactive.
+        let is_other_program = is_set("GIT_INDEX_FILE")
             || is_set("GIT_REFLOG_ACTION")
-            || env::var_os("GIT_SEQUENCE_EDITOR").is_some_and(|own| own == ":")
-        {
-            return None;
+            || env::var_os("GIT_SEQUENCE_EDITOR").is_some_and(|own| own == ":");
+        if is_other_program || !folder.components().all(is_plain) {
+            return Some(PathBuf::new());
         }
         // Following it also makes sure that it is a folder in this repository.
-        let real = self.locate_folder(&folder).ok()??;
-        Some(real.as_ref().to_owned())
+        let real = self.locate_folder(&folder).ok().flatten();
+        Some(real.map(|own| own.as_ref().to_owned()).unwrap_or_default())
     }
 
     /// Finds what a path means from this folder, which must be canonical.
@@ -198,6 +201,10 @@ impl Asked {
             None => {
                 format!("{shown} does not exist. Write the path of {file} from the current folder.")
             }
+            Some(folder) if folder.as_ref().as_os_str().is_empty() => format!(
+                "{shown} does not exist. It was looked up from the top of the repository. Write \
+                 the path of {file} from there."
+            ),
             Some(folder) => format!(
                 "{shown} does not exist. It was looked up from {folder}, the folder where Git was \
                  run. Write the path of {file} from there."

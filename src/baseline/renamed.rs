@@ -8,7 +8,6 @@ use std::path::Path;
 use crate::config::{Config, RecordType};
 use crate::entry;
 use crate::next_id::digits_at_start;
-use crate::records::Records;
 use crate::repo::FilePath;
 
 /// A file is about as large as an entry if it has no more than 5% more or less, which is
@@ -63,7 +62,7 @@ enum Value<'a> {
     Size { ending: &'a OsStr, is_entry: bool },
 }
 
-/// The files with one value, as their sizes and positions, the smallest first.
+/// The files with one value, as their sizes and positions.
 #[derive(Default)]
 struct Group {
     gone: Vec<(usize, usize)>,
@@ -76,17 +75,18 @@ struct Group {
 /// If several could be meant, only the sizes can tell, and then each has to be the only
 /// one that is about as large as the other. A file that has the same name or ID, and is
 /// the only one left, may have any size: files get shorter while their entries stay.
-pub fn find(config: &Config, records: &Records, gone: &[Gone], new: &[New]) -> Vec<Option<usize>> {
+/// That is the weaker ground, so it comes after the sizes for every sign (D-041).
+pub fn find(config: &Config, gone: &[Gone], new: &[New]) -> Vec<Option<usize>> {
     let types = config.record_types();
     let mut found = vec![None; gone.len()];
     let mut is_taken = vec![false; new.len()];
-    for sign in SIGNS {
+    let by_size = SIGNS.map(|sign| (sign, true));
+    let whatever_size = SIGNS.map(|sign| (sign, false));
+    let whatever_size = whatever_size.into_iter().filter(|(own, _)| own.is_enough());
+    for (sign, is_by_size) in by_size.into_iter().chain(whatever_size) {
         let mut groups: HashMap<Value, Group> = HashMap::new();
         for (position, own) in new.iter().enumerate() {
-            // This one is a record, whatever its name is.
-            let is_other = matches!(sign, Sign::Size) && records.is_measured(&own.path);
             if !is_taken[position]
-                && !is_other
                 && let Some(value) = sign.of(&own.path, types)
             {
                 let group = groups.entry(value).or_default();
@@ -102,7 +102,12 @@ pub fn find(config: &Config, records: &Records, gone: &[Gone], new: &[New]) -> V
             }
         }
         for group in groups.into_values() {
-            for (old, now) in group.pairs(sign) {
+            let pairs = if is_by_size {
+                group.pairs_by_size()
+            } else {
+                group.only_pair().into_iter().collect()
+            };
+            for (old, now) in pairs {
                 found[old] = Some(now);
                 is_taken[now] = true;
             }
@@ -143,7 +148,7 @@ impl Sign {
             Self::AfterId => id()
                 .filter(|(_, _, rest)| rest.starts_with('-'))
                 .map(|(prefix, _, rest)| Value::AfterId(prefix, rest)),
-            // Two records with different IDs are two records.
+            // Two records with different IDs are two records, and one is no other file.
             Self::Size if id().is_some() || is_in_a_folder_of(types, path) => None,
             Self::Size => Some(Value::Size {
                 ending: path.extension().unwrap_or_default(),
@@ -163,17 +168,22 @@ fn is_in_a_folder_of(types: &[RecordType], path: &Path) -> bool {
 }
 
 impl Group {
-    /// Pairs of a file that is gone and a new one.
-    fn pairs(mut self, sign: Sign) -> Vec<(usize, usize)> {
+    /// Pairs of a file that is gone and a new one, if their sizes can tell.
+    fn pairs_by_size(mut self) -> Vec<(usize, usize)> {
         self.gone.sort_unstable();
         self.new.sort_unstable();
         // Two that have the same size to the token come before all others.
         let mut pairs = self.take_pairs(|_| 0);
         pairs.extend(self.take_pairs(|tokens| tokens / TOLERANCE));
-        if let (true, &[(_, old)], &[(_, now)]) = (sign.is_enough(), &*self.gone, &*self.new) {
-            pairs.push((old, now));
-        }
         pairs
+    }
+
+    /// The pair, if there is only one of each.
+    fn only_pair(&self) -> Option<(usize, usize)> {
+        match (&*self.gone, &*self.new) {
+            (&[(_, old)], &[(_, now)]) => Some((old, now)),
+            _ => None,
+        }
     }
 
     /// Takes out those in which each is the only one that is about as large as the other.
