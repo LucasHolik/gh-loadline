@@ -1,0 +1,136 @@
+//! How large each file with a limit is, together with what agents load with it.
+
+use std::cmp::Ordering;
+
+use crate::config::{Config, Limit};
+use crate::entry;
+use crate::imports::{Imports, Load};
+use crate::json::Value;
+use crate::layout;
+use crate::records::Records;
+use crate::repo::{FilePath, ReadError, Repo};
+use crate::text::{count, thousands};
+use crate::tokens;
+
+/// A file with its size, which includes imports if agents load them with it.
+#[derive(Clone)]
+pub struct Measured {
+    pub path: FilePath,
+    pub tokens: usize,
+    pub imports: usize,
+    pub limit: usize,
+}
+
+/// The limit of a file. Any in the config, or its defaults, comes before that of all
+/// records.
+pub fn limit_for(config: &Config, records: &Records, path: &FilePath) -> Option<Limit> {
+    config.limit_for(path).or_else(|| records.limit_for(path))
+}
+
+/// Goes through every file that has a limit, in the order of their paths, with that
+/// limit in tokens and what agents load along with the file, including itself.
+///
+/// There is nothing for a binary file that only a glob matched: a key such as
+/// `docs/**` is about the documents, not the images among them.
+pub fn all(
+    repo: &Repo,
+    config: &Config,
+    records: &Records,
+    imports: &mut Imports,
+) -> impl Iterator<Item = (FilePath, usize, Result<Option<Load>, ReadError>)> {
+    repo.files().iter().filter_map(move |path| {
+        let limit = limit_for(config, records, path)?;
+        let load = load(repo, records, imports, path, &limit);
+        Some((path.clone(), limit.tokens, load))
+    })
+}
+
+fn load(
+    repo: &Repo,
+    records: &Records,
+    imports: &mut Imports,
+    path: &FilePath,
+    limit: &Limit,
+) -> Result<Option<Load>, ReadError> {
+    if entry::loads_imports(path) {
+        return imports.follow(path).map(Some);
+    }
+    let load = |tokens| {
+        Some(Load {
+            files: vec![(path.clone(), tokens)],
+            not_counted: Vec::new(),
+            too_large: Vec::new(),
+        })
+    };
+    if let Some(tokens) = records.tokens(path) {
+        return Ok(load(tokens));
+    }
+    let contents = match repo.read(path) {
+        Ok(contents) if tokens::is_binary(&contents) && !limit.is_exact => return Ok(None),
+        Err(ReadError::TooLarge { is_binary, .. }) if is_binary && !limit.is_exact => {
+            return Ok(None);
+        }
+        contents => contents?,
+    };
+    Ok(load(tokens::estimate(&contents)))
+}
+
+/// Completes "because", for a repository in which no file has a limit.
+pub fn why_nothing(config: &Config) -> String {
+    let names = entry::NAMES.join(", ");
+    let mut reason = format!("this repository has no {names} or {}", entry::COPILOT_FILE);
+    if config.has_file() {
+        reason.push_str(", and no text file matches a limit in loadline.toml");
+    }
+    reason
+}
+
+impl Measured {
+    pub fn new(path: FilePath, limit: usize, load: &Load) -> Self {
+        Self {
+            path,
+            tokens: load.tokens(),
+            imports: load.files.len() - 1,
+            limit,
+        }
+    }
+
+    pub fn is_over(&self) -> bool {
+        self.tokens > self.limit
+    }
+
+    /// Puts the one that uses more of its limit first. Where the limits are the same,
+    /// that is the larger file.
+    pub fn compare_share(&self, other: &Self) -> Ordering {
+        // This compares the shares without dividing.
+        let share = |file: &Self, other: &Self| file.tokens as u128 * other.limit as u128;
+        share(other, self).cmp(&share(self, other))
+    }
+
+    /// Such as `2,000 tokens with 1 import`.
+    pub fn size(&self) -> String {
+        self.with_imports(count(self.tokens, "token"))
+    }
+
+    /// Such as `2,000 of 4,000 tokens with 1 import`.
+    pub fn size_and_limit(&self) -> String {
+        let (tokens, limit) = (thousands(self.tokens), count(self.limit, "token"));
+        self.with_imports(format!("{tokens} of {limit}"))
+    }
+
+    fn with_imports(&self, mut size: String) -> String {
+        if self.imports > 0 {
+            size.push_str(&format!(" with {}", count(self.imports, "import")));
+        }
+        size
+    }
+
+    pub fn to_json(&self) -> Value {
+        Value::Object(vec![
+            ("path", layout::path(&self.path)),
+            ("tokens", Value::Number(self.tokens)),
+            ("limit", Value::Number(self.limit)),
+            ("import_count", Value::Number(self.imports)),
+        ])
+    }
+}
