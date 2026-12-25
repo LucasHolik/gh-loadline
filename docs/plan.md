@@ -12,30 +12,11 @@ Tests with a time bound must leave room for the Intel macOS runner (B-002).
 
 ## Part 2: `import`, the preview
 
-**Status**: in progress, on branch `phase-3-part2-import`, attempt 3 of 3, in its third review
-
-**Goal**: say exactly which records a Markdown log would become, without writing anything.
-
-**Changes**
-
-- `loadline import <file>`: finds entries in headings, such as `### D-012. Title`, and in lists, such as `- **E-073. Title.**`, each with everything below it until the next. The type comes from the prefix.
-- **Status**, from the nearest section heading above the entry. A heading that is a status of the type gives that one. `Closed` gives `accepted` for a decision and `fixed` for a bug. Any other heading, such as the topics in this repository's edge cases, gives none.
-- `--status <status>` is for the entries that have none, and must be a status of their type. Without it the preview lists them under "no status". Nothing is guessed from the text of an entry.
-- `superseded` is kept, but `check` fails until the record that replaced it says so in `supersedes`. The output lists these.
-- IDs and text are kept exactly. Dates only if an entry has one line that is clearly a date.
-- The preview lists each record with its ID, title, status and size, then everything that could not be placed, with its lines, and entries whose ID a record has already.
-- No `--json`: the preview is for a person who runs it once.
-- New module `src/logs.rs` for reading logs, so named because `src/imports.rs` is about `@path`. Each entry is a value that part 3 writes. Reuse `markdown.rs` for headings and lists, and `slug` in `new.rs` for file names.
-
-**Tests**: this repository's three logs in a temporary copy, both forms, entries in code blocks, nested lists, repeated IDs, tables, CRLF, a log of 5,000 entries, and a file that is not a log.
-
-**Acceptance criteria**: every line of a log is in exactly one record or in the list of what could not be placed.
-
-**Existing tests affected**: none.
+**Status**: done, in three attempts. `loadline import <file> [--status <status>]` and `src/logs.rs`. D-039 and E-134 to E-139 have the rules.
 
 ## Part 3: `import --write`
 
-**Status**: todo
+**Status**: in progress, on branch `phase-3-part3-write`, attempt 2 of 3, in review again
 
 **Goal**: the records of the preview, on disk.
 
