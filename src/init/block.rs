@@ -90,7 +90,8 @@ pub fn place(name: &str, text: &str) -> Result<Option<Placed>, String> {
         }
         _ => return Err(explain_marks(name, &marks)),
     };
-    if let Some(around) = markdown::cut_through(&new, &(start..start + block.len())) {
+    // Nothing in the block goes on after it, because its last line is a whole HTML comment.
+    if let Some(around) = markdown::cut_through(&new, start) {
         let line = Lines::new(&new).at(around);
         return Err(format!(
             "{name}:{line}: something starts here and never ends, such as a code block between \

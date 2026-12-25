@@ -158,8 +158,8 @@ impl Repo {
             // One that leads nowhere is still in the way.
             return match metadata {
                 Some(_) => Err(
-                    "exists already, and Loadline never overwrites a file. Try again, \
-                                or use another title or name."
+                    "exists already, and Loadline never overwrites a file. Something else may \
+                     have created it just now, so try again. If that does not help, move it away."
                         .to_owned(),
                 ),
                 None => Ok(()),
@@ -537,6 +537,20 @@ mod tests {
         assert!(error.contains(expected), "{error}");
         assert!(error.contains("Nothing was changed."), "{error}");
         assert_eq!(state(repo), before);
+    }
+
+    /// Not every command gives its files a name that somebody can choose.
+    #[test]
+    fn what_to_do_about_a_file_that_is_in_the_way_is_true_for_every_command() {
+        let (_folder, repo) = sandbox();
+        let a = path("docs/a.md");
+        let changes = [Change::Create {
+            path: &a,
+            new: b"new",
+        }];
+        let error = repo.write(&changes).unwrap_err();
+        assert!(error.contains("try again"), "{error}");
+        assert!(!error.contains("title"), "{error}");
     }
 
     #[test]
