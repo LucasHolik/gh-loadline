@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use crate::citations::Citations;
 use crate::config::Group;
 use crate::patterns::{self, Patterns, Specificity};
-use crate::records::{Problem, Record, Records, Successors};
+use crate::records::{Lost, Problem, Record, Records, Successors};
 use crate::repo::{Asked, FilePath, ReadError, Repo};
 use crate::text::{count, excerpt, list, list_in_words, printable};
 
@@ -95,13 +95,11 @@ struct Unreadable<'r> {
 }
 
 /// A superseded record that a file cites, or that a citation leads to, if nobody can
-/// tell what replaced it.
+/// tell what replaced it, or whether that is all.
 struct Unreplaced<'r> {
-    id: &'r str,
+    lost: Lost<'r>,
     /// The first citation.
     citing: Citing,
-    /// Files that may supersede it, but have a mistake.
-    perhaps_by: &'r [FilePath],
 }
 
 /// An ID without a record, and the first place that has it.
@@ -118,16 +116,16 @@ pub fn find<'r>(
     question: &Question,
 ) -> Result<Context<'r>, String> {
     let mut found = Found::default();
-    let mut unreadable = Vec::new();
-    let mut patterns = Matcher::new(records, |record, problem| {
-        if question.all || record.group != Group::Retired {
-            unreadable.push(Unreadable {
-                file: &record.file,
-                id: Some(&record.id),
-                problem,
-            });
-        }
-    })?;
+    let is_wanted = |own: &&Record| question.all || own.group != Group::Retired;
+    let unreadable = records.all().iter().filter(is_wanted).filter_map(|own| {
+        Some(Unreadable {
+            file: &own.file,
+            id: Some(&own.id),
+            problem: own.problem_in_paths()?,
+        })
+    });
+    let mut unreadable: Vec<_> = unreadable.collect();
+    let mut patterns = Matcher::new(records)?;
     // Whether each file was named, rather than found in a folder or by Git.
     let mut files: BTreeMap<FilePath, bool> = BTreeMap::new();
     let mut named = Vec::new();
@@ -247,6 +245,24 @@ pub fn find<'r>(
         missing_paths,
         gaps,
     })
+}
+
+/// Finds the open and active records that a question about the whole repository does
+/// not lead to: those without `paths`, if no file that Git lists cites them or one that
+/// they replaced. Also gives a sentence about files that could not be searched, if any.
+pub fn unlinked<'r>(repo: &Repo, records: &'r Records) -> (Vec<&'r Record>, Option<String>) {
+    let all = records.all().iter();
+    let mut alone: Vec<_> = all
+        .filter(|own| own.group != Group::Retired && own.paths.is_empty())
+        .collect();
+    if alone.is_empty() {
+        return (alone, None);
+    }
+    let files = repo.files().iter().map(|file| (file.clone(), false));
+    let mut found = Found::default();
+    let gap = search(repo, records, &files.collect(), &mut found);
+    alone.retain(|own| !found.applying.contains_key(&own.file));
+    (alone, gap)
 }
 
 /// The path of what was asked about, as JSON gives it.
@@ -468,13 +484,12 @@ fn search<'r>(
             for record in &newer.known {
                 found.cite(record, citing(Some(citation.id.clone())));
             }
-            for record in &newer.unknown {
-                if unreplaced.insert(&*record.id) {
-                    let is_other = record.id != citation.id;
+            for lost in &newer.unknown {
+                if unreplaced.insert(&*lost.record.id) {
+                    let is_other = lost.record.id != citation.id;
                     found.unreplaced.push(Unreplaced {
-                        id: &record.id,
+                        lost: lost.clone(),
                         citing: citing(is_other.then(|| citation.id.clone())),
-                        perhaps_by: records.may_replace(&record.id),
                     });
                 }
             }
@@ -513,43 +528,19 @@ struct Matcher<'r> {
 const ANY_NAME: &str = "\0";
 
 impl<'r> Matcher<'r> {
-    /// Calls `invalid` with each record that has a pattern which cannot be used, and
-    /// what is wrong with it.
-    fn new(
-        records: &'r Records,
-        mut invalid: impl FnMut(&'r Record, Problem),
-    ) -> Result<Self, String> {
+    /// Takes every pattern that is valid.
+    fn new(records: &'r Records) -> Result<Self, String> {
         let mut texts: BTreeMap<&str, Vec<&Record>> = BTreeMap::new();
         for record in records.all() {
-            let mut problems = Vec::new();
-            for pattern in &record.paths {
-                match patterns::check(&pattern.text) {
-                    Ok(()) => {
-                        let owners = texts.entry(&pattern.text).or_default();
-                        if !owners
-                            .last()
-                            .is_some_and(|last| std::ptr::eq(*last, record))
-                        {
-                            owners.push(record);
-                        }
-                    }
-                    Err(mistake) => problems.push((pattern, mistake)),
+            let all = record.paths.iter().map(|own| &*own.text);
+            for pattern in all.filter(|own| patterns::check(own).is_ok()) {
+                let owners = texts.entry(pattern).or_default();
+                if !owners
+                    .last()
+                    .is_some_and(|last| std::ptr::eq(*last, record))
+                {
+                    owners.push(record);
                 }
-            }
-            if let Some((pattern, mistake)) = problems.first() {
-                let problem = Problem {
-                    message: format!(
-                        "{}:{}: \"{}\" in `paths` {}",
-                        record.file,
-                        pattern.line,
-                        excerpt(&pattern.text),
-                        printable(mistake.problem),
-                    ),
-                    next_step: printable(&mistake.next_step),
-                    line: Some(pattern.line),
-                    more: problems.len() - 1,
-                };
-                invalid(record, problem);
             }
         }
         let texts: Vec<_> = texts.into_iter().collect();
@@ -618,16 +609,15 @@ impl Applying<'_> {
     /// comes first.
     fn order(&self) -> impl Ord {
         let record = self.record;
-        let (prefix, number) = record.id.split_once('-').unwrap_or_default();
-        let number = number.trim_start_matches('0');
         (
             record.group,
             self.citations.is_empty(),
             Reverse(self.patterns.first().map(|&(specificity, _)| specificity)),
             // Nothing is less than any date.
             Reverse(record.date.as_deref()),
-            Reverse((number.len(), number)),
-            prefix,
+            Reverse(record.number()),
+            // Now this compares the prefixes.
+            &record.id,
             &record.file,
         )
     }

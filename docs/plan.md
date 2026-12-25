@@ -85,7 +85,7 @@ Tests with a time bound must leave room for the Intel macOS runner, where file s
 
 ## Part 4: `show` and `status`
 
-**Status**: todo
+**Status**: in progress. Built, on branch `phase-2-part-4`, in review (attempt 1 of 3)
 
 **Goal**: read records by ID, and see the state of the repository on one screen.
 
@@ -106,7 +106,7 @@ Tests with a time bound must leave room for the Intel macOS runner, where file s
 
 ## Part 5: `new` and `renumber`
 
-**Status**: todo
+**Status**: in progress. Built, on branch `phase-2-part-5`, in review (attempt 1 of 3)
 
 **Goal**: agents never have to choose an ID or remember the format. These are the first commands that write.
 
@@ -127,7 +127,7 @@ Tests with a time bound must leave room for the Intel macOS runner, where file s
 
 ## Part 6: measure, document and release v0.2.0
 
-**Status**: todo
+**Status**: in progress. Release notes and the status `accepted` for edge cases are built on branch `phase-2-part-6`
 
 **Goal**: v0.2.0 is out.
 

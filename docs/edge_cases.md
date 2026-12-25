@@ -118,7 +118,7 @@ Numbers in brackets are parts of phase 2 in `docs/plan.md`.
 
 ## Context
 
-- **E-094. A record with no `paths` that no file cites.** `context` never finds it, and does not say so. `status` could count them. Not handled (4).
+- **E-094. A record with no `paths` that no file cites.** `context .` does not find it, so `status` counts and names it. Handled: `records_that_nothing_leads_to_are_counted`.
 - **E-095. Text in a record that imitates Loadline's output.** It is indented, and nothing else is (D-030). Handled: `text_of_a_record_cannot_be_taken_for_anything_else`.
 - **E-096. Files marked with `git update-index --assume-unchanged` or `--skip-worktree`.** Git does not compare them, so a sentence names them. Handled: `files_that_git_was_told_not_to_compare_are_named`.
 - **E-097. A shallow clone, or a branch that shares no commit with the default one.** More files are listed than changed, and a sentence says so. Handled: `a_shallow_clone_without_the_shared_commit_says_so`.
@@ -135,3 +135,6 @@ Numbers in brackets are parts of phase 2 in `docs/plan.md`.
 - **E-108. Hundreds of records with hundreds of patterns each that start with `**/`.** `check` and `context` take minutes. Not handled, low priority.
 - **E-109. A file marked `--skip-worktree` by hand and then deleted.** `context` says that a sparse checkout left it out, and the advice does not bring it back. Not handled, low priority.
 - **E-110. A folder of records that is a symlink.** Its files are not listed by Git under that path, so `context` says that it found none. Not handled, low priority.
+- **E-111. Records that all supersede each other.** Memory stays small, but time grows with the cube of their number: `context` takes 4 seconds for 1,000 and 40 for 2,000. Handled for output and memory: `records_that_supersede_each_other_do_not_fill_the_output`. Not handled for time, no plan to.
+- **E-112. Fields that Loadline does not know, such as `severity: critical` in a bug.** `show` and `context` do not print them. Not handled, phase 4 will show whether they are missed.
+- **E-113. `show` of an ID that only a symlink's name has.** Says that the file is no record, but not where the link leads. Not handled, low priority.
