@@ -13,6 +13,7 @@ use std::path::Path;
 use crate::check::{self, Report};
 use crate::config::{self, BASELINE_FILE, Baseline, Config, FILE as CONFIG_FILE, Growth, line_for};
 use crate::findings::{Finding, Findings, Kind, Severity};
+use crate::hook;
 use crate::imports::Imports;
 use crate::measure::{self, Measured};
 use crate::records::Records;
@@ -40,6 +41,15 @@ pub struct Setup {
     expected: Report,
     /// Whether Git ignores some of the files, which `output` says.
     has_ignored: bool,
+    /// Only if a hook was asked for.
+    hook: Option<Hook>,
+}
+
+struct Hook {
+    /// Whether to create it, or why that is not possible.
+    is_new: Result<bool, String>,
+    /// What to say if there is no hook in the end.
+    output_without: String,
 }
 
 /// A file to write.
@@ -70,7 +80,12 @@ struct Notes {
 
 /// Works out what `init` does here, and writes nothing. The error is safe to print, and is
 /// the one that `Setup::write` would give, as far as anybody can tell before.
-pub fn plan(repo: &Repo, config: &Config, records: &Records) -> Result<Setup, String> {
+pub fn plan(
+    repo: &Repo,
+    config: &Config,
+    records: &Records,
+    with_hook: bool,
+) -> Result<Setup, String> {
     for name in [AGENTS_FILE, CLAUDE_FILE, CONFIG_FILE, BASELINE_FILE] {
         check_name(repo, name)?;
     }
@@ -144,10 +159,23 @@ pub fn plan(repo: &Repo, config: &Config, records: &Records) -> Result<Setup, St
     if after.config.record_limit().is_none() {
         notes.steps.extend(table::steps(&after, &unknown)?);
     }
-    let output = describe(repo, &files, notes);
+    let mut output = describe(repo, &files, &notes);
+    let hook = with_hook.then(|| {
+        let is_new = hook::plan(repo).map(|own| {
+            notes.done.extend(own.done);
+            notes.steps.extend(own.step);
+            own.is_new
+        });
+        let with_hook = describe(repo, &files, &notes);
+        Hook {
+            is_new,
+            output_without: std::mem::replace(&mut output, with_hook),
+        }
+    });
     Ok(Setup {
         files,
         output,
+        hook,
         expected: after.report,
         has_ignored: ignored,
     })
@@ -155,27 +183,69 @@ pub fn plan(repo: &Repo, config: &Config, records: &Records) -> Result<Setup, St
 
 impl Setup {
     /// Says what `write` would do.
-    pub fn preview(self) -> Written {
-        let output = if self.files.is_empty() {
-            self.output
-        } else {
+    pub fn preview(self) -> Result<Written, String> {
+        const NOTHING: &str = "Nothing was written, because of --dry-run.";
+        let command = match &self.hook {
+            Some(Hook {
+                is_new: Err(reason),
+                output_without,
+            }) => {
+                return Err(format!(
+                    "the pre-commit hook could not be installed. {reason}\n\n{NOTHING} This is what \
+                     `loadline init` would say:\n\n{output_without}"
+                ));
+            }
+            Some(_) => "loadline init --hook",
+            None => "loadline init",
+        };
+        let output = if self.is_changing() {
             format!(
-                "Nothing was written, because of --dry-run. This is what `loadline init` would \
-                 say:\n\n{}",
+                "{NOTHING} This is what `{command}` would say:\n\n{}",
                 self.output
             )
+        } else {
+            self.output
         };
-        Written {
+        Ok(Written {
             output,
             notes: Vec::new(),
             is_changed: false,
-        }
+        })
     }
 
-    /// Writes every file, or none. The error is safe to print.
+    /// Writes every file, or none, and then the hook. The error is safe to print.
     pub fn write(self, repo: &Repo) -> Result<Written, String> {
+        let is_changed = self.is_changing();
+        let notes: Vec<_> = self.write_files(repo)?.into_iter().collect();
+        if let Some(hook) = self.hook {
+            let installed = hook
+                .is_new
+                .and_then(|is_new| if is_new { hook::install(repo) } else { Ok(()) });
+            installed.map_err(|reason| {
+                let rest = [&[hook.output_without], &notes[..]].concat();
+                format!(
+                    "the pre-commit hook could not be installed. {reason}\n\nEverything else is \
+                     done. This is what `loadline init` says:\n\n{}",
+                    rest.join("\n")
+                )
+            })?;
+        }
+        Ok(Written {
+            output: self.output,
+            notes,
+            is_changed,
+        })
+    }
+
+    fn is_changing(&self) -> bool {
+        let hook = self.hook.as_ref();
+        !self.files.is_empty() || hook.is_some_and(|own| own.is_new == Ok(true))
+    }
+
+    /// Returns what `check` finds that nobody expected.
+    fn write_files(&self, repo: &Repo) -> Result<Option<String>, String> {
         if self.files.is_empty() {
-            return Ok(self.preview());
+            return Ok(None);
         }
         let changes: Vec<_> = self.files.iter().map(NewFile::change).collect();
         repo.write(&changes)?;
@@ -189,12 +259,11 @@ impl Setup {
         let written = name_files(&self.files);
         let was = if self.files.len() == 1 { "was" } else { "were" };
         let written = format!("{written} {was}");
-        let surprise = writing::explain_rest_after(&self.expected, written, is_known);
-        Ok(Written {
-            output: self.output,
-            notes: surprise.into_iter().collect(),
-            is_changed: true,
-        })
+        Ok(writing::explain_rest_after(
+            &self.expected,
+            written,
+            is_known,
+        ))
     }
 }
 
@@ -691,14 +760,14 @@ fn name_files(files: &[NewFile]) -> String {
     }
 }
 
-fn describe(repo: &Repo, files: &[NewFile], notes: Notes) -> String {
-    let Notes { done, mut steps } = notes;
+fn describe(repo: &Repo, files: &[NewFile], notes: &Notes) -> String {
+    let mut steps = notes.steps.clone();
     let mut text = if files.is_empty() {
         "Loadline is set up here already, and there was nothing to write.".to_owned()
     } else {
         "Loadline is set up here:".to_owned()
     };
-    for own in done {
+    for own in &notes.done {
         let _ = write!(text, "\n- {own}");
     }
     if files.is_empty() && steps.is_empty() {
