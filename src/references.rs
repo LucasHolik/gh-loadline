@@ -346,7 +346,7 @@ fn check_patterns<'r>(repo: &Repo, records: &Records, targets: &Targets) -> Vec<
 
 /// Finds which of these patterns match a file. They must have passed
 /// `patterns::check`. Give them all at once, because this goes through every file.
-fn matched<'p>(
+pub fn matched<'p>(
     repo: &Repo,
     texts: impl Iterator<Item = &'p str>,
 ) -> Result<HashSet<&'p str>, String> {
@@ -393,7 +393,7 @@ fn link_to_folder<'r>(targets: &Targets, file: &FilePath, pattern: &Text) -> Opt
         return None;
     };
     let problem = "is a symlink to a folder, and matches none of the files in it.";
-    let next_step = format!("Write \"{}\" instead.", inside(&folder, "**"));
+    let next_step = format!("Write \"{}\" instead.", patterns::join(&folder, "**"));
     let kind = Kind::PatternMatchesNothing;
     let finding = about_pattern(kind, file, pattern, problem, &next_step);
     Some(Found::Finding(finding))
@@ -428,7 +428,7 @@ fn unmatched<'r>(targets: &Targets, file: &FilePath, pattern: &Text) -> Found<'r
             if !rest.is_empty() {
                 // Git can only say whether it ignores a path, not a pattern.
                 let example = rest.replace("**", "*").replace('*', "x");
-                missing.push(Missing::new(&inside(start, &example)));
+                missing.push(Missing::new(&patterns::join(start, &example)));
             }
             return Found::Pattern {
                 file: file.clone(),
@@ -445,19 +445,11 @@ fn unmatched<'r>(targets: &Targets, file: &FilePath, pattern: &Text) -> Found<'r
 /// nothing for a pattern without a wildcard. A folder needs one for its files.
 fn corrected(targets: &Targets, path: &str, rest: &str) -> String {
     match targets.at(path, true) {
-        Target::Folder(folder) => inside(&folder, if rest.is_empty() { "**" } else { rest }),
-        _ => inside(path, rest),
+        Target::Folder(folder) => {
+            patterns::join(&folder, if rest.is_empty() { "**" } else { rest })
+        }
+        _ => patterns::join(path, rest),
     }
-}
-
-/// Joins a folder, which may be the top, to what is in it.
-fn inside(folder: &str, rest: &str) -> String {
-    let slash = if folder.is_empty() || rest.is_empty() {
-        ""
-    } else {
-        "/"
-    };
-    format!("{folder}{slash}{rest}")
 }
 
 impl Found<'_> {

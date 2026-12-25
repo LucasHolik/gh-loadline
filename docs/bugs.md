@@ -2,7 +2,19 @@
 
 ## Open
 
-None.
+### B-004. `context` does not pass on Git's warnings
+
+- **Steps**: make `a/.gitignore` a symlink to `.gitignore`, so that Git warns while it lists files. `check`, `show` and `status` say so. `loadline context .` does not, although a record or a file may be missing because of it.
+- **Severity**: low.
+- **Location**: `src/context.rs`, `gaps`.
+- **Status**: open.
+
+### B-005. `new` says that there is nothing to do about a mention that `check` already fails on
+
+- **Steps**: D-001 cites D-050, which no record has, so `check` fails. `loadline new decision x` gives out D-051 and says that the mention of D-050 is probably an entry of a log, and that there is nothing to do.
+- **Severity**: low.
+- **Location**: `src/new.rs`, which only looks at new findings.
+- **Status**: open.
 
 ## Fixed
 

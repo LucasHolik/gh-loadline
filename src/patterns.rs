@@ -189,6 +189,16 @@ pub fn split(pattern: &str) -> (&str, &str) {
     }
 }
 
+/// Joins a folder, which may be the top, to what is in it, which may be nothing.
+pub fn join(folder: &str, rest: &str) -> String {
+    let slash = if folder.is_empty() || rest.is_empty() {
+        ""
+    } else {
+        "/"
+    };
+    format!("{folder}{slash}{rest}")
+}
+
 /// What is wrong with a pattern. The problem continues a sentence that starts with
 /// the pattern. Neither is safe to print.
 #[derive(Debug, PartialEq)]
