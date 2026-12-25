@@ -94,7 +94,9 @@ mod tests {
         assert_eq!(planned.read("./a.md").unwrap(), b"new");
         assert_eq!(planned.read("b.md").unwrap(), b"created");
         assert_eq!(planned.size("b.md").unwrap(), 7);
-        assert_eq!(planned.locate("x/../b.md").ok(), None);
+        // Through a folder that is not there, it is found where a real file is: on Windows.
+        let on_disk = repo.locate("x/../a.md").is_ok();
+        assert_eq!(planned.locate("x/../b.md").is_ok(), on_disk);
         assert_eq!(planned.files(), [a.clone(), b]);
         assert_eq!(repo.read("a.md").unwrap(), b"old");
         assert!(matches!(repo.read("b.md"), Err(ReadError::Missing)));
