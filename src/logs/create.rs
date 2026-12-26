@@ -9,6 +9,7 @@ use super::{Draft, Log};
 use crate::check;
 use crate::citations::ids_in;
 use crate::config::{BASELINE_FILE, Config};
+use crate::entry;
 use crate::findings::{Finding, Kind};
 use crate::measure::Measured;
 use crate::records::{Records, SUPERSEDED};
@@ -277,6 +278,14 @@ impl Log {
     /// What to do with the log.
     fn explain_log(&self, needs_init: bool) -> String {
         let name = self.path.as_ref().file_name().unwrap_or_default();
+        if entry::is_entry(&self.path) || name.eq_ignore_ascii_case("README.md") {
+            return format!(
+                "Look at the records, then remove the entries that they came from, and nothing \
+                 else, from {}. It has not changed, so their IDs are in two places until then. \
+                 Keep the file, because it is more than a log.",
+                self.path
+            );
+        }
         let find = how_to_find(&name.to_string_lossy());
         format!(
             "Look at the records, then delete {}. It has not changed, so its IDs are in two places \

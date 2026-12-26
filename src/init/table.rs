@@ -5,10 +5,10 @@
 use std::cmp::Reverse;
 use std::collections::HashSet;
 
-use super::View;
+use super::{View, sizes};
 use crate::check::Report;
 use crate::citations::{Citations, ids_in};
-use crate::config::{Config, FILE as CONFIG_FILE};
+use crate::config::{BASELINE_FILE, Config, FILE as CONFIG_FILE};
 use crate::findings::{Finding, Findings, Kind, Severity};
 use crate::logs;
 use crate::records::Records;
@@ -158,11 +158,19 @@ pub fn steps(now: &View, unknown: &Unknown) -> Result<Vec<String>, String> {
         });
         steps.push(format!(
             "Correct these IDs, which no record has{}, or put backticks around those that mean no \
-             record: {named}.",
+             record: {named}.{}",
             if logs.is_empty() {
                 ""
             } else {
                 " and no entry of the logs below"
+            },
+            if may_outgrow_baseline(now, &left)? {
+                format!(
+                    " A file in {BASELINE_FILE} may not grow, not even by backticks, so shorten \
+                     something else in it."
+                )
+            } else {
+                String::new()
             }
         ));
     }
@@ -192,6 +200,13 @@ pub fn steps(now: &View, unknown: &Unknown) -> Result<Vec<String>, String> {
         )
     });
     Ok(steps)
+}
+
+/// Whether a file that may not grow has one of these, or may load one that does.
+fn may_outgrow_baseline(now: &View, cited: &[&Cited]) -> Result<bool, String> {
+    let sizes = sizes(&now.repo)?;
+    let mut bound = sizes.iter().filter(|own| own.baseline.is_some());
+    Ok(bound.any(|own| own.imports > 0 || cited.iter().any(|cited| cited.path == own.path)))
 }
 
 fn explain_logs(logs: &[(&FilePath, Vec<String>)]) -> String {

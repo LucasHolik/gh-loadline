@@ -373,6 +373,36 @@ fn a_file_that_is_no_text_is_refused() {
     );
 }
 
+/// The first thing that anybody does with the file.
+#[test]
+fn the_example_in_the_config_works_without_its_comment_marks() {
+    let sandbox = Sandbox::new();
+    for agents in ["Ours.\n", "See D-404.\n"] {
+        let repo = repo_with(&sandbox, &[(AGENTS, agents), ("docs/plan.md", "Ours.\n")]);
+        set_up(&sandbox, &repo);
+        let old = read(&repo, CONFIG);
+        let lines = old.lines().map(|own| {
+            let bare = own.strip_prefix("# ").unwrap_or_default();
+            let is_example = bare.starts_with(['[', '"']);
+            if is_example { bare } else { own }.to_owned() + "\n"
+        });
+        let new: String = lines.collect();
+        assert_eq!(old.len() - new.len(), 4, "{new}");
+        assert_eq!(old.contains("\n[records]\n"), agents == "Ours.\n");
+        for more in ["", "[records]\n"] {
+            if more.is_empty() || !old.contains("\n[records]\n") {
+                write(&repo, CONFIG, new.clone() + more);
+                let run = run(&mut sandbox.loadline(&repo, &["check", "--json"]));
+                assert_has(
+                    &run.stdout,
+                    &["\"path\":\"docs/plan.md\"", "\"limit\":5000"],
+                );
+            }
+        }
+        fs::remove_dir_all(repo).unwrap();
+    }
+}
+
 #[test]
 fn a_mistake_in_the_config_stops_it() {
     let sandbox = Sandbox::new();
@@ -642,6 +672,24 @@ mod baseline {
         let size = tokens(&sandbox, &repo, CLAUDE);
         assert_eq!(entries(&repo), [(CLAUDE.to_owned(), size)]);
         assert_passes(&sandbox, &repo);
+    }
+
+    /// The block takes both files over, and neither was too long before.
+    #[test]
+    fn a_new_claude_file_has_room_for_a_block_that_takes_both_over() {
+        let sandbox = Sandbox::new();
+        let files = [
+            (AGENTS, &*text_of(3_900)),
+            (CONFIG, TABLE),
+            (BASELINE, "version = 1\n"),
+        ];
+        let repo = repo_with(&sandbox, &files);
+        assert_passes(&sandbox, &repo);
+        set_up_twice(&sandbox, &repo);
+        assert_passes(&sandbox, &repo);
+        let expected = [AGENTS, CLAUDE].map(|own| (own.to_owned(), tokens(&sandbox, &repo, own)));
+        assert!(expected[0].1 > 4_000);
+        assert_eq!(entries(&repo), expected);
     }
 
     /// Limits lower than Loadline's own text are met only by what it wrote itself, so they
@@ -946,6 +994,106 @@ mod records_table {
         assert_lacks(&assert_passes(&sandbox, &repo), &["warning", "note"]);
     }
 
+    /// A log is one wherever its IDs are cited first.
+    #[test]
+    fn a_log_is_named_if_all_of_its_ids_are_cited_elsewhere_first() {
+        let sandbox = Sandbox::new();
+        let files = [
+            (AGENTS, "Known bugs: B-001 and B-002 in docs/bugs.md.\n"),
+            (
+                "docs/bugs.md",
+                "## Open\n### B-001. A\n### B-002. B\n## Fixed\n### B-003. C\n",
+            ),
+            ("docs/decisions.md", "## Open\n### D-001. A\n\nSee D-002.\n"),
+            ("docs/archive.md", "## Closed\n### D-002. A\n"),
+            // It has the ID only as an example.
+            ("docs/style.md", "## Open\n### `D-009`: how to write one\n"),
+        ];
+        let repo = repo_with(&sandbox, &files);
+        let text = set_up(&sandbox, &repo);
+        let expected = "1. Turn these logs into records, because documents cite the IDs of their \
+                        entries. Each command shows what would become of one, and writes nothing \
+                        without `--write`:\n\n     loadline import docs/bugs.md (3 entries)\n     \
+                        loadline import docs/archive.md (1 entry)\n     loadline import \
+                        docs/decisions.md (1 entry)\n\n   Then run the first one with `--write`";
+        assert_has(&text, &[expected]);
+        assert_lacks(&text, &["Correct", "style.md"]);
+    }
+
+    /// Whoever corrects what is listed needs every place, and each only once.
+    #[test]
+    fn an_unknown_id_is_listed_once_for_each_document() {
+        let sandbox = Sandbox::new();
+        let record = "---\nid: D-001\ntitle: A\nstatus: accepted\n---\n\nText.\n";
+        let files = [
+            (AGENTS, "D-404.\n\nD-404, D-404 and [a](gone.md).\n"),
+            ("docs/a.md", "D-404\n"),
+            ("docs/decisions/D-001-a.md", record),
+        ];
+        let repo = repo_with(&sandbox, &files);
+        let text = set_up_twice(&sandbox, &repo);
+        let expected = [
+            "because documents cite D-404 that no record has, and `loadline check` would find 1 \
+             problem with it\n",
+            "1. Correct these IDs, which no record has, or put backticks around those that mean no \
+             record: D-404 (AGENTS.md:1 and 2 more times below), D-404 (docs/a.md:1).\n2. Correct \
+             this, on which `loadline check` fails once it looks at records:\n\n     error: \
+             AGENTS.md:3: the link to gone.md",
+        ];
+        assert_has(&text, &expected);
+        assert_eq!(text.matches("error: ").count(), 1, "{text}");
+        for path in [AGENTS, "docs/a.md"] {
+            let own = read(&repo, path).replace("D-404", "`D-404`");
+            write(&repo, path, own.replace("gone.md", "docs/a.md"));
+        }
+        add_table(&repo, &text);
+        assert_lacks(&assert_passes(&sandbox, &repo), &["warning"]);
+    }
+
+    /// Backticks make a file longer, which one in the baseline may not become, and neither may
+    /// what it loads.
+    #[test]
+    fn a_file_in_the_baseline_must_not_grow_by_backticks() {
+        let sandbox = Sandbox::new();
+        let long = text_of(5_000);
+        for (agents, other, is_named) in [
+            ("D-404\n\n", "Ours.\n", true),
+            ("@docs/a.md\n\n", "D-404\n", true),
+            ("Ours.\n\n", "D-404\n", false),
+        ] {
+            let agents = agents.to_owned() + &long;
+            // So that no CLAUDE.md with an import is created.
+            let files = [
+                (AGENTS, &*agents),
+                ("docs/a.md", other),
+                ("a/AGENTS.md", "Ours.\n"),
+            ];
+            let repo = repo_with(&sandbox, &files);
+            let text = set_up_twice(&sandbox, &repo);
+            let expected = "A file in loadline-baseline.toml may not grow, not even by backticks, so \
+                            shorten something else in it.\n";
+            assert_eq!(text.contains(expected), is_named, "{text}");
+            fs::remove_dir_all(repo).unwrap();
+        }
+    }
+
+    /// A list that is cut short does not lead to the table.
+    #[test]
+    fn many_unknown_ids_are_corrected_in_several_runs() {
+        let sandbox = Sandbox::new();
+        let cited: String = (100..125).map(|own| format!("D-{own}\n")).collect();
+        let repo = repo_with(&sandbox, &[(AGENTS, &cited)]);
+        let text = set_up_twice(&sandbox, &repo);
+        let expected = "D-119 (AGENTS.md:20) and 5 more.\n2. Run `loadline init` again, and do what \
+                        it says. It names the rest of these IDs.\n3. Run `loadline check`";
+        assert_has(&text, &[expected]);
+        assert_lacks(&text, &["[records]\n"]);
+        let own = read(&repo, AGENTS);
+        write(&repo, AGENTS, own.replacen(&cited, "Ours.\n", 1));
+        add_table(&repo, &set_up(&sandbox, &repo));
+        assert_passes(&sandbox, &repo);
+    }
+
     /// `import` would refuse these, so naming them would lead nowhere.
     #[test]
     fn only_a_log_that_import_accepts_is_named() {
@@ -967,6 +1115,156 @@ mod records_table {
                  log.md:4).\n2. Turn this log into records",
             ],
         );
+    }
+}
+
+/// Does what the output says, one step after the other and to the letter, as somebody does
+/// who knows nothing else.
+mod steps {
+    use super::*;
+
+    /// A step that this does not know is a mistake in the test, or in the step.
+    #[track_caller]
+    fn follow(sandbox: &Sandbox, repo: &Path, output: &str, depth: usize) {
+        assert!(depth < 12, "it goes round in circles: {output}");
+        let (_, steps) = output.split_once("What to do next:\n").expect(output);
+        let steps = steps.split("\n\nIf you use Loadline as").next().unwrap();
+        let mut starts: Vec<_> = Vec::new();
+        for number in 1.. {
+            let start = format!("{number}. ");
+            let from = starts.last().map_or(0, |&(_, end)| end);
+            let is_first = steps[from..].starts_with(&start);
+            let place = steps[from..].find(&format!("\n{start}")).map(|own| own + 1);
+            let Some(place) = is_first.then_some(0).or(place) else {
+                break;
+            };
+            starts.push((from + place, from + place + start.len()));
+        }
+        for (index, &(_, start)) in starts.iter().enumerate() {
+            let end = starts.get(index + 1).map_or(steps.len(), |own| own.0);
+            follow_one(sandbox, repo, steps[start..end].trim_end(), depth);
+        }
+    }
+
+    #[track_caller]
+    fn follow_one(sandbox: &Sandbox, repo: &Path, step: &str, depth: usize) {
+        let edit = |path: &str, old: &str, new: &str| {
+            let text = read(repo, path);
+            assert!(text.contains(old), "{old:?} is not in {path}: {step}");
+            write(repo, path, text.replace(old, new));
+        };
+        if step.starts_with("Correct these IDs") {
+            let (_, places) = step.split_once("no record: ").unwrap();
+            for own in places.trim_end_matches('.').split("), ") {
+                let (id, place) = own.split_once(" (").unwrap();
+                let path = place.split(':').next().unwrap();
+                edit(path, id, &format!("`{id}`"));
+                if step.contains("may not grow") && read(repo, path).contains("word") {
+                    write(repo, path, read(repo, path).replacen("word", "", 1));
+                }
+            }
+        } else if step.starts_with("Correct this, on which") {
+            for own in step.lines().filter_map(|own| own.split_once("error: ")) {
+                let (path, _) = own.1.split_once(':').expect(step);
+                let link = own.1.split_once("the link to ").expect(step).1;
+                let link = link.split(' ').next().unwrap();
+                // The folder of its records has the name of the log here.
+                let folder = link.trim_end_matches(".md");
+                edit(path, &format!("({link})"), &format!("({folder})"));
+            }
+        } else if step.starts_with("Turn th") {
+            let line = lines_after(step, "without `--write`:");
+            let command = line.split(" (").next().unwrap();
+            let args: Vec<_> = command.split(' ').skip(1).collect();
+            assert_eq!(run(&mut sandbox.loadline(repo, &args)).code, Some(0));
+            import(sandbox, repo, args[1], depth);
+        } else if step.starts_with("Look at the records, then delete ") {
+            let path = step.split(' ').nth(6).unwrap().trim_end_matches('.');
+            fs::remove_file(repo.join(path)).unwrap();
+        } else if step.starts_with("Run `loadline init`") {
+            follow(sandbox, repo, &set_up(sandbox, repo), depth + 1);
+        } else if step.starts_with("Claude Code reads ") {
+            let line = lines_after(step, "outside of code:");
+            let (_, path) = step.split_once("Add this line to ").unwrap();
+            let path = path.split([' ', ',']).next().unwrap();
+            write(repo, path, read(repo, path) + "\n" + &line);
+            if step.contains("more than allowed") {
+                let entry = lines_after(step, "for the same file:");
+                let name = entry.split(" = ").next().unwrap();
+                let old = read(repo, BASELINE);
+                let kept = old.lines().filter(|own| !own.starts_with(name));
+                let kept: Vec<_> = kept.collect();
+                let new = kept.join("\n") + "\n";
+                write(
+                    repo,
+                    BASELINE,
+                    new.replace("[files]\n", &format!("[files]\n{entry}")),
+                );
+            }
+        } else if step.starts_with("Add this line at the end of loadline.toml.") {
+            let line = lines_after(step, "citations and links:");
+            write(repo, CONFIG, read(repo, CONFIG) + &line);
+        } else if step.starts_with("Run `loadline check`") {
+            let run = check(sandbox, repo);
+            assert_eq!((run.code, &*run.stderr), (Some(0), ""), "{step}: {run:?}");
+        } else {
+            panic!("nobody knows how to do this: {step}");
+        }
+    }
+
+    #[track_caller]
+    fn import(sandbox: &Sandbox, repo: &Path, path: &str, depth: usize) {
+        let run = run(&mut sandbox.loadline(repo, &["import", path, "--write"]));
+        assert_eq!(run.code, Some(0), "{run:?}");
+        follow(sandbox, repo, &run.stdout, depth + 1);
+    }
+
+    /// The order of the commands must not matter, and neither must what is there already.
+    #[test]
+    fn whoever_follows_them_ends_with_a_check_that_passes() {
+        let sandbox = Sandbox::new();
+        let agents = "Known bugs: B-001 and B-002 in docs/bugs.md. Not D-404.\n";
+        let bugs = "## Open\n### B-001. A\n### B-002. B\n\nSee D-002.\n";
+        let long = format!("{agents}\n{}", text_of(5_000));
+        let record = format!("## Closed\n### D-001. A\n\n{}", text_of(1_600));
+        let one = [(AGENTS, agents), ("docs/bugs.md", bugs)];
+        let three = [
+            (AGENTS, long.as_str()),
+            (CLAUDE, "See [bugs](docs/bugs.md).\n"),
+            ("docs/bugs.md", bugs),
+            ("docs/decisions.md", record.as_str()),
+            ("docs/old.md", "## Closed\n### D-002. B\n\nSee D-001.\n"),
+        ];
+        let empty = Some("version = 1\n");
+        for (files, config, baseline) in [
+            (&one[..], None, None),
+            (&one, empty, None),
+            (&one, empty, empty),
+            (&three, None, None),
+            (&three, empty, None),
+        ] {
+            for first in ["init", "docs/bugs.md"] {
+                let repo = repo_with(&sandbox, files);
+                for (name, text) in [(CONFIG, config), (BASELINE, baseline)] {
+                    if let Some(text) = text {
+                        write(&repo, name, text);
+                    }
+                }
+                if first == "init" {
+                    follow(&sandbox, &repo, &set_up_twice(&sandbox, &repo), 0);
+                } else {
+                    import(&sandbox, &repo, first, 0);
+                }
+                assert_passes(&sandbox, &repo);
+                let table = read(&repo, CONFIG).matches("\n[records]\n").count();
+                assert_eq!(table, 1, "{first}, {config:?}");
+                assert!(!repo.join("docs/bugs.md").exists());
+                // Of three logs, `init` names the others too.
+                assert_eq!(repo.join("docs/decisions").exists(), files.len() > 2);
+                assert_eq!(set_up(&sandbox, &repo), format!("{NOTHING}\n"));
+                fs::remove_dir_all(repo).unwrap();
+            }
+        }
     }
 }
 
@@ -996,6 +1294,40 @@ mod claude {
             write(&repo, path, read(&repo, path) + "\n" + line);
             assert_passes(&sandbox, &repo);
             assert_eq!(set_up(&sandbox, &repo), format!("{NOTHING}\n"));
+            fs::remove_dir_all(repo).unwrap();
+        }
+    }
+
+    /// What people change on the way belongs in the same commit, but not what is their own.
+    #[test]
+    fn what_a_step_has_people_edit_is_to_be_committed() {
+        let sandbox = Sandbox::new();
+        let others = "AGENTS.md, loadline-baseline.toml and loadline.toml";
+        let all = "AGENTS.md, CLAUDE.md, loadline-baseline.toml and loadline.toml";
+        for (path, text, expected) in [
+            (CLAUDE, "Ours.\n", format!("{all}.\n")),
+            (
+                CLAUDE,
+                "D-404\n",
+                format!("{all}, and what else you changed.\n"),
+            ),
+            (PERSONAL, "Mine.\n", format!("{others}.\n")),
+        ] {
+            // Because of the second one, no CLAUDE.md is created.
+            let repo = repo_with(&sandbox, &[(path, text), ("a/AGENTS.md", "Ours.\n")]);
+            let text = set_up(&sandbox, &repo);
+            assert_has(
+                &text,
+                &[&format!("Run `loadline check`, and commit {expected}")],
+            );
+            // A second run says what is left.
+            let expected = if path == CLAUDE {
+                ", and commit CLAUDE.md"
+            } else {
+                ".\n"
+            };
+            let text = set_up(&sandbox, &repo);
+            assert_has(&text, &[&format!("Run `loadline check`{expected}")]);
             fs::remove_dir_all(repo).unwrap();
         }
     }
@@ -1109,8 +1441,8 @@ mod claude {
                  itself, so it does not see the block."
             );
             let expected = [
-                "it reads every AGENTS.md, from version 2.1.277 on, for everybody who has no \
-                 CLAUDE.local.md\n",
+                "Without one, version 2.1.277 and later read every AGENTS.md, except for people \
+                 with a CLAUDE.local.md of their own\n",
                 &step,
                 "It then still does not read any other, such as a/AGENTS.md.",
             ];
@@ -1120,6 +1452,34 @@ mod claude {
             write(&repo, path, format!("Mine.\n\n{line}"));
             assert_passes(&sandbox, &repo);
             assert_eq!(set_up(&sandbox, &repo), format!("{NOTHING}\n"));
+            fs::remove_dir_all(repo).unwrap();
+        }
+    }
+
+    /// Of two files that only one person has, either is enough, whichever comes first.
+    #[test]
+    fn one_personal_file_that_loads_it_is_enough() {
+        let sandbox = Sandbox::new();
+        let files = [
+            (".claude/CLAUDE.md", "@../AGENTS.md\n"),
+            (PERSONAL, "@AGENTS.md\n"),
+        ];
+        for loads in files {
+            let own = files.map(|file| {
+                if file == loads {
+                    file
+                } else {
+                    (file.0, "Mine.\n")
+                }
+            });
+            // Because of the last one, no CLAUDE.md is created.
+            let more = [
+                (".gitignore", ".claude\n*.local.md\n"),
+                ("a/AGENTS.md", "Ours.\n"),
+            ];
+            let repo = repo_with(&sandbox, &[own, more].concat());
+            let text = set_up_twice(&sandbox, &repo);
+            assert_lacks(&text, &["Claude Code reads that"]);
             fs::remove_dir_all(repo).unwrap();
         }
     }
@@ -1332,7 +1692,7 @@ mod links {
         files: &[(&str, &str)],
         is_real: bool,
     ) -> PathBuf {
-        let repo = sandbox.repo(format!("{name}-{is_real}"));
+        let repo = sandbox.repo(format!("{}-{is_real}", name.replace('/', "-")));
         for (path, contents) in files {
             write(&repo, path, contents);
         }
@@ -1393,6 +1753,51 @@ mod links {
             assert_passes(&sandbox, &repo);
             let size = tokens(&sandbox, &repo, AGENTS);
             assert_eq!(entries(&repo), [(CLAUDE.to_owned(), size)]);
+        }
+    }
+
+    /// An import starts in the folder of the file itself, not in that of a link to it (D-015).
+    #[test]
+    fn the_line_to_add_is_right_for_the_real_file() {
+        let sandbox = Sandbox::new();
+        let long = text_of(3_900);
+        for &is_real in kinds() {
+            for (link, target, file, line) in [
+                (
+                    CLAUDE,
+                    ".claude/CLAUDE.md",
+                    ".claude/CLAUDE.md",
+                    "@../AGENTS.md\n",
+                ),
+                (
+                    "CLAUDE.local.md",
+                    "docs/c.md",
+                    "docs/c.md",
+                    "@../AGENTS.md\n",
+                ),
+                (
+                    ".claude/CLAUDE.md",
+                    "../docs/ai/c.md",
+                    "docs/ai/c.md",
+                    "@../../AGENTS.md\n",
+                ),
+                (".claude/CLAUDE.md", "../c.md", "c.md", "@AGENTS.md\n"),
+            ] {
+                // Because of the second one, no CLAUDE.md is created.
+                let files = [(file, &*long), ("a/AGENTS.md", "Ours.\n")];
+                let repo = repo_with_link(&sandbox, link, target, &files, is_real);
+                let text = set_up_twice(&sandbox, &repo);
+                let expected = format!("line to {file} (which {link} leads to), outside of code:");
+                assert_has(&text, &[&expected]);
+                assert_eq!(lines_after(&text, "outside of code:"), line);
+                // The size with the line is right only if the line is.
+                let is_shared = link != "CLAUDE.local.md";
+                assert_eq!(text.contains("more than allowed"), is_shared, "{text}");
+                write(&repo, file, line.to_owned() + &long);
+                let text = set_up(&sandbox, &repo);
+                assert_lacks(&text, &["does not see the block"]);
+                fs::remove_dir_all(repo).unwrap();
+            }
         }
     }
 

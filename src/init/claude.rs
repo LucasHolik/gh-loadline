@@ -38,9 +38,9 @@ pub fn create(repo: &Repo, notes: &mut Notes) -> Option<NewFile> {
         // Only the first run has something to say about it.
         if !notes.done.is_empty() {
             notes.done.push(format!(
-                "{FILE}: not created, although there is none, because with one Claude Code would \
-                 no longer read {other}. Without one, it reads every {AGENTS_FILE}, from version \
-                 2.1.277 on, for everybody who has no {PERSONAL_FILE}"
+                "{FILE}: not created, because with one Claude Code would no longer read {other}. \
+                 Without one, version 2.1.277 and later read every {AGENTS_FILE}, except for people \
+                 with a {PERSONAL_FILE} of their own"
             ));
         }
         return None;
@@ -55,29 +55,32 @@ pub fn create(repo: &Repo, notes: &mut Notes) -> Option<NewFile> {
 
 /// Says what to do if Claude Code does not read the block, given the repository with all
 /// that this run writes.
-pub fn explain(repo: &Repo) -> Result<Option<String>, String> {
+pub fn explain(repo: &Repo, notes: &mut Notes) -> Result<(), String> {
     let Some((own, is_personal)) = find_in_the_way(repo) else {
-        return Ok(None);
+        return Ok(());
     };
     let name = own.name;
     let real = match &own.real {
         Ok(real) => real,
         Err(error) => {
             let (reason, next_step) = error.explain();
-            return Ok(Some(format!(
+            notes.steps.push(format!(
                 "{name} cannot be read: {reason}. So Claude Code may not see the block in \
                  {AGENTS_FILE}. {next_step}"
-            )));
+            ));
+            return Ok(());
         }
     };
     let line = import_from(real);
     let file = name_real(name, real);
     if !is_personal {
-        return Ok(Some(format!(
+        notes.edited.push(real.clone());
+        notes.steps.push(format!(
             "Claude Code reads {name}, and then no {AGENTS_FILE} that this does not import, so it \
              does not see the block. Add this line to {file}, outside of code:\n\n     {line}\n{}",
             explain_growth(repo, real, &line)?
-        )));
+        ));
+        return Ok(());
     }
     let mut step = format!(
         "For whoever has {name}, Claude Code reads that, and then no {AGENTS_FILE} by itself, so \
@@ -91,7 +94,8 @@ pub fn explain(repo: &Repo) -> Result<Option<String>, String> {
              that person sets Project instructions to `claude-md-and-agents-md` in its `/config`.\n"
         );
     }
-    Ok(Some(step))
+    notes.steps.push(step);
+    Ok(())
 }
 
 /// The file because of which Claude Code does not read the block, and whether only one
