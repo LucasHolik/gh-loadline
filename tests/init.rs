@@ -240,6 +240,51 @@ fn the_block_is_small_and_gives_no_finding() {
     assert_eq!(run(&mut sandbox.loadline(&repo, &args)).code, Some(0));
 }
 
+/// Whoever pastes it only fills in the two names.
+#[test]
+fn the_command_of_the_block_records_a_decision_that_is_made() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    set_up(&sandbox, &repo);
+    let block = read(&repo, AGENTS);
+    let command = command_in(&block, "loadline new decision");
+    let command = command
+        .replace("<title>", "Use X")
+        .replace("<file>", AGENTS);
+    // Every second part is between quotes.
+    let parts = command.split('"').enumerate();
+    let args: Vec<_> = parts
+        .flat_map(|(index, own)| match index % 2 {
+            0 => own.split_whitespace().collect(),
+            _ => vec![own],
+        })
+        .collect();
+    assert_eq!(args[0], "loadline");
+    let made = run(&mut sandbox.loadline(&repo, &args[1..]));
+    assert_eq!((made.code, &*made.stderr), (Some(0), ""), "{made:?}");
+    let record = read(&repo, made.stdout.trim_end());
+    let expected = ["title: Use X\nstatus: accepted\n", "  - AGENTS.md\n"];
+    assert_has(&record, &expected);
+    // The other two, as it says.
+    assert_has(&block, &["`bug`", "`edge-case`", "without `--status`"]);
+    for kind in ["bug", "edge-case"] {
+        let made = run(&mut sandbox.loadline(&repo, &["new", kind, "A", "--path", AGENTS]));
+        assert_eq!((made.code, &*made.stderr), (Some(0), ""), "{made:?}");
+        assert_has(&read(&repo, made.stdout.trim_end()), &["status: open\n"]);
+    }
+    assert_passes(&sandbox, &repo);
+    // Where a decision has other statuses, the answer names them.
+    let own = "version = 1\n[records.decision]\nopen = [\"open\"]\nactive = [\"ruled\"]\n\
+               retired = [\"superseded\"]\n";
+    let own = [(CONFIG, own)];
+    let other = Sandbox::new();
+    let repo = repo_with(&other, &own);
+    let refused = run(&mut other.loadline(&repo, &args[1..]));
+    let expected = "`accepted` is not a status of the type `decision`. It has `open`, `ruled`";
+    assert_eq!(refused.code, Some(2), "{refused:?}");
+    assert_has(&refused.stderr, &[expected]);
+}
+
 #[test]
 fn a_repository_with_everything_stays_as_it_is() {
     let sandbox = Sandbox::new();

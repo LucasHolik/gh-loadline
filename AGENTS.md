@@ -84,7 +84,7 @@ Only `README.md`, `AGENTS.md`, `CLAUDE.md` and `ARCHITECTURE.md` live in the roo
 | `docs/decisions/`, `docs/bugs/`, `docs/edge-cases/` | Records, one file each. The `_template.md` beside them says what belongs in one. |
 
 - **Parts** are one coherent change, reviewable as a single diff. Each has: Goal, Changes (files and interfaces), Tests, Acceptance criteria, Existing tests affected, and Status (`todo`, `in progress`, `done`).
-- **Records**: give each open or active one `paths`, as exact as they can be, because `context` finds it by them. Close an open decision before building anything that depends on it, and never rewrite an accepted one: use `new` with `--supersedes`. One already made needs `--status accepted`. Bugs outside the current part are recorded, not fixed on the spot.
+- **Records**: give each open or active one `paths`, as exact as they can be, because `context` finds it by them. Close an open decision before building anything that depends on it, and never rewrite an accepted one: use `new` with `--supersedes`. Bugs outside the current part are recorded, not fixed on the spot.
 
 ## 6. Phase lifecycle
 
@@ -134,6 +134,6 @@ The command `loadline` keeps the documents that agents rely on here small, linke
 
 - Before you change code, run `loadline context <path>` for each file or folder. It prints the decisions, bugs and edge cases that apply there.
 - Before you commit, run `loadline check`, and correct what it reports.
-- To record a decision, bug or edge case, run `loadline new decision "<title>" --path "<file>"`, or `bug` or `edge-case`. Then write the text in the file that it prints.
+- To record a decision that is made, run `loadline new decision "<title>" --path "<file>" --status accepted`. For a bug or edge case, use `bug` or `edge-case`, without `--status`. Then write the text in the file that it prints.
 - If a file is too long, shorten it. Never raise a limit in loadline.toml or a number in loadline-baseline.toml unless a person agrees.
 <!-- loadline end -->

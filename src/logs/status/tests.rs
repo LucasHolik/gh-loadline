@@ -348,3 +348,72 @@ fn every_word_for_a_status_is_known() {
         assert_eq!(words("A", &format!("Text.\n{word}")), [word]);
     }
 }
+
+/// Where each starts does not matter, but it is one sentence, with a capital.
+#[test]
+fn a_sentence_that_denies_a_status_is_found_anywhere() {
+    let reader = Reader::new(&default_types());
+    let denied = |text: &str, from: usize| -> Vec<String> {
+        let found = reader.denied(text, |at| at >= from).into_iter();
+        found.map(|own| own.words).collect()
+    };
+    for (text, expected) in [
+        ("Not fixed", &["Not fixed"][..]),
+        (
+            "a.Not fixed. Not open yet. b",
+            &["Not fixed", "Not open yet"],
+        ),
+        (
+            "Not fixed (as in B-001). Not fixed",
+            &["Not fixed (as in B-001)", "Not fixed"],
+        ),
+        ("(Not fixed.) Not fixed.", &["Not fixed"]),
+        ("_Not_ **in\nprogress** at\nall", &["Not in progress at"]),
+        ("NOT FIXED", &["NOT FIXED"]),
+        (
+            "a. Not yet fixed. **Not** yet\nopen, b",
+            &["Not yet fixed", "Not yet open, b"],
+        ),
+        (
+            "Not yet\n\nfixed. Not yet: fixed. Not yet, but fixed. Not",
+            &[],
+        ),
+        (
+            "not yet fixed. Not currently fixed. Yet fixed. Not yet",
+            &[],
+        ),
+        ("not fixed. Nota fixed. aNot fixed. Not `fixed`", &[]),
+        ("Not yet. Not, fixed. Not\n- fixed. Not", &[]),
+    ] {
+        assert_eq!(denied(text, 0), expected, "{text}");
+        let text = text.replace('\n', "\r\n");
+        assert_eq!(denied(&text, 0), expected, "{text}");
+    }
+    assert_eq!(denied("Not open. Not fixed.", 1), ["Not fixed"]);
+    let long = format!("Not fixed {}", "ä".repeat(1_000));
+    let words = &denied(&long, 0)[0];
+    assert_eq!(words.chars().count(), LONGEST_WORDS + 1, "{words}");
+    // Whatever the entry gets, it says no more than that it is not this one.
+    for text in ["Not fixed", "Not yet fixed"] {
+        let found = reader.denied(text, |_| true);
+        assert!(!found[0].agrees_with("open") && !found[0].agrees_with("fixed"));
+    }
+}
+
+/// It takes a status back like "not" alone, so the rules for titles and lines have it too.
+#[test]
+fn not_yet_counts_like_not() {
+    assert_eq!(words("A (not yet fixed)", ""), ["not yet fixed"]);
+    assert_eq!(
+        words("A", "Text.\nNot yet fixed, but soon"),
+        ["Not yet fixed, but soon"]
+    );
+    assert_eq!(words("A", "Text.\nIt is not yet fixed"), [""; 0]);
+    for said in [
+        said("A (not yet fixed)", ""),
+        said("A", "Status: not yet fixed"),
+    ] {
+        assert_eq!(said.len(), 1);
+        assert!(!said[0].agrees_with("fixed"));
+    }
+}

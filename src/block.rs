@@ -16,7 +16,7 @@ The command `loadline` keeps the documents that agents rely on here small, linke
 
 - Before you change code, run `loadline context <path>` for each file or folder. It prints the decisions, bugs and edge cases that apply there.
 - Before you commit, run `loadline check`, and correct what it reports.
-- To record a decision, bug or edge case, run `loadline new decision \"<title>\" --path \"<file>\"`, or `bug` or `edge-case`. Then write the text in the file that it prints.
+- To record a decision that is made, run `loadline new decision \"<title>\" --path \"<file>\" --status accepted`. For a bug or edge case, use `bug` or `edge-case`, without `--status`. Then write the text in the file that it prints.
 - If a file is too long, shorten it. Never raise a limit in loadline.toml or a number in loadline-baseline.toml unless a person agrees.
 <!-- loadline end -->";
 

@@ -490,6 +490,8 @@ pub struct Outline {
     /// What has a syntax of its own, in order: tables, quotes, code and HTML. The
     /// words say where something in it is. What is inside another is left out.
     set_apart: Vec<(Range<usize>, &'static str)>,
+    /// Code and comments, in order, wherever they are.
+    unread: Vec<Range<usize>>,
 }
 
 pub struct Block {
@@ -556,6 +558,19 @@ impl Outline {
                 }
                 _ => None,
             };
+            match (&event, place) {
+                (Event::Code(_), _) | (_, Some("in code")) => found.unread.push(range.clone()),
+                // Its last line may go on with text, and with other comments.
+                (_, Some("in a comment")) => {
+                    let mut end = range.start;
+                    for part in text[range.clone()].split_inclusive("-->") {
+                        let start = part.find("<!--").map(|own| end + own);
+                        end += part.len();
+                        found.unread.extend(start.map(|own| own..end));
+                    }
+                }
+                _ => {}
+            }
             let last = found.set_apart.last().map_or(0, |(own, _)| own.end);
             let place = place.filter(|_| range.start >= last);
             found
@@ -665,6 +680,11 @@ impl Outline {
     pub fn is_in_fences(&self, line_start: usize) -> bool {
         let before = self.fenced.partition_point(|own| own.start < line_start);
         before > 0 && line_start < self.fenced[before - 1].end
+    }
+
+    /// Whether a place is in code or in a comment, whatever else that is in.
+    pub fn is_unread(&self, place: usize) -> bool {
+        holds(&self.unread, place)
     }
 
     /// Where a place is, such as `in a table`, if it is in something with a syntax of

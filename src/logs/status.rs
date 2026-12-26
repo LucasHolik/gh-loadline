@@ -82,6 +82,8 @@ const AFTER_LABEL: &str = ":：|·–—-=*_`)]";
 
 /// The longest part of a text that is kept to show what an entry says, in characters.
 const LONGEST_WORDS: usize = 80;
+/// How much of a sentence is read from its "Not" on, in bytes. More than is shown.
+const LONGEST_DENIAL: usize = 200;
 /// How much of a line is searched, in bytes.
 const MOST_SEARCHED: usize = 2_000;
 /// How far into a line something may be to be shown with all that comes before it.
@@ -216,6 +218,15 @@ impl Said {
         self.clear.is_some() && self.clear == letters(status)
     }
 
+    /// The part of the words that denies a status, if any does, as `denied` has it.
+    pub fn denial(&self) -> Option<&str> {
+        let mut starts = ["Not ", "NOT "]
+            .into_iter()
+            .filter_map(|own| self.words.find(own));
+        let start = starts.next()?;
+        Some(before_bracket(first_sentence(&self.words[start..])))
+    }
+
     /// Whether it is only the name of this status.
     pub fn is_only(&self, status: &str) -> bool {
         is_same(status, &self.value)
@@ -295,6 +306,48 @@ impl Reader {
         found
     }
 
+    /// Whatever in a text denies a status, as `Not handled, low priority` does, wherever that
+    /// is in a line. A "Not" with a capital starts a sentence, and few say that of anything
+    /// else. One counts only if it is at a place that is meant, given in bytes.
+    pub fn denied(&self, text: &str, is_meant: impl Fn(usize) -> bool) -> Vec<Said> {
+        let starts = text.match_indices('N').map(|(at, _)| at).filter(|&at| {
+            let is_whole = !text[..at].ends_with(char::is_alphanumeric);
+            is_whole && ["Not", "NOT"].contains(&start_of(&text[at..], 3)) && is_meant(at)
+        });
+        let mut seen = HashSet::new();
+        let found = starts.filter_map(|at| self.denial(start_of(&text[at..], LONGEST_DENIAL)));
+        let found = found.filter(|own| seen.insert(own.clone()));
+        let quoted = found.map(|own| self.quote(&own, &own, Place::Line));
+        quoted.collect()
+    }
+
+    /// The sentence that a text starts with, if "Not" or "Not yet" and a status start it.
+    fn denial(&self, text: &str) -> Option<String> {
+        let line = Line::new(text);
+        let status = self.status_at(&line, 0)?;
+        let [not, next, ..] = &line.words[..] else {
+            return None;
+        };
+        // They may be on two lines, but not in two sentences or paragraphs.
+        let is_gap = |own: char| own.is_whitespace() || "*_>".contains(own);
+        let is_together = |pair: &[Word]| {
+            let between = &text[pair[0].range.end..pair[1].range.start];
+            between.chars().all(is_gap) && between.matches('\n').count() < 2
+        };
+        let mut pairs = line.words[..=status.start.max(1)].windows(2);
+        if not.plain != "not" || !pairs.all(is_together) {
+            return None;
+        }
+        let end = line.words[status.end - 1].range.end;
+        let line_end = text[end..].find(['\n', '\r']);
+        let end = line_end.map_or(text.len(), |own| end + own);
+        let own = format!("{} {}", not.text, plain(&text[next.range.start..end]));
+        let own = own.split_whitespace().collect::<Vec<_>>().join(" ");
+        let own = before_bracket(first_sentence(&own));
+        // The last one in a text may have no other after it.
+        Some(own.trim_end_matches('.').to_owned())
+    }
+
     /// The first thing in a line that looks like a status, with all that comes after it.
     fn find(&self, line: &Line, place: Place) -> Option<Said> {
         // The number of an item, a date or a ticked box says nothing.
@@ -306,16 +359,14 @@ impl Reader {
             let own = plain(&line.text[start..]);
             let shown = if place == Place::Title {
                 // It often stands in brackets of its own.
-                let end = own.find([')', ']']);
-                let end = end.filter(|end| !own[..*end].contains(['(', '[']));
-                own[..end.unwrap_or(own.len())].to_owned()
+                before_bracket(&own).to_owned()
             } else {
                 // The next sentence is most often not about it, and would make each different.
                 // After a label, it may be all that is odd, as in `Status: open. Fixed in 1.2.`
-                let sentence = own.split_once(". ").map(|(own, _)| own);
-                let sentence = sentence.filter(|_| value_place != Place::Label);
+                let is_label = value_place == Place::Label;
+                let own = if is_label { &own } else { first_sentence(&own) };
                 let before = &line.text[if start < NEAR_START { 0 } else { start }..start];
-                plain(before) + sentence.unwrap_or(&own)
+                plain(before) + own
             };
             Some(self.quote(&shown, &line.text[value..], value_place))
         })
@@ -354,12 +405,20 @@ impl Reader {
     }
 
     /// The words that are the name of a status, if they are not in code and it starts at this
-    /// one, or right after it if this one may change what it says.
+    /// one, or right after it if this one may change what it says, as "not yet" does too. A
+    /// type may have a status that starts with such a word itself.
     fn status_at(&self, line: &Line, at: usize) -> Option<Range<usize>> {
-        let is_changed = BEFORE.contains(&&*line.words[at].plain);
-        let start = at + usize::from(is_changed);
-        let length = self.status_length(&line.words[start..])?;
-        Some(start..start + length)
+        let from = |start: usize| {
+            let length = self.status_length(&line.words[start..])?;
+            Some(start..start + length)
+        };
+        let is_word = |at: usize, own: &str| line.words.get(at).is_some_and(|it| it.plain == own);
+        let before = if is_word(at, "not") && is_word(at + 1, "yet") {
+            2
+        } else {
+            usize::from(BEFORE.contains(&&*line.words[at].plain))
+        };
+        from(at).or_else(|| (before > 0).then(|| from(at + before))?)
     }
 
     /// How many of these words, from the first one on, are the name of a status.
@@ -489,6 +548,17 @@ fn is_mark(own: char) -> bool {
 /// A text without the marks that only change how it looks.
 fn plain(text: &str) -> String {
     text.replace(['*', '`'], "")
+}
+
+fn first_sentence(text: &str) -> &str {
+    text.split_once(". ").map_or(text, |(own, _)| own)
+}
+
+/// A text up to a bracket that closes there, but was opened before it.
+fn before_bracket(text: &str) -> &str {
+    let end = text.find([')', ']']);
+    let end = end.filter(|end| !text[..*end].contains(['(', '[']));
+    &text[..end.unwrap_or(text.len())]
 }
 
 /// The start of a text, of at most so many bytes.

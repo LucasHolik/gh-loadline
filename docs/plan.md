@@ -102,20 +102,29 @@ Four diffs, each with its own review. What parts 1 to 3 found and nobody needs f
 
 ### Part 4b: what a stranger meets first
 
-**Status**: todo
+**Status**: done. The second attempt was approved. All 86 entries of the old log that say "Not handled" are named, 2 before. AGENTS.md has 3,162 tokens, so whatever comes next there needs room first.
 
 **Goal**: `init` and `import` lead to right records without a script.
 
-**Changes**
+**Changes** (D-049)
 
-- `import --status handled` took 178 edge cases, 74 of which were not. The entries said "Not handled, low priority", and only 2 of them were quoted. At least quote them all, or read them. An import with a status for each entry is the larger answer: do it only if quoting is not enough.
-- `new decision` starts as `open`, and the block does not say that one already made needs `--status accepted`. Changing the block changes AGENTS.md, which must stay below 3,163 tokens.
+- `import --status handled` took 178 edge cases, 74 of which were not. The entries said "Not handled, low priority" in the middle of a line, and only 2 of them were quoted. A sentence that begins with "Not" and a word for a status is now quoted wherever it stands in the text, and no such entry hides behind "and 5 more".
+- The block says how to record a decision that is already made. AGENTS.md here gets the new block from `init`, and the overseer makes room for it.
 
-**Tests**: one for each. **Acceptance criteria**: importing the old log of edge cases (`git show 2472db0:docs/edge_cases.md`) names every entry that says "Not handled" and gets `handled`. The block says how to record a decision already made, and AGENTS.md stays below 3,163 tokens. **Existing tests affected**: to be listed.
+**Tests**: one for each.
+
+**Acceptance criteria**
+
+- `loadline import <the old log> --status handled`, with the log from `git show 2472db0:docs/edge_cases.md`, names every entry that has "Not handled" outside code and gets `handled`.
+- The output for that log can still be read: what says the same is on one line.
+- The command for a decision in the block works when it is pasted, in a repository with the built-in types.
+- The block is not longer than before by more than 60 characters, and AGENTS.md stays below 3,163 tokens.
+
+**Existing tests affected**: none.
 
 ### Part 4c: small faults
 
-**Status**: in review, attempt 2. The first review found that HTML in the log can take the name of a heading, and a test that was missing.
+**Status**: done. The second attempt was approved. In the first, HTML in the log could take the name of a heading, so that a link led elsewhere without a word.
 
 **Goal**: B-011 is fixed, and `check` notices conflict markers.
 
@@ -171,7 +180,9 @@ E-112, fields that Loadline does not know, was not missed so far: a bug says its
 **Changes**
 
 - The success criteria, in `docs/completed_plan.md`: what was measured, what was not, and what is not true.
+- For the second criterion, that agents run `context` without being reminded: the trial in part 4a was not clean, and `context --changed` was too long to be of use there. A clean one needs another repository, where nothing but the block mentions it.
 - Version 0.4.0, with `docs/releases/v0.4.0.md`. Run the benchmarks first.
+- What the notes must say: a `loadline.toml` with `ignore_ids_in` stops 0.3.0 with an error, `check` can now fail on conflict markers without any config, and `loadline init` brings the new text of the block.
 
 **Tests**: the whole suite and the benchmarks.
 
