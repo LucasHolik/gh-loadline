@@ -1866,10 +1866,13 @@ mod links {
     }
 }
 
-/// Two runs at the same moment leave what one alone does.
+/// Several runs at the same moment leave what one alone does.
 #[test]
 fn runs_at_the_same_moment_do_no_harm() {
     let sandbox = Sandbox::new();
+    let alone = sandbox.repo("alone");
+    write(&alone, AGENTS, "Ours.\n");
+    set_up(&sandbox, &alone);
     let repo = repo_with(&sandbox, &[(AGENTS, "Ours.\n")]);
     std::thread::scope(|scope| {
         let runs: Vec<_> = (0..4)
@@ -1878,8 +1881,11 @@ fn runs_at_the_same_moment_do_no_harm() {
         let runs: Vec<_> = runs.into_iter().map(|own| own.join().unwrap()).collect();
         assert!(runs.iter().any(|own| own.code == Some(0)), "{runs:?}");
         for own in runs.iter().filter(|own| own.code != Some(0)) {
-            // Its files have fixed names, and no titles.
-            assert_failure(own, &["ry again"]);
+            // Most are told to try again. But one may read a file that another has created
+            // and not filled yet (E-153), and then it says what an empty file lacks. Either
+            // way it stops before it writes, which the comparison below shows.
+            assert_failure(own, &[]);
+            // The files have fixed names, and no titles.
             assert_lacks(&own.stderr, &["title"]);
         }
     });
@@ -1887,7 +1893,12 @@ fn runs_at_the_same_moment_do_no_harm() {
     assert_eq!(agents.matches(END).count(), 1);
     init(&sandbox, &repo, &[]);
     assert_eq!(read(&repo, AGENTS), agents);
-    assert_eq!(snapshot(&repo).len(), 4);
+    let files = |repo: &Path| -> Vec<_> {
+        let all = snapshot(repo).into_iter();
+        all.map(|(path, own)| (path.strip_prefix(repo).unwrap().to_owned(), own))
+            .collect()
+    };
+    assert_eq!(files(&repo), files(&alone));
     assert_ok(&init(&sandbox, &repo, &[]), NOTHING);
     assert_passes(&sandbox, &repo);
 }
