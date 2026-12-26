@@ -79,7 +79,7 @@ Tests with a time bound must leave room for the Intel macOS runner (B-002).
 
 ## Part 6a: what real repositories showed
 
-**Status**: on `phase-3-part6a-trial`, built in three attempts. The third review found one form of a status that D-045 listed and the code missed. No log of the trial has it, so it was removed from both instead of being tried a fourth time. The second review found titles such as `D-001. Draft: use X`, and labels such as `Status: Accepted, then dropped`, that nothing named, and approved the rest in substance. The first review found many ways to state a status that nothing named, a step that led to an index instead of the log, and rules without tests. B-006 and B-007 are fixed here too. See D-045 for what was decided
+**Status**: done, in three attempts. The third review found one form of a status that D-045 listed and the code missed. No log of the trial has it, so it was removed from both instead of being tried a fourth time. The second review found titles such as `D-001. Draft: use X`, and labels such as `Status: Accepted, then dropped`, that nothing named, and approved the rest in substance. The first review found many ways to state a status that nothing named, a step that led to an index instead of the log, and rules without tests. B-006 and B-007 are fixed here too. See D-045 for what was decided
 
 **Goal**: `import` and `init` serve the logs that people really have.
 
@@ -102,7 +102,7 @@ Tests with a time bound must leave room for the Intel macOS runner (B-002).
 
 ## Part 6b: document and release v0.3.0
 
-**Status**: in progress on `phase-3-part6-release`
+**Status**: done once this is merged and `after-release.yml` is green
 
 **Goal**: v0.3.0 is out.
 

@@ -10,7 +10,7 @@ A load line is the mark on a ship's hull showing how much it can safely carry.
 
 ## Status
 
-In early development. Six commands work: `check`, `context`, `show`, `status`, `new` and `renumber`. Their text may change in any version, while their [JSON](#json) and exit codes are meant to stay the same.
+In early development. The text that commands print may change in any version, while their [JSON](#json) and exit codes are meant to stay the same.
 
 ## Install
 
@@ -35,6 +35,26 @@ cargo install loadline
 
 Or download a binary from the [releases page](https://github.com/LucasHolik/gh-loadline/releases). Each is a single file that needs nothing else but Git. `darwin` is macOS, `arm64` is Apple Silicon and other ARM processors, and `amd64` is Intel and AMD. Rename it to `loadline`, or `loadline.exe` on Windows, and put it in a folder on your `PATH`. On Linux and macOS, make it executable with `chmod +x loadline`. The binaries are not notarised by Apple, so macOS may refuse to open one that a browser downloaded. If so, run `xattr -d com.apple.quarantine loadline`.
 
+## Start
+
+`loadline check` needs no setup. To set up the rest, run this anywhere in the repository:
+
+```sh
+loadline init --dry-run  # says what it would write
+loadline init
+```
+
+It adds a block to `AGENTS.md`, and creates the other three files if they are missing. After the first run `loadline check` passes, unless something other than length was wrong before:
+
+- `loadline.toml`, for [limits](#limits) and [records](#records). The `[records]` table is left out if `check` would fail with it, and the output says what to do first.
+- One block of about ten lines in `AGENTS.md`, which is created if there is none. It tells agents when to use Loadline. Only the text between its two marks is ever replaced.
+- `CLAUDE.md` with the line `@AGENTS.md`, if there is none. If that would stop Claude Code reading an `AGENTS.md` in a subfolder, it is left out. If you have one that does not import `AGENTS.md`, Claude Code does not see the block until you add that line, and the output says how.
+- `loadline-baseline.toml`, the [baseline](#files-that-are-too-long-already), with every file that is too long already.
+
+It is safe to run again, for example after an upgrade. `loadline init --hook` also runs the check [before each commit](#before-each-commit).
+
+If you keep decisions or bugs in one long Markdown file, [`loadline import`](#splitting-a-log) splits it into records. The two commands can run in either order.
+
 ## Use
 
 Run `loadline check` anywhere in a Git repository. It estimates the tokens in every file that agents load without being asked, and fails if any of them is over its limit, which is 4,000 unless you [set another](#limits). These are `AGENTS.md`, `CLAUDE.md` and `GEMINI.md` in any folder, and `.github/copilot-instructions.md`. Names must match exactly. The size of a file includes everything it imports.
@@ -46,7 +66,7 @@ ok: CLAUDE.md 2,903 tokens with 1 import, AGENTS.md 2,900 tokens, web/AGENTS.md 
 
 The estimate is characters divided by 4, rounded up. Files that Git ignores are not checked, unless Git already tracks them. Neither are submodules and other nested repositories, so run Loadline inside those separately.
 
-Only [`new` and `renumber`](#creating-records) write files, and only records. Loadline never runs a program named in the repository's Git config. It follows symlinks, including those that Git on Windows checks out as small text files, but never out of the repository. A symlink that is broken or leads outside is reported as a problem.
+`init`, `import --write`, `new`, `renumber` and `baseline` write files, and the others only read. Loadline never runs a program named in the repository's Git config. It follows symlinks, including those that Git on Windows checks out as small text files, but never out of the repository. A symlink that is broken or leads outside is reported as a problem.
 
 ### Limits
 
@@ -81,6 +101,23 @@ ok: AGENTS.md 2,900 of 3,000 tokens, CLAUDE.md 2,903 of 4,000 tokens with 1 impo
 ```
 
 A mistake in `loadline.toml` stops the check with exit code 2, and the message gives the line. A key that matches no file only gets a warning, with or without wildcards. So does a key that names a folder instead of the files in it, and a `loadline.toml` that Git ignores, which still applies, because other machines would not have it. A key that matches files but always loses to a more specific one gets no warning.
+
+### Files that are too long already
+
+A check that fails on its first day gets switched off. So `loadline init` lists every file that is over its limit in `loadline-baseline.toml`, with its size:
+
+```toml
+version = 1
+
+[files]
+"AGENTS.md" = 6400
+```
+
+`loadline import --write` adds the long records that it creates, if there is a baseline.
+
+Such a file may stay so, but not grow. The last line of `check` counts them, so that nobody forgets them. After you shorten one, run `loadline baseline`, which lowers its number, or removes the entry once the file is within its limit. No command raises a number, except that `init` makes room for the text that it writes itself, and says so. To raise one, edit the file by hand, which shows in review.
+
+Up to 250 tokens of the frontmatter of a record do not count as growth, so that you can add `paths` to a long one.
 
 ### Imports
 
@@ -155,6 +192,22 @@ If a merge leaves two records with one ID, `loadline renumber <file>` gives the 
 
 Neither overwrites a file, writes through a symlink or out of the repository, stages anything or uses the network. If `check` would then find something that it did not find before, a message on stderr says so.
 
+### Splitting a log
+
+`loadline import docs/decisions.md` shows the records that a long Markdown log would become, and writes nothing. With `--write` it writes them, all or none, and prints what to do next, up to a passing `check`.
+
+An entry is a heading that starts with an ID, such as `### D-012. Title`, with everything below it, or a list item such as `- **E-073. Title.** Text`. A line such as `Status: accepted` gives its status, or else the nearest heading above that is one, such as `## Open` or `## Fixed bugs`. `--status handled` is for entries that have neither. What looks like another status than an entry gets is listed, as far as Loadline can tell, so read that before you write.
+
+If your IDs have other prefixes, such as `BUG-012`, the output has the lines for `loadline.toml` that make it work. `loadline init` names the logs that it is sure of, also with common prefixes such as `BUG` or `ADR`. It misses some, so try `import` on yours in any case.
+
+Each record keeps the ID and the text of its entry. Relative links are corrected so that they lead where they led before. Every line that no record would have is listed, and the log itself is never changed, so you decide when to delete it. An entry that is a record already, with the same text, is skipped.
+
+### Before each commit
+
+`loadline init --hook` does what `init` does, and installs a Git hook, so that `git commit` runs `loadline check` first in this clone. If there is a hook already, or a hook manager such as Husky, pre-commit or Lefthook, it installs no hook, and prints what to add to yours.
+
+The hook checks the files on disk, not what is staged. It lets the commit through, with a notice, where Loadline is not installed. Git does not run it for a rebase, or for a merge, cherry-pick or revert without conflicts, and a hook is never cloned with a repository. So let CI run `loadline check` too.
+
 ### Context
 
 `loadline context src/auth/login.rs` prints every open and active [record](#records) that applies to a file or folder, so that whoever is about to change it knows what was decided and what is broken. It needs no `loadline.toml`. A record applies if the file cites its ID, or a pattern in its `paths` matches. The file does not have to exist yet.
@@ -191,7 +244,7 @@ The exit code is 0 whether or not a record applies, and 2 as for `check`.
 
 ### Errors, warnings and notes
 
-- `error:` fails the check. A file is over its limit, or cannot be measured. If a file is over its limit only because it is a link to, or imports, another file that has an error, that error names it instead.
+- `error:` fails the check. A file is over its limit, and longer than the [baseline](#files-that-are-too-long-already) allows if it is listed there, or cannot be measured. If a file is over its limit only because it is a link to, or imports, another file that has an error, that error names it instead.
 - `warning:` is probably a mistake that somebody can fix. It fails the check only with `--strict`, which suits CI.
 - `note:` is only information, such as Markdown files over 25,000 tokens that have no limit, except changelogs and release notes. It never fails the check.
 
@@ -203,17 +256,15 @@ Loadline reads no file over 10 MiB. A larger text file is an error if it has a l
 | --- | --- |
 | 0 | Everything is fine, or there is nothing to check |
 | 1 | Errors were found, or warnings with `--strict`, or `show` could not print every ID |
-| 2 | Wrong usage, a mistake in `loadline.toml`, or a failure such as no Git repository |
+| 2 | Wrong usage, a mistake in `loadline.toml` or `loadline-baseline.toml`, or a failure such as no Git repository |
 
 ### JSON
 
 `check`, `context`, `show` and `status` take `--json`, and then print one JSON object, even if they fail. [docs/json.md](https://github.com/LucasHolik/gh-loadline/blob/main/docs/json.md) describes every field. Fields may be added, but none is removed or changes meaning without a new `version` in the object.
 
-## Not done yet
+## What is coming
 
-- Setting up Loadline in an existing repository, and splitting existing logs into records.
-
-The [rough plan](https://github.com/LucasHolik/gh-loadline/blob/main/docs/rough_plan.md) says what is coming, and the [specification](https://github.com/LucasHolik/gh-loadline/blob/main/docs/spec.md) says how it should behave.
+The [rough plan](https://github.com/LucasHolik/gh-loadline/blob/main/docs/rough_plan.md) has the next steps, and the [specification](https://github.com/LucasHolik/gh-loadline/blob/main/docs/spec.md) says how it should behave.
 
 ## Contributing
 
