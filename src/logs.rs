@@ -649,15 +649,20 @@ fn indented(text: &str) -> String {
 }
 
 #[cfg(test)]
+#[path = "../tests/common/logs.rs"]
+mod own_logs;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     /// Whatever the log looks like, each entry becomes a record that reads back as it
-    /// was shown, title, status, date and size.
+    /// was shown, title, status, date and size. Those of this repository are written again
+    /// from its records (D-046), so they have to become the same ones.
     #[test]
     fn every_entry_makes_a_valid_record() {
-        let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs");
-        let own = |name| std::fs::read_to_string(docs.join(name)).unwrap();
+        let top = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let own = own_logs::FOLDERS.map(|name| (name, own_logs::records(top, name)));
         let titles = [
             "a: b #1",
             "'a' \"b\"",
@@ -687,20 +692,19 @@ mod tests {
             .enumerate()
             .map(|(number, title)| format!("- **E-1{number:02}. {title}.** Text\n\n      code\n"));
         let hostile = headings.chain(items).collect::<String>();
-        for log in [
-            own("decisions.md"),
-            own("bugs.md"),
-            own("edge_cases.md"),
-            hostile.replace('\n', "\r\n"),
-            hostile,
-        ] {
+        let logs = own
+            .iter()
+            .map(|(name, records)| (own_logs::log(name, records), Some((name, records))));
+        let hostile = [hostile.replace('\n', "\r\n"), hostile];
+        for (log, source) in logs.chain(hostile.map(|own| (own, None))) {
             let folder = tempfile::tempdir().unwrap();
-            std::fs::write(folder.path().join("log.md"), &log).unwrap();
-            let repo = Repo::with_files(folder.path(), &["log.md"]);
+            std::fs::create_dir(folder.path().join("docs")).unwrap();
+            std::fs::write(folder.path().join("docs/log.md"), &log).unwrap();
+            let repo = Repo::with_files(folder.path(), &["docs/log.md"]);
             let config = Config::load(&repo).unwrap();
             let mut split = Split::new(&log, config.record_types());
             assert!(split.entries.len() >= 5);
-            let log_path = FilePath::from_the_top(Path::new("log.md"));
+            let log_path = FilePath::from_the_top(Path::new("docs/log.md"));
             let mover = Mover::new(&log_path, &log, std::iter::empty());
             for entry in &mut split.entries {
                 let own_type = &config.record_types()[entry.record_type];
@@ -723,6 +727,10 @@ mod tests {
                 let tokens = tokens::estimate(text.as_bytes());
                 assert_eq!(records.tokens(&path), Some(tokens));
                 assert!(records.unreadable().is_empty());
+            }
+            if let Some((name, before)) = source {
+                let after = own_logs::records(folder.path(), name);
+                own_logs::assert_same(name, before, &after, "open");
             }
         }
     }

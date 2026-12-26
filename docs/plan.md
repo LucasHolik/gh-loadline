@@ -14,7 +14,7 @@ Before part 1, check that 0.3.0 is on crates.io and the releases page, and that 
 
 ## Part 1: the logs become records
 
-**Status**: in progress. The logs are imported and deleted, statuses corrected (D-046), and the documents name the folders. The three tests come next.
+**Status**: in progress. The logs are imported and deleted, statuses corrected (D-046), the documents name the folders, and the three tests write the logs again from the records. `status` shows 3 open records: E-112, E-124, and B-011, which the new tests led to. A script found the text of all 230 entries. `import` dropped only the comma or colon between a title and its text, in 15 of them.
 
 **Goal**: `docs/decisions.md`, `docs/bugs.md` and `docs/edge_cases.md` are folders of records, and `check` passes with a `[records]` table.
 
