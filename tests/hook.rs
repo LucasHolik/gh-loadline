@@ -83,7 +83,7 @@ fn commit(sandbox: &Sandbox, folder: &Path, args: &[&str]) -> Run {
 
 /// Commits where only this script has the name of a program, `loadline` or `gh`.
 fn commit_with_script(sandbox: &Sandbox, repo: &Path, name: &str, script: &str) -> Run {
-    let folder = sandbox.path(&format!("only-this-{name}"));
+    let folder = sandbox.path(format!("only-this-{name}"));
     write(&folder, name, format!("#!/bin/sh\n{script}"));
     allow_running(&folder.join(name));
     let path = path_with(sandbox, Installed::Nothing);
@@ -553,7 +553,7 @@ fn the_printed_lines_tell_a_loadline_that_fails_from_none() {
             let script = format!("{start}exit {code}\n");
             let stopped = commit_with_script(&sandbox, &repo, name, &script);
             assert_eq!(stopped.code, Some(1), "{name}, {code}: {stopped:?}");
-            fs::remove_dir_all(sandbox.path(&format!("only-this-{name}"))).unwrap();
+            fs::remove_dir_all(sandbox.path(format!("only-this-{name}"))).unwrap();
         }
     }
     if is_installed_for_everybody() {
