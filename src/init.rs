@@ -475,12 +475,11 @@ fn growths(
 /// something kills Loadline half way, the next run would find it without any.
 fn place_of(file: &NewFile, is_long: impl Fn(&NewFile) -> bool) -> usize {
     let is_baseline = file.path == at_the_top(BASELINE_FILE);
-    match (&file.old, is_baseline) {
-        (None, true) => 0,
-        (None, false) if !is_long(file) => 1,
-        (Some(_), true) => 2,
-        (None, false) => 3,
-        (Some(_), false) => 4,
+    match &file.old {
+        None if is_baseline || !is_long(file) => 0,
+        Some(_) if is_baseline => 1,
+        None => 2,
+        Some(_) => 3,
     }
 }
 
