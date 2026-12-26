@@ -3,6 +3,8 @@ id: D-009
 title: Test macOS on Intel runners
 status: accepted
 date: 2026-12-24
+paths:
+  - .github/workflows/**
 ---
 
 - **Context**: GitHub is short of arm64 macOS runners. On 2026-12-24 a `macos-latest` job here waited 15 minutes and was cancelled without starting, and other projects have reported the same since November. A missing runner would block every merge and release.

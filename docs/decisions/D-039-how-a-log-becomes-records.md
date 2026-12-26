@@ -3,6 +3,9 @@ id: D-039
 title: How a log becomes records
 status: accepted
 date: 2026-12-25
+paths:
+  - src/logs.rs
+  - src/logs/**
 ---
 
 - **Principle**: a wrong status, title or date that looks right is worse than none, so nothing is guessed, and what is not understood is listed with its lines and the reason. Every line of the log is in one record, or in the list of what none has.

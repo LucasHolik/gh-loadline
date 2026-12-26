@@ -3,6 +3,11 @@ id: D-013
 title: Rename the repository to `gh-loadline`
 status: accepted
 date: 2026-12-24
+supersedes:
+  - D-008
+paths:
+  - Cargo.toml
+  - README.md
 ---
 
 - **Context**: completes D-008. `gh extension install` accepts only repositories whose names start with `gh-`.

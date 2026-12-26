@@ -3,6 +3,9 @@ id: D-017
 title: How limits in `loadline.toml` match files
 status: accepted
 date: 2026-12-24
+paths:
+  - src/config.rs
+  - src/patterns.rs
 ---
 
 - **Wildcards**: only `*` and `**`. Braces, brackets and `?` would each need their own rules for precedence, escaping and non-English names, and a second line in the config does the same job. Brackets are ordinary characters, because paths such as `app/[id]/notes.md` are common. Braces and `?` are errors that say what to write instead, so a key never silently matches nothing.

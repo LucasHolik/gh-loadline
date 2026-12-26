@@ -3,6 +3,9 @@ id: D-005
 title: Use clap for the command line
 status: accepted
 date: 2026-12-24
+paths:
+  - Cargo.toml
+  - src/main.rs
 ---
 
 - **Options**: `clap`, a smaller parser such as `lexopt`, or the standard library.

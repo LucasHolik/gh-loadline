@@ -36,7 +36,7 @@ Before part 1, check that 0.3.0 is on crates.io and the releases page, and that 
 
 ## Part 2: `paths` for the records
 
-**Status**: todo
+**Status**: done. Every open and active record has `paths`, and none is about no file. Two decisions no longer guided anybody: D-026 now supersedes D-003, and D-013 supersedes D-008. In the tests those IDs are examples, so `check` has 21 warnings more, for part 4.
 
 **Goal**: `loadline context src/repo.rs` gives an agent what it needs before a change.
 
@@ -76,8 +76,11 @@ Before part 1, check that 0.3.0 is on crates.io and the releases page, and that 
 
 **Changes**
 
-- IDs in code that are only examples (E-124, E-079). They cause 114 warnings here, fill `context` for `src/citations.rs` and `src/records.rs`, and make `new bug` skip `B-008` to `B-010`. Then CI runs `check --strict`.
+- IDs in code that are only examples (E-124, E-079). They cause 135 warnings here, 21 of them about superseded records, fill `context` for `src/citations.rs` and `src/records.rs`, and make `new bug` skip `B-008` to `B-010`. Then CI runs `check --strict`.
 - `scripts/verify.sh` as root, as in cloud sessions: tests of permissions skip themselves there, so a fault showed only in CI. With `capsh --drop=cap_dac_override,cap_dac_read_search` the whole suite passes and nothing is skipped. Skip messages show only with `--show-output`, which the script needs to report them.
+- Found in part 1: `import --status handled` took 178 edge cases, 74 of which were not. The entries said "Not handled, low priority", but only 2 of them were quoted. A script was needed to correct the statuses.
+- Found in part 2: `context src/records.rs` lists D-028, the decision that matters most there, instead of printing it, because example IDs count as citations and come before `paths`. It is the only file in `src` where this happens. The warning about a superseded record says to cite the new one, which would break a test, and does not say that there is nothing to do for an example.
+- Found in part 2: no command lets a record that exists supersede another. It takes an edit in two files, which `check` then verifies.
 - B-011, a link to a heading in the same entry.
 - The rest is listed after part 3. Candidates: fields that Loadline does not know (E-112), and an import with a status for each entry. Leave out what nobody needed.
 

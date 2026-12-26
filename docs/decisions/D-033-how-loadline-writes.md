@@ -3,6 +3,12 @@ id: D-033
 title: How Loadline writes
 status: accepted
 date: 2026-12-25
+paths:
+  - src/main.rs
+  - src/new.rs
+  - src/renumber.rs
+  - src/repo/write.rs
+  - src/writing.rs
 ---
 
 - **One place**: `Repo::write` takes a list of changes, and makes all of them or none. It never overwrites a file that is new or has changed, and never writes through a symlink, out of the repository, into `.git` or into another repository. If undoing fails too, the error names whatever is left.

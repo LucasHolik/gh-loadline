@@ -3,6 +3,10 @@ id: D-044
 title: The hook of `init --hook`
 status: accepted
 date: 2026-12-26
+paths:
+  - src/hook.rs
+  - src/hook/managers.rs
+  - src/repo/hook.rs
 ---
 
 - **Exception to D-033**: `Repo::create_pre_commit_hook` is the only code that writes into Git's folder. It takes a text and nothing else, and creates the file `pre-commit`, which must not exist, in the hooks folder of this repository. `Repo::write` still refuses. Nothing is written if `core.hooksPath` is set or the folder is a symlink, because it is then somebody else's, or shared by many repositories. The hook is created only if the folder is `hooks` in this repository's Git folder, whatever any command of Git says.

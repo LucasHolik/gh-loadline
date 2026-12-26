@@ -1,7 +1,7 @@
 ---
 id: D-008
 title: Repository URL while the repository is called `loadline`
-status: accepted
+status: superseded
 date: 2026-12-24
 ---
 

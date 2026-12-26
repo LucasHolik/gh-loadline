@@ -7,6 +7,7 @@ paths:
   - docs/decisions/**
   - docs/bugs/**
   - docs/edge-cases/**
+  - src/logs.rs
   - tests/import.rs
   - tests/import_write.rs
 ---

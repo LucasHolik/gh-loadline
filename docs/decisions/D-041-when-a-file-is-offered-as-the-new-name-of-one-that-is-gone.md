@@ -3,6 +3,8 @@ id: D-041
 title: When a file is offered as the new name of one that is gone
 status: accepted
 date: 2026-12-25
+paths:
+  - src/baseline/renamed.rs
 ---
 
 - **Context**: a file in the baseline that was renamed often grows a little too, because its links become longer. It was then not named, and the advice was to remove the entry, which costs its number (E-127). But a wrong name would move the entry of one file to another.

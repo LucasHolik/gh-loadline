@@ -3,6 +3,8 @@ id: D-028
 title: How records are validated
 status: accepted
 date: 2026-12-24
+paths:
+  - src/records.rs
 ---
 
 - **Unreadable or merely wrong**: a record whose ID, title, status or paths cannot be told is unreadable, and later commands name it instead of using it. One with any other mistake, such as a wrong name or a repeated ID, is an error for `check` but still usable, because leaving it out would hide what it says.

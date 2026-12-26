@@ -3,6 +3,10 @@ id: D-020
 title: The JSON format
 status: accepted
 date: 2026-12-24
+paths:
+  - docs/json.md
+  - src/json.rs
+  - src/main.rs
 ---
 
 - **Choice**: with `--json`, stdout holds exactly one JSON object whenever the command line was valid, even if the check could not run, so a reader never has to parse prose or an empty answer. The error also goes to stderr, for logs that keep only that. It is an object, like a finding, so that it can gain fields. `version` is raised only if a field or kind is removed or changes meaning. New ones may appear without it.

@@ -3,6 +3,8 @@ id: D-001
 title: Condense the agent instructions
 status: accepted
 date: 2026-12-24
+paths:
+  - AGENTS.md
 ---
 
 - **Context**: AGENTS.md came from a setup template of about 5,000 estimated tokens, and must stay under 4,000 with extra permissions and handover rules added.

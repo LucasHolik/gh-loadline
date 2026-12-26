@@ -3,6 +3,12 @@ id: D-040
 title: How `import --write` works
 status: accepted
 date: 2026-12-25
+paths:
+  - src/logs.rs
+  - src/logs/create.rs
+  - src/logs/moved.rs
+  - src/logs/split.rs
+  - src/repo/write.rs
 ---
 
 - **Text**: the bytes of the log, mixed line endings included, apart from the indent of list items (D-039) and links. Relative links, images and definitions are rewritten so that they lead where they led before, and read back with the same parser. If they would not read the same, the text stays as it is and the output says so. A definition such as `[a]: b.md` elsewhere in the log is copied to the entries that use it, up to 50 MB in all, because without it the link would silently become plain text. Links in HTML and footnotes defined elsewhere are only listed.

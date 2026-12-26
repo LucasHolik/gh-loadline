@@ -3,6 +3,12 @@ id: D-043
 title: What `init` writes, and the one way in which an entry is raised
 status: accepted
 date: 2026-12-25
+paths:
+  - src/block.rs
+  - src/config/baseline.rs
+  - src/init.rs
+  - src/init/**
+  - src/repo/planned.rs
 ---
 
 - **One view**: `Repo::with` gives the repository as it will be, with files that are not written yet. `check`, the baseline, the choice about `[records]` and `--dry-run` all work on it unchanged, so the report cannot differ from what is done. Then everything is written, or nothing. The baseline comes first, so that the next run can complete one that was killed.
