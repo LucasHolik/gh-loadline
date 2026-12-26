@@ -240,6 +240,17 @@ fn the_block_is_small_and_gives_no_finding() {
     assert_eq!(run(&mut sandbox.loadline(&repo, &args)).code, Some(0));
 }
 
+/// Agents ran `context` in the same step as their first edit, too late to read it.
+#[test]
+fn the_block_says_to_read_what_applies_before_writing() {
+    let sandbox = Sandbox::new();
+    let block = block(&sandbox);
+    let line = block.lines().find(|own| own.contains("`loadline context"));
+    let line = line.unwrap();
+    assert!(line.starts_with("- Before you write a change, "), "{line}");
+    assert_has(line, &[" and read the decisions, bugs and edge cases"]);
+}
+
 /// Whoever pastes it only fills in the two names.
 #[test]
 fn the_command_of_the_block_records_a_decision_that_is_made() {

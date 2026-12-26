@@ -70,7 +70,7 @@ Before part 1, check that 0.3.0 is on crates.io and the releases page, and that 
 
 ## Part 4: fix what that taught us
 
-Four diffs, each with its own review. What parts 1 to 3 found and nobody needs fixed is E-181 to E-184.
+Five diffs, each with its own review. What parts 1 to 3 found and nobody needs fixed is E-181 to E-184.
 
 ### Part 4a: IDs in code that are only examples
 
@@ -156,6 +156,16 @@ Four diffs, each with its own review. What parts 1 to 3 found and nobody needs f
 **Tests**: run it as root and as a user. **Acceptance criteria**: the script says how many tests skipped themselves, which is none here. **Existing tests affected**: none.
 
 E-112, fields that Loadline does not know, was not missed so far: a bug says its severity in its text. Decide it at the end of part 4, which is done when there is no open bug of medium severity or higher.
+
+### Part 4e: what a clean trial showed
+
+**Status**: in review.
+
+**Goal**: agents read what `context` prints before they write a change.
+
+**Changes**: a trial in repositories of its own, with 63 runs (D-052). Every agent that had the block ran `context` without being told, but mostly too late to learn from it, and none needed it. The first line of the block now says to read it before writing a change.
+
+**Tests**: one for that line. **Acceptance criteria**: `init` replaces the old block, and a second one has nothing to write. AGENTS.md stays below 3,163 tokens. **Existing tests affected**: none.
 
 ## Part 5: a README for strangers
 
