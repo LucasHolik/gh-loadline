@@ -4,6 +4,8 @@
 // Each file of tests is a crate of its own, and few use all of this.
 #![allow(dead_code)]
 
+pub mod logs;
+
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
