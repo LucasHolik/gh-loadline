@@ -1051,6 +1051,17 @@ mod next_steps {
             assert_has(&text, &["2. Run `loadline init`", &expected]);
             fs::remove_dir_all(repo).unwrap();
         }
+        let more = [
+            ("loadline.toml", TABLE),
+            ("AGENTS.md", &*"x".repeat(20_000)),
+        ];
+        let repo = repo_with(&sandbox, &long, &more);
+        let text = written(&sandbox, &repo, &[]);
+        assert_has(
+            &text,
+            &["so that every file that is over its limit may stay"],
+        );
+        fs::remove_dir_all(repo).unwrap();
         // With the table, nothing is left for `init` if all files are short.
         let repo = repo_with(&sandbox, &short, &[("loadline.toml", TABLE)]);
         assert_lacks(&written(&sandbox, &repo, &[]), &["loadline init"]);

@@ -1005,7 +1005,7 @@ mod records_table {
                 "## Open\n### B-001. A\n### B-002. B\n## Fixed\n### B-003. C\n",
             ),
             ("docs/decisions.md", "## Open\n### D-001. A\n\nSee D-002.\n"),
-            ("docs/old.md", "## Closed\n### D-002. A\n"),
+            ("docs/archive.md", "## Closed\n### D-002. A\n"),
             // It has the ID only as an example.
             ("docs/style.md", "## Open\n### `D-009`: how to write one\n"),
         ];
@@ -1014,8 +1014,8 @@ mod records_table {
         let expected = "1. Turn these logs into records, because documents cite the IDs of their \
                         entries. Each command shows what would become of one, and writes nothing \
                         without `--write`:\n\n     loadline import docs/bugs.md (3 entries)\n     \
-                        loadline import docs/decisions.md (1 entry)\n     loadline import \
-                        docs/old.md (1 entry)\n\n   Then run the first one with `--write`";
+                        loadline import docs/archive.md (1 entry)\n     loadline import \
+                        docs/decisions.md (1 entry)\n\n   Then run the first one with `--write`";
         assert_has(&text, &[expected]);
         assert_lacks(&text, &["Correct", "style.md"]);
     }
@@ -1048,6 +1048,33 @@ mod records_table {
         }
         add_table(&repo, &text);
         assert_lacks(&assert_passes(&sandbox, &repo), &["warning"]);
+    }
+
+    /// Backticks make a file longer, which one in the baseline may not become, and neither may
+    /// what it loads.
+    #[test]
+    fn a_file_in_the_baseline_must_not_grow_by_backticks() {
+        let sandbox = Sandbox::new();
+        let long = text_of(5_000);
+        for (agents, other, is_named) in [
+            ("D-404\n\n", "Ours.\n", true),
+            ("@docs/a.md\n\n", "D-404\n", true),
+            ("Ours.\n\n", "D-404\n", false),
+        ] {
+            let agents = agents.to_owned() + &long;
+            // So that no CLAUDE.md with an import is created.
+            let files = [
+                (AGENTS, &*agents),
+                ("docs/a.md", other),
+                ("a/AGENTS.md", "Ours.\n"),
+            ];
+            let repo = repo_with(&sandbox, &files);
+            let text = set_up_twice(&sandbox, &repo);
+            let expected = "A file in loadline-baseline.toml may not grow, not even by backticks, so \
+                            shorten something else in it.\n";
+            assert_eq!(text.contains(expected), is_named, "{text}");
+            fs::remove_dir_all(repo).unwrap();
+        }
     }
 
     /// A list that is cut short does not lead to the table.
