@@ -12,7 +12,7 @@ Before part 1, check that 0.3.0 is on crates.io and the releases page, and that 
 
 ## Part 1: the logs become records
 
-**Status**: todo
+**Status**: in progress. The logs are imported and deleted, statuses corrected (D-046), and the documents name the folders. The three tests come next.
 
 **Goal**: `docs/decisions.md`, `docs/bugs.md` and `docs/edge_cases.md` are folders of records, and `check` passes with a `[records]` table.
 

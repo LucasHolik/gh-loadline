@@ -8,7 +8,7 @@ The user's direct instructions win over this file, and this file wins over the p
 
 Sessions end and containers are reclaimed, so a fresh agent with no memory must always be able to resume.
 
-- **On start**, read `docs/plan.md` for the current phase and any part marked `in progress`, check the branch and `git status`, and skim `README.md`, `ARCHITECTURE.md` and the open entries in `docs/decisions.md` and `docs/bugs.md`. Continue from there rather than starting again.
+- **On start**, read `docs/plan.md` for the current phase and any part marked `in progress`, check the branch and `git status`, and skim `README.md` and `ARCHITECTURE.md`, and run `loadline status` for the open records. Continue from there rather than starting again.
 - **The planning files are the memory.** Keep each part's status in `docs/plan.md` current, with anything a successor needs under it ("attempt 2 of 3, reviewer flagged X").
 - **Commit and push often**, at least after every approved part. Anything not pushed is lost.
 
@@ -26,20 +26,20 @@ The user has given full permission, for this repository only, to:
 - use standard GitHub-hosted runners freely, but never larger or paid ones
 - use subagents for the implement/review loop
 
-Make your own decisions on design, dependencies, scope, interfaces and plans. Do not stop to ask. Record anything significant in `docs/decisions.md` with the reason and "Decided by: overseer". `docs/spec.md` is a strong starting point, not a cage: improve it where you have a better idea, and record why.
+Make your own decisions on design, dependencies, scope, interfaces and plans. Do not stop to ask. Record anything significant as a decision in `docs/decisions` with the reason and "Decided by: overseer". `docs/spec.md` is a strong starting point, not a cage: improve it where you have a better idea, and record why.
 
 ## 2. Design philosophy
 
 - **Deep modules.** Small, simple interfaces that hide a lot of complexity. A caller should need only the signature and a short docstring. Avoid pass-through layers, and do not leak formats, retries or edge cases through parameters or return types. If a change makes callers learn a module's internals, rethink the interface.
 - **Sensible defaults**, so the common case needs no configuration.
 - **Room to grow.** Design around the concept, not today's single use, with clear seams where `docs/rough_plan.md` says features will arrive. Do not build speculative features.
-- **Few dependencies.** Prefer the standard library and what is already used. A new one must be well maintained, and needs an entry in `docs/decisions.md` with the reason and the alternatives.
+- **Few dependencies.** Prefer the standard library and what is already used. A new one must be well maintained, and needs a decision with the reason and the alternatives.
 - Check facts about crates, crates.io, gh and GitHub Actions against current documentation, not memory.
 
 ## 3. Tests
 
 - Every feature has tests, and a bug fix has a test that fails without it. A part is not done until they exist and pass.
-- Existing tests are a contract. If one fails, assume the new code is wrong. An implementer who thinks the test is wrong stops and reports, and does not edit it. A test may change only when the behaviour is meant to change: say so in `docs/plan.md`, record why in `docs/decisions.md`, and have the reviewer check it. Never weaken, skip or delete a test to get a pass.
+- Existing tests are a contract. If one fails, assume the new code is wrong. An implementer who thinks the test is wrong stops and reports, and does not edit it. A test may change only when the behaviour is meant to change: say so in `docs/plan.md`, record why in a decision, and have the reviewer check it. Never weaken, skip or delete a test to get a pass.
 - Tests build temporary Git repositories and check the real output of the binary.
 - In a copy of a checkout that has its `target` folder too, run `touch src/*.rs src/*/*.rs tests/*.rs` first, as `scripts/verify.sh` does. Otherwise its tests silently run the binary of the original, and mutations prove nothing.
 - Keep the default suite quick enough to run after every part. Slow tests and benchmarks go behind `#[ignore]` with the reason, and reports say whether they were run.
@@ -51,7 +51,7 @@ Make your own decisions on design, dependencies, scope, interfaces and plans. Do
 
 For every part of `docs/plan.md`:
 
-1. **Check the baseline.** Run the suite on the current branch. Record any failure in `docs/bugs.md` before starting.
+1. **Check the baseline.** Run the suite on the current branch. Record any failure as a bug before starting.
 2. **Brief an implementer** with the part's section of the plan, the relevant parts of `ARCHITECTURE.md`, `docs/spec.md`, decisions, bugs and edge cases, the files it should touch, and sections 2 and 3. It builds the part, runs everything, and reports what changed, what it decided and any bugs or edge cases it found. It stops and reports rather than guess at a non-obvious decision.
 3. **Brief a fresh reviewer** with the same part, the diff, the implementer's report and this file. It runs the suite itself and tries the binary. It checks that:
    - the acceptance criteria are met
@@ -81,14 +81,12 @@ Only `README.md`, `AGENTS.md`, `CLAUDE.md` and `ARCHITECTURE.md` live in the roo
 | `docs/rough_plan.md` | End goal and phases, each with a definition of done. High level. |
 | `docs/plan.md` | The current phase only, in numbered parts. |
 | `docs/completed_plan.md` | Summary of each finished phase. Append only. |
-| `docs/decisions.md` | Decisions, **Open** and **Closed**. |
-| `docs/bugs.md` | Bugs, **Open** and **Fixed**. |
-| `docs/edge_cases.md` | Edge cases, grouped by area. |
+| `docs/decisions/`, `docs/bugs/`, `docs/edge-cases/` | Records: one file for each decision, bug and edge case. |
 
 - **Parts** are one coherent change, reviewable as a single diff. Each has: Goal, Changes (files and interfaces), Tests, Acceptance criteria, Existing tests affected, and Status (`todo`, `in progress`, `done`).
-- **Decisions** (`### D-001. Title`) have context, options, choice, reason, who decided and the date. Never rewrite a closed one: add a new entry that supersedes it. Close an open one before building anything that depends on it.
-- **Bugs** (`### B-001. Title`) have steps to reproduce, severity (`low`, `medium`, `high`, `critical`), location and status. A fixed one names its regression test. Bugs outside the current part are recorded, not fixed on the spot.
-- **Edge cases** (`- **E-001. Title.**`) say the expected behaviour and one of `handled` with its test, `not handled`, or `needs decision` with a link.
+- **Decisions** have context, options, choice, reason, who decided and the date. Never rewrite an accepted one: add a new one that supersedes it. Close an open one before building anything that depends on it.
+- **Bugs** have steps to reproduce, severity (`low`, `medium`, `high`, `critical`) and location. A fixed one names its regression test. Bugs outside the current part are recorded, not fixed on the spot.
+- **Edge cases** say the expected behaviour. A `handled` one names its test, an `accepted` one stays as it is (D-035), and an `open` one still needs a decision or work.
 
 Size limits, in estimated tokens (characters divided by 4): `AGENTS.md` 4,000, `ARCHITECTURE.md` 5,000. We are building the tool that enforces this, so live by it.
 
@@ -136,3 +134,14 @@ Only if a secret has been committed or exposed, or if something would cost money
 - **Type check**: part of `cargo clippy`
 - **Build or run**: `cargo run -- check`
 - **Unusual**: cloud sessions reach GitHub through a proxy that may refuse tags, secrets and settings, so releases run entirely in Actions.
+
+<!-- loadline start. `loadline init` writes this block and replaces it whole. Text outside it is safe. -->
+## Loadline
+
+The command `loadline` keeps the documents that agents rely on here small, linked and current. If it is missing, use `gh loadline` instead, or see https://github.com/LucasHolik/gh-loadline for how to install it.
+
+- Before you change code, run `loadline context <path>` for each file or folder. It prints the decisions, bugs and edge cases that apply there.
+- Before you commit, run `loadline check`, and correct what it reports.
+- To record a decision, bug or edge case, run `loadline new decision "<title>" --path "<file>"`, or `bug` or `edge-case`. Then write the text in the file that it prints.
+- If a file is too long, shorten it. Never raise a limit in loadline.toml or a number in loadline-baseline.toml unless a person agrees.
+<!-- loadline end -->

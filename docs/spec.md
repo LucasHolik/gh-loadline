@@ -1,6 +1,6 @@
 # Loadline specification
 
-This is the living specification. The overseer keeps it current: when a better idea replaces something here, change this file and record why in [decisions.md](decisions.md).
+This is the living specification. The overseer keeps it current: when a better idea replaces something here, change this file and record why in a [decision](decisions/).
 
 ## What it is
 
