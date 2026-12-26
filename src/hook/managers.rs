@@ -37,7 +37,8 @@ const PRE_COMMIT_NOTE: &str = "It puts away changes that are not staged first, s
                                has it as an extension of gh, write `gh loadline` in place of \
                                `loadline`.";
 
-/// Another file of the same one comes right after the usual one, and only the first counts.
+/// Lefthook has a row for each format. They stand together, because only the first that a
+/// repository has a file for counts.
 const MANAGERS: &[Manager] = &[
     only_named("Vite+", &[".vite-hooks"], &["/pre-commit", ""], ""),
     Manager {
@@ -170,7 +171,7 @@ pub fn script_behind(place: &HookPlace) -> Option<(&'static str, String)> {
     Some((name, format!("{folder}/pre-commit")))
 }
 
-/// Whether a file of the repository names it.
+/// Whether a file of the repository names `loadline check`, as far as `has_check` can tell.
 pub fn names_check(repo: &Repo, file: &str) -> bool {
     let text = repo.read(file).unwrap_or_default();
     has_check(&String::from_utf8_lossy(&text))

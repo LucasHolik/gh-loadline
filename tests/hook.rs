@@ -1186,7 +1186,8 @@ fn husky_in_use_runs_the_printed_lines() {
     let create = "This repository uses Husky, so no hook was installed. Create \
                   web/.husky/pre-commit with this";
     let text = assert_not_installed(&sandbox, &repo, &[create]);
-    assert_lacks(&text, &["core.hooksPath"]);
+    // This can only be version 9.
+    assert_lacks(&text, &["core.hooksPath", "Husky 8", "Husky 4"]);
     let lines = lines_after(&text, create);
     write(&repo, "web/.husky/pre-commit", lines);
     sandbox.git(&repo, &["add", "."]);
@@ -1211,6 +1212,8 @@ fn several_managers_are_all_named() {
     let repo = repo_with_hook(&sandbox);
     write(&repo, ".pre-commit-config.yaml", "repos: []\n");
     write(&repo, "lefthook.yml", "");
+    // This is the same one again.
+    write(&repo, "lefthook-local.toml", "");
     let expected = [
         "This repository uses pre-commit and Lefthook, so no hook was installed. Do one of these",
         "\n   Add this below `repos:` in .pre-commit-config.yaml",
