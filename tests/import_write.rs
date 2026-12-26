@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use common::{Run, Sandbox, assert_failure, check, run, write};
+use common::{Run, Sandbox, assert_failure, check, logs, run, write};
 
 const TABLE: &str = "version = 1\n[records]\n";
 const LOG: &str = "docs/log.md";
@@ -1245,26 +1245,56 @@ fn this_repository(sandbox: &Sandbox) -> PathBuf {
     repo
 }
 
-/// The logs change with the project, so this says nothing about what is in them: only that
-/// it can all be written, and that the steps name every error of `check`.
+/// Puts the logs back in place of the records (D-046), and imports them again. Everything
+/// that a log can say must be in the new records, and the steps must name every error of
+/// `check`. The records change with the project, so nothing here is about certain ones.
 #[test]
 fn the_logs_of_this_repository_become_records() {
     let sandbox = Sandbox::new();
     let repo = this_repository(&sandbox);
+    let before = logs::FOLDERS.map(|folder| {
+        let records = logs::records(&repo, folder);
+        fs::remove_dir_all(repo.join("docs").join(folder)).unwrap();
+        write(
+            &repo,
+            format!("docs/{folder}.md"),
+            logs::log(folder, &records),
+        );
+        (folder, records)
+    });
+    let mut is_about_records = false;
+    let config = read(&repo, "loadline.toml");
+    let config = config.split_inclusive('\n').filter(|line| {
+        if line.starts_with('[') {
+            is_about_records = line.starts_with("[records");
+        }
+        !is_about_records
+    });
+    write(&repo, "loadline.toml", config.collect::<String>());
     // An entry may be too long one day.
-    if !repo.join("loadline-baseline.toml").exists() {
-        write(&repo, "loadline-baseline.toml", "version = 1\n");
-    }
-    for (name, status) in [
-        ("decisions", "accepted"),
-        ("bugs", "fixed"),
-        ("edge_cases", "handled"),
-    ] {
-        let path = format!("docs/{name}.md");
-        let args = ["import", &path, "--status", status, "--write"];
+    let baseline = fs::read_to_string(repo.join("loadline-baseline.toml"));
+    let baseline = baseline.unwrap_or_else(|_| "version = 1\n".to_owned());
+    let is_other = |line: &&str| {
+        let mut folders = logs::FOLDERS.iter();
+        !folders.any(|own| line.contains(&format!("docs/{own}/")))
+    };
+    let baseline = baseline.split_inclusive('\n').filter(is_other);
+    write(
+        &repo,
+        "loadline-baseline.toml",
+        baseline.collect::<String>(),
+    );
+    for (folder, records) in &before {
+        let path = format!("docs/{folder}.md");
+        let mut args = vec!["import", &path, "--write"];
+        // The headings of the others have to say it.
+        if *folder == logs::EDGE_CASES {
+            args.extend(["--status", "handled"]);
+        }
         let run = run(&mut sandbox.loadline(&repo, &args));
         assert_eq!(run.code, Some(0), "{run:?}");
         fs::remove_file(repo.join(path)).unwrap();
+        logs::assert_same(folder, records, &logs::records(&repo, folder), "handled");
     }
     let text = init(&sandbox, &repo);
     let config = read(&repo, "loadline.toml");
