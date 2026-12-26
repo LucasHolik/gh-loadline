@@ -6,7 +6,7 @@ use std::fmt::Write;
 
 use super::documents;
 use super::split::Split;
-use super::status::{self, WORDS};
+use super::status::{Reader, WORDS};
 use crate::check::is_changelog;
 use crate::citations::ids_in;
 use crate::config::{Config, FILE as CONFIG_FILE, Group, RecordType, default_types};
@@ -290,7 +290,7 @@ impl Types {
         let own_type = without_statuses(prefix);
         let mut types = default_types();
         types.push(own_type.clone());
-        let nouns = status::nouns(&types);
+        let reader = Reader::new(&types);
         let mut used = vec![false; WORDS.len()];
         for log in logs {
             let split = Split::new(log.text, std::slice::from_ref(&own_type));
@@ -298,12 +298,11 @@ impl Types {
             for entry in &split.entries {
                 let above = entry.above.iter().filter(|own| seen.insert(own.line));
                 let above: Vec<_> = above
-                    .map(|own| status::Heading::new(&log.text[own.text.clone()], &nouns))
+                    .map(|own| reader.heading(&log.text[own.text.clone()]))
                     .collect();
                 for (used, (_, word)) in used.iter_mut().zip(WORDS) {
-                    let mut said = entry.said.iter().filter(|own| !own.is_title);
                     *used |= above.iter().any(|own| own.names(word))
-                        || said.any(|own| status::is_same(word, &own.words));
+                        || entry.said.iter().any(|own| own.is_only(word));
                 }
             }
         }

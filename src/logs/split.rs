@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
 use super::label::{Label, Labels, Start, Title, TitleKind};
-use super::status::{self, Said};
+use super::status::{self, Reader, Said};
 use crate::citations::ids_in;
 use crate::config::RecordType;
 use crate::frontmatter;
@@ -65,7 +65,7 @@ pub struct Entry {
     /// From a line such as `Status: accepted` in it, or else from the headings above it.
     /// Nothing if neither says.
     pub status: Option<String>,
-    /// What it says about its status besides, which may be something else.
+    /// Whatever in it looks like its status, which may be another.
     pub said: Vec<Said>,
     /// If it has no status, the headings above it, but for one in `misread`.
     pub above: Vec<Above>,
@@ -190,8 +190,7 @@ enum Content<'t> {
 struct Splitter<'t> {
     text: &'t str,
     types: &'t [RecordType],
-    /// What a heading may have after a status.
-    nouns: Vec<String>,
+    reader: Reader,
     outline: Outline,
     /// What a line of the log ends with.
     line_end: &'static str,
@@ -222,7 +221,7 @@ impl Split {
         let mut splitter = Splitter {
             text,
             types,
-            nouns: status::nouns(types),
+            reader: Reader::new(types),
             outline,
             line_end: if text.contains("\r\n") { "\r\n" } else { "\n" },
             sections: Vec::new(),
@@ -326,7 +325,7 @@ impl<'t> Splitter<'t> {
                         line: self.line_at(block.text.start),
                         is_title: false,
                     },
-                    name: status::Heading::new(&self.text[block.text.clone()], &self.nouns),
+                    name: self.reader.heading(&self.text[block.text.clone()]),
                     misread: None,
                 };
                 let is_within = self.sections.iter().any(|own| self.is_status(&own.name));
@@ -362,7 +361,7 @@ impl<'t> Splitter<'t> {
                 self.note_marks(block, true);
                 let range = self.whole_lines(&block.range);
                 let (title, after) = label.title(self.text, block);
-                let title_end = after;
+                let said = self.said(block.text.start..after, after..range.end);
                 let is_whole = title.kind != TitleKind::Changed;
                 let after = if is_whole { after } else { block.text.start };
                 let indent = self.indent(block);
@@ -373,7 +372,7 @@ impl<'t> Splitter<'t> {
                     record_type: label.record_type,
                     title,
                     misread: self.misread(),
-                    said: self.said(block.text.start..title_end, &range),
+                    said,
                     above: self.above(&status),
                     status,
                     section_level: u8::MAX,
@@ -460,7 +459,7 @@ impl<'t> Splitter<'t> {
                 above
             },
             status: own_status.or(status),
-            said: self.said(block.text.clone(), &range),
+            said: self.said(block.text.clone(), open.body..end),
             misread,
             section_level,
             date: self.date(about_it, 0),
@@ -559,7 +558,7 @@ impl<'t> Splitter<'t> {
     /// The status that an entry of this type gives itself, if exactly one of its lines
     /// clearly does. The range and the column are those for `date`.
     fn own_status(&self, range: Range<usize>, indent: usize, record_type: usize) -> Option<String> {
-        let own = self.lines_about_it(range, indent, |line, _| status::in_line(line));
+        let own = self.lines_about_it(range, indent, |line, _| status::stated(line));
         let [words] = &own[..] else {
             return None;
         };
@@ -568,27 +567,20 @@ impl<'t> Splitter<'t> {
         found.map(|(_, own)| own.clone())
     }
 
-    /// Everything that an entry says about its status, in its title and in its lines, each
-    /// once. What is in code or in HTML may be about something else.
-    fn said(&self, title: Range<usize>, lines: &Range<usize>) -> Vec<Said> {
-        let title = status::in_title(&self.text[title], self.types);
+    /// Whatever in an entry looks like its status, in its title and in its lines after that.
+    /// What is in code or in a comment is about something else.
+    fn said(&self, title: Range<usize>, lines: Range<usize>) -> Vec<Said> {
         let mut start = lines.start;
-        let lines = self.text[lines.clone()].split_inclusive('\n');
+        let lines = self.text[lines].split_inclusive('\n');
         let lines = lines.filter(|line| {
             let own = start;
             start += line.len();
-            !matches!(self.outline.set_apart(own), Some("in code" | "in HTML"))
+            !matches!(
+                self.outline.set_apart(own),
+                Some("in code" | "in a comment")
+            )
         });
-        let lines = status::mentioned(lines);
-        let words = title.into_iter().map(|own| (own, true));
-        let words = words.chain(lines.into_iter().map(|own| (own, false)));
-        let mut found: Vec<Said> = Vec::new();
-        for (words, is_title) in words {
-            if !found.iter().any(|own| own.words == words) {
-                found.push(Said { words, is_title });
-            }
-        }
-        found
+        self.reader.said(&self.text[title], lines)
     }
 
     /// The headings above an entry without a status, but for those in `misread`.
@@ -892,10 +884,10 @@ impl<'t> Splitter<'t> {
 }
 
 impl Entry {
-    /// What it says about its status that is not the status which it has.
+    /// What looks like its status, but does not say the one that it has.
     pub fn says_else(&self) -> impl Iterator<Item = &Said> {
         let own = self.status.as_deref();
-        let is_own = move |said: &Said| own.is_some_and(|own| status::is_same(own, &said.words));
+        let is_own = move |said: &Said| own.is_some_and(|own| said.agrees_with(own));
         self.said.iter().filter(move |said| !is_own(said))
     }
 }

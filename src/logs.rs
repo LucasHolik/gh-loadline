@@ -51,8 +51,9 @@ pub struct Log {
     has_table: bool,
     /// The files in `drafts` that nobody else would get, because Git ignores them.
     ignored: Vec<FilePath>,
-    /// Whether a status was given that no entry needs.
-    has_unused_status: bool,
+    /// Whether an entry needs the status that somebody gave for all without one. Nothing if
+    /// nobody did.
+    needs_given_status: Option<bool>,
     /// Records that may be missing from what this was compared with. Each is a sentence
     /// that is safe to print.
     gaps: Vec<String>,
@@ -179,9 +180,15 @@ fn work_out(
     let is_left = |own: &Underlined| !own.is_entry || left.contains(&own.range.start);
     split.underlined.retain(is_left);
     let doubtful_from = split.doubtful_from();
-    let has_unused_status = match status {
-        Some(status) => !give_status(&path, types, &mut entries, status, doubtful_from)?,
-        None => false,
+    let needs_given_status = match status {
+        Some(status) => Some(give_status(
+            &path,
+            types,
+            &mut entries,
+            status,
+            doubtful_from,
+        )?),
+        None => None,
     };
 
     let superseded: HashSet<&str> = records
@@ -246,7 +253,7 @@ fn work_out(
         has_config: config.has_file(),
         has_table: config.record_limit().is_some(),
         ignored,
-        has_unused_status,
+        needs_given_status,
         gaps,
     })
 }

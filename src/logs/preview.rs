@@ -21,7 +21,7 @@ const MOST_CORRECTIONS: usize = 30;
 /// The most headings that give no status that are named.
 const MOST_HEADINGS: usize = 5;
 /// The most different things that entries say about their status that are shown, and the
-/// most IDs for each. Nothing else names them once the records are written.
+/// most IDs for each, and for the rest. Nothing else names them once the records are written.
 const MOST_SAID: usize = 100;
 const MOST_SAYING: usize = 200;
 
@@ -293,15 +293,14 @@ impl Log {
         )
     }
 
-    /// Names every entry that says something else about its status than what it gets. Nobody
-    /// may notice that later.
+    /// Names every entry that may say something else about its status than what it gets,
+    /// because nobody may notice that later.
     fn explain_said(&self) -> Option<String> {
         let mut found: Vec<(&Said, Vec<&str>)> = Vec::new();
         let mut positions = HashMap::new();
         for entry in self.drafts.iter().map(|own| &own.entry) {
             for said in entry.says_else() {
-                let key = (&said.words, said.is_title);
-                let position = *positions.entry(key).or_insert(found.len());
+                let position = *positions.entry(&said.words).or_insert(found.len());
                 if position == found.len() {
                     found.push((said, Vec::new()));
                 }
@@ -309,24 +308,32 @@ impl Log {
             }
         }
         if found.is_empty() {
-            return None;
+            // Letters that English does not have show best that this matters.
+            let is_other = |own: char| own.is_alphabetic() && !own.is_ascii();
+            let matters = self.needs_given_status == Some(true) && self.text.contains(is_other);
+            return matters.then(|| {
+                "Nothing in the entries looks like another status than the one that --status \
+                 gives, but only English words are known."
+                    .to_owned()
+            });
         }
-        let mut text = "These say something else about their own status. Compare it with the one \
-                        that they get. Only a line such as `Status: open` decides, if it has \
-                        nothing but a status of the type, and is the only one in the entry:"
-            .to_owned();
+        let start = "These may say something else about their own status than what they get, so \
+                     compare the two. Only a heading above decides, or a line such as `Status: \
+                     open` with nothing else on it, if the entry has one such line. Only English \
+                     words are known:";
+        let mut text = start.to_owned();
         for (said, ids) in found.iter().take(MOST_SAID) {
             let _ = write!(
                 text,
-                "\n    \"{}\"{}: {}",
+                "\n    \"{}\": {}",
                 excerpt(&said.words),
-                if said.is_title { " in the title" } else { "" },
                 list_at_most(MOST_SAYING, ids, |own| excerpt(own))
             );
         }
-        if found.len() > MOST_SAID {
-            let more = thousands(found.len() - MOST_SAID);
-            let _ = write!(text, "\n    and {more} more, which the preview has");
+        if let Some(left @ [_, ..]) = found.get(MOST_SAID..) {
+            let ids: Vec<_> = left.iter().flat_map(|(_, ids)| ids).collect();
+            let ids = list_at_most(MOST_SAYING, &ids, |own| excerpt(own));
+            let _ = write!(text, "\n    and {} more: {ids}", thousands(left.len()));
         }
         Some(text)
     }
@@ -501,7 +508,7 @@ impl Log {
                 ids(&missing)
             ));
         }
-        if self.has_unused_status {
+        if self.needs_given_status == Some(false) {
             found.push(
                 "--status changes nothing, because every entry has one without it.".to_owned(),
             );

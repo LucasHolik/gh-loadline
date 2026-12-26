@@ -492,7 +492,14 @@ impl Outline {
                 Event::Start(Tag::BlockQuote(_)) => Some("in a quote"),
                 Event::Start(Tag::CodeBlock(_)) => Some("in code"),
                 // A comment in a line of text may have lines of its own.
-                Event::Start(Tag::HtmlBlock) | Event::InlineHtml(_) => Some("in HTML"),
+                Event::Start(Tag::HtmlBlock) | Event::InlineHtml(_) => {
+                    let is_comment = text[range.clone()].trim_start().starts_with("<!--");
+                    Some(if is_comment {
+                        "in a comment"
+                    } else {
+                        "in HTML"
+                    })
+                }
                 _ => None,
             };
             let last = found.set_apart.last().map_or(0, |(own, _)| own.end);

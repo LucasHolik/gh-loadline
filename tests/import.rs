@@ -895,17 +895,25 @@ mod own_status {
     #[test]
     fn what_does_not_decide_is_named() {
         for (title, text, says) in [
-            ("A", "Status: Tentative", "says \"Tentative\""),
+            ("A", "Status: Tentative", "says \"Status: Tentative\""),
             (
                 "A",
                 "Status: superseded by D-002",
-                "says \"superseded by D-002\"",
+                "says \"Status: superseded by D-002\"",
             ),
-            ("A", "- x\n  - Status: open", "says \"open\""),
-            ("A", "Status: open\n\nStatus: withdrawn", "says \"open\""),
-            ("A", "| Status | open |\n| --- | --- |", "says \"open\""),
+            ("A", "- x\n  - Status: open", "says \"Status: open\""),
+            (
+                "A",
+                "Status: open\n\nStatus: withdrawn",
+                "says \"Status: open\"",
+            ),
+            (
+                "A",
+                "| Status | open |\n| --- | --- |",
+                "says \"Status | open\"",
+            ),
             ("A [proposed]", "x", "says \"proposed\""),
-            ("A is still OPEN", "x", "says \"OPEN\""),
+            ("A is still OPEN", "x", "says \"still OPEN\""),
         ] {
             for (heading, args) in [
                 ("## Accepted", &[][..]),
@@ -913,7 +921,7 @@ mod own_status {
             ] {
                 let log = format!("{heading}\n\n### D-001. {title}\n\n{text}\n");
                 let found = preview(&log, &[], args);
-                let more = "These say something else about their own status.";
+                let more = "These may say something else about their own status";
                 assert_has(&found, &["decision, accepted: 1 in", says, more]);
             }
             let log = format!("## Notes\n\n### D-001. {title}\n\n{text}\n");
@@ -928,6 +936,7 @@ mod own_status {
             ("A [accepted]", "Status: Accepted"),
             ("A", "```\nStatus: open\n```"),
             ("A", "<!-- Status: open -->"),
+            ("A", "Accepted on 2026-01-01, after the exit status was 2."),
             ("Keep `OPEN` as it is", "Files stay open."),
         ] {
             let log = format!("## Accepted\n\n### D-001. {title}\n\n{text}\n");
@@ -949,6 +958,50 @@ mod own_status {
             let id = format!("D-{index:03}");
             assert!(found.matches(&id).count() > 1, "{id} is not in {found}");
         }
+    }
+
+    /// Items of a list have their status beside the title most often.
+    #[test]
+    fn what_stands_beside_the_title_of_an_item_is_named() {
+        let log = "# Bugs\n\n## Open\n\n- **B-001. A** (fixed)\n- **B-002. B** text\n\n## Fixed\n\n\
+                   - **B-003. C** - WONTFIX: no\n- **B-004. D** [superseded] Because.\n\
+                   - **B-005. E.** SUPERSEDED. Why.\n- **B-006. F** \u{2014} SUPERSEDED\n\
+                   - **B-007. G.** Fixed in 1.2.\n";
+        let found = preview(log, &[], &[]);
+        let expected = "Only English words are known:\n    \"(fixed)\": B-001\n    \"WONTFIX: no\": \
+                        B-003\n    \"[superseded] Because\": B-004\n    \"SUPERSEDED\": B-005, \
+                        B-006\n";
+        let groups = ["bug, open: 2 in", "bug, fixed: 5 in"];
+        assert_has(&found, &[groups[0], groups[1], expected]);
+        assert_eq!(found.matches("B-002").count(), 1, "{found}");
+        assert_eq!(found.matches("B-007").count(), 1, "{found}");
+    }
+
+    /// Nobody can tell what another language says, so whoever gives a status has to look.
+    #[test]
+    fn a_log_in_another_language_is_no_silent_agreement() {
+        const NOTE: &str = "only English words are known";
+        const GIVEN: [&str; 2] = ["--status", "accepted"];
+        let log = "## Notizen\n\n### D-001. Größe\n\n**Zustand**: ersetzt\n";
+        let found = preview(log, &[], &GIVEN);
+        assert_eq!(found.matches(NOTE).count(), 1, "{found}");
+        // Once is enough, and it is only about what somebody gives.
+        let found = preview(&log.replace("Zustand", "Status"), &[], &GIVEN);
+        let expected = "Only English words are known:\n    \"Status: ersetzt\": D-001\n";
+        assert_has(&found, &[expected]);
+        assert_lacks(&found, &[NOTE]);
+        let found = preview(&log.replace("Notizen", "Open"), &[], &[]);
+        assert_lacks(&found, &["nglish"]);
+    }
+
+    /// Hundreds of things that are all different would bury the rest, but no ID is left out.
+    #[test]
+    fn a_long_list_of_what_is_said_is_cut_short() {
+        let entry = |own| format!("### D-{own:03}. A\n\nStatus: open since {own}\n\n");
+        let log = "## Closed\n\n".to_owned() + &(1..=103).map(entry).collect::<String>();
+        let found = preview(&log, &[], &[]);
+        let expected = "\"Status: open since 100\": D-100\n    and 3 more: D-101, D-102, D-103\n";
+        assert_has(&found, &[expected]);
     }
 
     #[test]
