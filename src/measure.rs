@@ -3,6 +3,7 @@
 use std::cmp::Ordering;
 
 use crate::config::{Config, DEFAULT_RECORD_LIMIT, Limit};
+use crate::conflicts;
 use crate::entry;
 use crate::frontmatter;
 use crate::imports::{Imports, Load};
@@ -98,15 +99,16 @@ pub fn load(
     if entry::loads_imports(path) {
         return imports.follow(path).map(Some);
     }
-    let load = |tokens| {
+    let load = |tokens, conflict: Option<usize>| {
         Some(Load {
             files: vec![(path.clone(), tokens)],
             not_counted: Vec::new(),
             too_large: Vec::new(),
+            conflicts: Vec::from_iter(conflict.map(|line| (path.clone(), line))),
         })
     };
     if let Some(tokens) = records.tokens(path) {
-        return Ok(load(tokens));
+        return Ok(load(tokens, None));
     }
     let contents = match repo.read(path) {
         Ok(contents) if tokens::is_binary(&contents) && !limit.is_exact => return Ok(None),
@@ -115,7 +117,8 @@ pub fn load(
         }
         contents => contents?,
     };
-    Ok(load(tokens::estimate(&contents)))
+    let conflict = conflicts::first_in(path, &String::from_utf8_lossy(&contents));
+    Ok(load(tokens::estimate(&contents), conflict))
 }
 
 /// Completes "because", for a repository in which no file has a limit.

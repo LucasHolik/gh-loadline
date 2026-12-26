@@ -6,6 +6,7 @@ mod block;
 mod check;
 mod citations;
 mod config;
+mod conflicts;
 mod context;
 mod entry;
 mod findings;

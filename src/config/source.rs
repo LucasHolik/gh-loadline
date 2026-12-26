@@ -7,6 +7,7 @@ use std::ops::Range;
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
+use crate::conflicts;
 use crate::repo::{ReadError, Repo};
 use crate::text::{nearest, printable};
 
@@ -105,6 +106,10 @@ impl<'t> Source<'t> {
         } = self.format;
         let contents = self.text.as_bytes();
         let document = DeTable::parse(self.text).map_err(|error| {
+            if let Some(line) = self.text.lines().position(conflicts::is_mark) {
+                let message = format!("this is a merge conflict. {}", conflicts::NEXT_STEP);
+                return ConfigError::new(file, Some(line + 1), message);
+            }
             let start = error.span().map(|span| span.start);
             let next_step = if start.is_some_and(|start| is_separator(contents, start)) {
                 "Write a number with digits only, such as `5000` or `5_000`, not `5,000`."
