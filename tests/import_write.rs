@@ -274,6 +274,17 @@ fn running_it_twice_changes_nothing() {
     assert!(after == before);
 }
 
+#[test]
+fn one_entry_that_is_a_record_already_stays_as_it_is() {
+    let log = "## Accepted\n\n### D-001. A\n\na\n";
+    let sandbox = Sandbox::new();
+    let repo = repo_with(&sandbox, log, &[]);
+    written(&sandbox, &repo, &[]);
+    write(&repo, LOG, log.to_owned() + "\n### D-002. B\n\nb\n");
+    let expected = "1 entry is a record already, with the same text, and stays as it is: D-001.";
+    assert_has(&written(&sandbox, &repo, &[]), &[expected]);
+}
+
 /// A record that somebody renamed or moved is still the one with the ID.
 #[test]
 fn a_record_that_was_renamed_is_still_the_same() {

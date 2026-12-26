@@ -144,7 +144,8 @@ pub struct Links {
     /// Pieces of HTML, in which a link is not Markdown.
     pub html: Vec<Range<usize>>,
     /// Where each heading starts, in order, with the name that links to it have on GitHub,
-    /// such as `context-1`. Without headings in HTML.
+    /// such as `context-1`. Without headings in HTML, and without those whose name cannot be
+    /// told, or may lead to something else that comes first.
     pub headings: Vec<(usize, String)>,
 }
 
@@ -317,6 +318,9 @@ impl Links {
                 _ => {}
             }
         }
+        let html = found.html.iter().map(|own| &text[own.clone()]);
+        anchors.read_html(&html.collect::<String>());
+        found.headings.retain(|(_, name)| anchors.is_certain(name));
         let definitions = events.reference_definitions().iter();
         found.definitions = definitions
             .map(|(label, own)| {
@@ -410,6 +414,32 @@ fn destination_at(text: &str, range: Range<usize>) -> Option<Range<usize>> {
         end => end.unwrap_or(own.len() - start),
     };
     Some(range.start + start..range.start + start + end)
+}
+
+/// The values of the attributes with these names in a piece of HTML, such as `a.png` for
+/// `src="a.png"` and `src=a.png`. Also those whose names only end like these.
+pub fn values_in_html<'h>(html: &'h str, names: &[&str]) -> impl Iterator<Item = &'h str> {
+    let mut parts = html.split('=').peekable();
+    std::iter::from_fn(move || {
+        loop {
+            let before = parts.next()?.trim_ascii_end().as_bytes();
+            let after = parts.peek()?.trim_ascii_start();
+            let is_meant = names.iter().any(|name| {
+                let start = before.len().saturating_sub(name.len());
+                before[start..].eq_ignore_ascii_case(name.as_bytes())
+            });
+            if is_meant {
+                // It may go on after another `=`, but that is enough to name it.
+                let own = match after.chars().next() {
+                    Some(quote @ ('"' | '\'')) => after[1..].split(quote).next(),
+                    _ => after
+                        .split(|own: char| own == '>' || own.is_whitespace())
+                        .next(),
+                };
+                return Some(own.unwrap_or_default());
+            }
+        }
+    })
 }
 
 /// Where something starts before this place that goes on after it, such as a code block or

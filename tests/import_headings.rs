@@ -21,6 +21,7 @@ fn imported(sandbox: &Sandbox, log: &str) -> (PathBuf, String) {
     let repo = sandbox.repo("repo");
     write(&repo, "loadline.toml", "version = 1\n[records]\n");
     write(&repo, LOG, log);
+    write(&repo, "docs/o.md", "Another file.\n");
     let run = import(sandbox, &repo, &["--write", "--status", "accepted"]);
     assert_eq!((run.code, run.stderr.as_str()), (Some(0), ""), "{run:?}");
     (repo, run.stdout)
@@ -152,25 +153,93 @@ fn other_places_in_the_log_are_named() {
     assert!(printed.contains("Do that by hand: D-001 (#here)."));
 }
 
-/// Version 0.3.0 had such links lead to the log. Those records are not new entries.
+/// The heading of the entry has the same name, but these lead to other pages, or to one that
+/// has no headings.
 #[test]
-fn a_record_that_an_older_version_wrote_is_known() {
+fn a_link_to_such_a_heading_elsewhere_still_leads_there() {
     let sandbox = Sandbox::new();
-    let log = "### D-001. A\n\n[own](#context) [b](log.md)\n\n#### Context\n";
-    let (repo, _) = imported(&sandbox, log);
-    let new = fs::read_to_string(repo.join(FIRST)).unwrap();
-    assert!(new.contains("[own](#context) [b](../log.md)"), "{new}");
-    let old = new.replace("(#context)", "(../log.md#context)");
-    write(&repo, FIRST, &old);
-    let run = import(&sandbox, &repo, &["--write"]);
-    assert_eq!(run.code, Some(0), "{run:?}");
-    assert!(
-        run.stdout.contains("already, with the same text"),
-        "{run:?}"
+    let (repo, printed) = imported(
+        &sandbox,
+        "# Log\n\n### D-001. A\n\n[1](o.md#context) [2](https://example.com/#context) [3][o] \
+         [4](log.md?plain=1#context)\n\n#### Context\n\n[o]: o.md#context\n",
     );
-    assert_eq!(fs::read_to_string(repo.join(FIRST)).unwrap(), old);
-    // Any other text is still another one.
-    write(&repo, FIRST, new.replace("(#context)", "(#other)"));
-    let run = import(&sandbox, &repo, &["--write"]);
-    assert_eq!(run.code, Some(2), "{run:?}");
+    assert_eq!(
+        body(&repo, FIRST),
+        "[1](../o.md#context) [2](https://example.com/#context) [3][o] \
+         [4](../log.md?plain=1#context)\n\n#### Context\n\n[o]: ../o.md#context"
+    );
+    let named = "D-001 (log.md?plain=1#context).";
+    assert!(printed.contains(named), "{printed}");
+}
+
+/// An entry with a heading `Context` and a link to it, after another entry and before
+/// something else in the log.
+#[track_caller]
+fn assert_link(before: &str, after: &str, stays: bool) {
+    let link = if stays { "" } else { "../log.md" };
+    let log = format!(
+        "# Log\n\n### D-001. A\n\n{before}\n\n### D-002. B\n\n[x](#context)\n\n#### Context\n\n\
+         # More\n\n{after}\n"
+    );
+    let second = format!("[x]({link}#context)\n\n#### Context");
+    let printed = assert_bodies(&log, before, &second);
+    let is_named = printed.contains("D-002 (#context).");
+    assert_eq!(is_named, !stays, "{log}\n{printed}");
+}
+
+/// GitHub counts headings in HTML too, and `id` and `name` are places to link to.
+#[test]
+fn html_that_may_have_the_name_of_a_heading_makes_it_uncertain() {
+    for html in [
+        "<h4>Context</h4>",
+        "<H2 align=\"center\">\n\nContext\n\n</H2>",
+        "Text <h4>Con<b>text</b></h4>",
+        "<a id=\"context\"></a>",
+        "Text <a name = 'Context'></a>",
+        "<div\nid=\ncontext>\n</div>",
+        "<a id=\"&#99;ontext\"></a>",
+    ] {
+        assert_link(html, "c", false);
+        assert_link("a", html, false);
+    }
+    for html in [
+        "a<br>b",
+        "<hr>",
+        "<!-- Context -->",
+        "<details>\n<summary>Context</summary>\n\nText\n\n</details>",
+        "<a id=\"d-001\"></a> <img alt=\"Context\" src=\"https://a.b/c.png\">",
+        "`<h4>Context</h4>`",
+    ] {
+        assert_link(html, "c", true);
+        assert_link("a", html, true);
+    }
+}
+
+/// The heading is the first of its name in the record, where HTML has that name.
+#[test]
+fn html_may_have_the_name_that_a_heading_would_get_in_the_record() {
+    let text = "<a id=\"context\"></a>\n\n#### Context\n\n[x]";
+    assert_bodies(
+        &format!("### D-001. A\n\n#### Context\n\n### D-002. B\n\n{text}(#context-1)\n"),
+        "#### Context",
+        &format!("{text}(../log.md#context-1)"),
+    );
+}
+
+/// GitHub drops the question mark, so it gives the name to the first heading. Nothing tells
+/// it from a mark on a letter, which GitHub keeps.
+#[test]
+fn punctuation_that_may_be_dropped_makes_a_heading_uncertain() {
+    assert_bodies(
+        "### D-001. A\n\n#### لماذا؟\n\n### D-002. B\n\n[x](#لماذا)\n\n#### لماذا\n",
+        "#### لماذا؟",
+        "[x](../log.md#لماذا)\n\n#### لماذا",
+    );
+    // No other heading is like it.
+    let second = "[x](#ก่า) [y](#هدف)\n\n#### ก่า\n\n#### هدف";
+    assert_bodies(
+        &format!("### D-001. A\n\n#### لماذا؟\n\n### D-002. B\n\n{second}\n"),
+        "#### لماذا؟",
+        second,
+    );
 }

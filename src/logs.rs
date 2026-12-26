@@ -347,7 +347,7 @@ fn give_status(
 /// Whether a file with the ID of an entry has the text that the entry would get there,
 /// whatever its fields say: somebody may have added `paths`, or changed the status. Git
 /// may have changed the ends of the lines. Where there is no text, only the title can
-/// tell. An older version may have written it too.
+/// tell.
 fn is_text_of(repo: &Repo, file: &FilePath, entry: &Entry, mover: &Mover) -> bool {
     let contents = repo.read(file).ok();
     let Some(contents) = contents.and_then(|own| String::from_utf8(own).ok()) else {
@@ -362,8 +362,7 @@ fn is_text_of(repo: &Repo, file: &FilePath, entry: &Entry, mover: &Mover) -> boo
         text.trim_matches(['\n', '\r']).to_owned()
     };
     let text = plain(document.body());
-    let is_same = plain(&mover.move_to(entry, file).text) == text
-        || plain(&mover.text_of_0_3_0(entry, file)) == text;
+    let is_same = plain(&mover.move_to(entry, file).text) == text;
     let has_title = || {
         let fields = document.fields().unwrap_or_default();
         let mut titles = fields.iter().filter(|own| own.name == "title");
