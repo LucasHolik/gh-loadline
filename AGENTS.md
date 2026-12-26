@@ -131,6 +131,7 @@ Only if a secret has been committed or exposed, or if something would cost money
 - **Dependencies**: Rust through `rustup`, and Git. Cargo fetches the rest.
 - **Run everything**: `scripts/verify.sh`
 - **Run tests**: `cargo test --locked`
+- **Run benchmarks**, before a release: `cargo test --release --locked --test speed --test changed -- --ignored --nocapture --test-threads 1`, with nothing else running
 - **Lint and format**: `cargo clippy --locked --all-targets -- -D warnings` and `cargo fmt --check`
 - **Type check**: part of `cargo clippy`
 - **Build or run**: `cargo run -- check`
