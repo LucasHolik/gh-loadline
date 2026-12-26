@@ -37,7 +37,7 @@ Tests with a time bound must leave room for the Intel macOS runner (B-002).
 
 ## Part 4b: `init`
 
-**Status**: in progress on `phase-3-part4b-init`, which has part 4a merged in: attempt 3 of 3, in review. The first two reviews found new errors from files that `init` creates, CLAUDE.local.md that was not looked at, and printed steps of `init` and `import` that contradicted each other. All are fixed. It departs from the text below in one point: no CLAUDE.md where Claude Code would then stop reading another AGENTS.md (D-043)
+**Status**: done, in three attempts. The first two reviews found new errors from files that `init` creates, CLAUDE.local.md that was not looked at, and printed steps of `init` and `import` that contradicted each other. All are fixed. It departs from the text below in one point: no CLAUDE.md where Claude Code would then stop reading another AGENTS.md (D-043)
 
 **Goal**: one command from nothing to a passing `check`.
 
@@ -60,7 +60,7 @@ Tests with a time bound must leave room for the Intel macOS runner (B-002).
 
 ## Part 5: the hook
 
-**Status**: in progress on `phase-3-part5-hook`, which is based on part 4b: attempt 3 of 3. The second review found two small things: a hostile `package.json` could use up the memory, and the output was wrong about rebases. The first found, and the second attempt fixed, that the output could say that a check runs which does not, that `GIT_CONFIG` in the environment hid a shared folder of hooks, and that no test held the promises of the one function that writes into `.git`
+**Status**: in progress on `phase-3-part5-hook`, which is based on part 4b: attempt 3 of 3, in review. The second review found two small things: a hostile `package.json` could use up the memory, and the output was wrong about rebases. The first found, and the second attempt fixed, that the output could say that a check runs which does not, that `GIT_CONFIG` in the environment hid a shared folder of hooks, and that no test held the promises of the one function that writes into `.git`
 
 **Goal**: `check` runs before each commit for whoever wants it.
 
