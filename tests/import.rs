@@ -1114,6 +1114,14 @@ mod own_status {
             ("<!-- x --> Not handled, low priority.", LOW),
             ("See [Not handled, low priority](spec.md).", LOW),
             ("It is NOT handled, on purpose.", "NOT handled, on purpose"),
+            (
+                "Text. Not yet handled, phase 4.",
+                "Not yet handled, phase 4",
+            ),
+            (
+                "Text. Not yet\nhandled, phase 4.",
+                "Not yet handled, phase 4",
+            ),
             // Nor does another status before it.
             ("Handled by hand. Not handled, low priority.", LOW),
             ("The status is open. Not handled, low priority.", LOW),
@@ -1150,6 +1158,7 @@ mod own_status {
     fn what_only_looks_as_if_it_denies_a_status_is_not_quoted() {
         for text in [
             "It is not handled on Windows.",
+            "It is not yet handled on Windows. It prints `Not yet handled` then.",
             "It prints `Not handled` then.",
             "It prints `error: Not\nhandled` then.",
             "It prints ``a ` Not handled`` then.",

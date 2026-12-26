@@ -321,7 +321,7 @@ impl Reader {
         quoted.collect()
     }
 
-    /// The sentence that a text starts with, if its second word is that for a status.
+    /// The sentence that a text starts with, if "Not" or "Not yet" and a status start it.
     fn denial(&self, text: &str) -> Option<String> {
         let line = Line::new(text);
         let status = self.status_at(&line, 0)?;
@@ -329,9 +329,13 @@ impl Reader {
             return None;
         };
         // They may be on two lines, but not in two sentences or paragraphs.
-        let between = &text[not.range.end..next.range.start];
         let is_gap = |own: char| own.is_whitespace() || "*_>".contains(own);
-        if not.plain != "not" || !between.chars().all(is_gap) || between.matches('\n').count() > 1 {
+        let is_together = |pair: &[Word]| {
+            let between = &text[pair[0].range.end..pair[1].range.start];
+            between.chars().all(is_gap) && between.matches('\n').count() < 2
+        };
+        let mut pairs = line.words[..=status.start.max(1)].windows(2);
+        if not.plain != "not" || !pairs.all(is_together) {
             return None;
         }
         let end = line.words[status.end - 1].range.end;
@@ -401,15 +405,20 @@ impl Reader {
     }
 
     /// The words that are the name of a status, if they are not in code and it starts at this
-    /// one, or right after it if this one may change what it says. A type may have a status
-    /// that starts with such a word itself.
+    /// one, or right after it if this one may change what it says, as "not yet" does too. A
+    /// type may have a status that starts with such a word itself.
     fn status_at(&self, line: &Line, at: usize) -> Option<Range<usize>> {
         let from = |start: usize| {
             let length = self.status_length(&line.words[start..])?;
             Some(start..start + length)
         };
-        let is_changed = || BEFORE.contains(&&*line.words[at].plain);
-        from(at).or_else(|| is_changed().then(|| from(at + 1))?)
+        let is_word = |at: usize, own: &str| line.words.get(at).is_some_and(|it| it.plain == own);
+        let before = if is_word(at, "not") && is_word(at + 1, "yet") {
+            2
+        } else {
+            usize::from(BEFORE.contains(&&*line.words[at].plain))
+        };
+        from(at).or_else(|| (before > 0).then(|| from(at + before))?)
     }
 
     /// How many of these words, from the first one on, are the name of a status.
