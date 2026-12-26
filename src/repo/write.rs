@@ -1,4 +1,5 @@
-//! Creates, changes and renames files. Nothing else in Loadline writes to disk.
+//! Creates, changes and renames files. Nothing else in Loadline writes to disk, except that
+//! `hook.rs` can create the one file of the pre-commit hook in `.git`.
 //!
 //! It holds these promises. Nothing is written out of the repository, through a
 //! symlink, into `.git`, or into a submodule or another repository. No file is

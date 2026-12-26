@@ -3,6 +3,7 @@
 
 mod asked;
 mod changed;
+mod hook;
 mod names;
 mod planned;
 mod write;
@@ -23,6 +24,7 @@ use crate::tokens;
 use planned::Planned;
 
 pub use asked::Asked;
+pub use hook::{Hook, HookPlace};
 pub use write::Change;
 
 /// The largest file that is read, in bytes, to bound the memory used (E-003).
@@ -736,6 +738,18 @@ fn failure(output: &Output) -> DiscoverError {
 /// Other commands may have more. One that compares files on disk also needs
 /// `without_filters` in `changed.rs`. Every Git command must start here.
 fn git() -> Command {
+    let mut command = git_with_its_hooks();
+    // No hook is needed. On Windows this path could be a real folder, so there
+    // hooks rely on the settings in the other function.
+    if cfg!(unix) {
+        command.args(["-c", "core.hooksPath=/dev/null"]);
+    }
+    command
+}
+
+/// The same, except that Git knows where its hooks are, and could run them. This is only
+/// for `config` and `rev-parse`, which run none, to find out where that is.
+fn git_with_its_hooks() -> Command {
     let mut command = Command::new("git");
     // Git asks this program which files have changed.
     command.args(["-c", "core.fsmonitor=false"]);
@@ -750,16 +764,14 @@ fn git() -> Command {
     // The protocols do not cover a bundle, which Git would download or copy and
     // then unpack, running a hook. An empty value means no bundle.
     command.args(["-c", "fetch.bundleURI="]);
-    // No hook is needed. On Windows this path could be a real folder, so there
-    // hooks rely on the settings above.
-    if cfg!(unix) {
-        command.args(["-c", "core.hooksPath=/dev/null"]);
-    }
     // These change what a path given to Git means. The first would turn the `:/`
     // in `ls_files` into the name of a file.
     for name in ["LITERAL", "GLOB", "NOGLOB", "ICASE"] {
         command.env_remove(format!("GIT_{name}_PATHSPECS"));
     }
+    // Names a file that `git config` alone reads, in place of the config that every
+    // other command uses.
+    command.env_remove("GIT_CONFIG");
     // Hints are advice for people who use Git by hand, in several lines that would
     // each look like a warning. Git before 2.46 does not know this.
     command.env("GIT_ADVICE", "0");
