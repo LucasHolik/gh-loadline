@@ -933,6 +933,12 @@ mod own_status {
                 "- **D-001. Use X** (High, dropped) Text",
                 "(High, dropped) Text",
             ),
+            ("- **D-001. Use X** (High, fixed)", "(High, fixed)"),
+            (
+                "- **D-001. Use X** [High] \u{b7} fixed",
+                "[High] \u{b7} fixed",
+            ),
+            ("- **D-001. Use X** \u{b7} fixed", "fixed"),
         ] {
             let found = preview(&format!("{entry}\n"), &[], &["--status", "accepted"]);
             let expected = [

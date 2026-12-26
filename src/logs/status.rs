@@ -461,7 +461,7 @@ impl<'t> Line<'t> {
 
     fn starts_with_mark(&self) -> bool {
         let start = self.words.first().map_or(0, |own| own.range.start);
-        self.text[..start].contains(['(', '[', '·'])
+        self.text[..start].contains(['(', '['])
     }
 
     fn is_about_who(&self, at: usize) -> bool {
@@ -712,7 +712,6 @@ mod tests {
             // Beside the title of an item.
             ("(High, fixed)", "(High, fixed)"),
             ("[P1] [fixed]", "[P1] [fixed]"),
-            ("· High · Fixed", "· High · Fixed"),
             // The same is said once.
             ("Fixed it.\nFixed it.", "Fixed it"),
             ("Not fixed yet", "Not fixed yet"),
