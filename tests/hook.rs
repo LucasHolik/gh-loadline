@@ -19,6 +19,10 @@ const RUNS: &str = "runs `loadline check` already, so no other hook was installe
 /// A line that is over every limit of tokens.
 const TOO_LONG: usize = 20_000;
 
+/// How a stand-in for `gh` lists its extensions, as the real one does if nobody watches.
+const LIST: &str = "if [ \"$1 $2\" = 'extension list' ]; then\n\
+                    printf 'gh loadline\\towner/gh-loadline\\tv1.0.0\\n'; exit 0; fi\n";
+
 /// What a hook finds on the PATH.
 #[derive(Clone, Copy, Debug)]
 enum Installed {
@@ -43,7 +47,7 @@ fn path_with(sandbox: &Sandbox, installed: Installed) -> OsString {
             let folder = sandbox.path("only-gh");
             let binary = binary.to_str().unwrap().replace('\\', "/");
             let gh = format!(
-                "#!/bin/sh\n[ \"$1\" = loadline ] || exit 1\nshift\nexec '{binary}' \"$@\"\n"
+                "#!/bin/sh\n{LIST}[ \"$1\" = loadline ] || exit 1\nshift\nexec '{binary}' \"$@\"\n"
             );
             write(&folder, "gh", gh);
             allow_running(&folder.join("gh"));
@@ -75,6 +79,18 @@ fn commit_with(sandbox: &Sandbox, folder: &Path, installed: Installed, args: &[&
 
 fn commit(sandbox: &Sandbox, folder: &Path, args: &[&str]) -> Run {
     commit_with(sandbox, folder, Installed::Loadline, args)
+}
+
+/// Commits where only this script has the name of a program, `loadline` or `gh`.
+fn commit_with_script(sandbox: &Sandbox, repo: &Path, name: &str, script: &str) -> Run {
+    let folder = sandbox.path(&format!("only-this-{name}"));
+    write(&folder, name, format!("#!/bin/sh\n{script}"));
+    allow_running(&folder.join(name));
+    let path = path_with(sandbox, Installed::Nothing);
+    let folders = std::iter::once(folder).chain(std::env::split_paths(&path));
+    let mut git = git_with(sandbox, repo, Installed::Nothing);
+    git.env("PATH", std::env::join_paths(folders).unwrap());
+    run(git.args(["commit", "--allow-empty", "--message=Test"]))
 }
 
 #[track_caller]
@@ -279,7 +295,6 @@ fn a_commit_goes_through_exactly_when_the_check_passes() {
 fn a_loadline_that_cannot_run_stops_the_commit_and_says_so() {
     let sandbox = Sandbox::new();
     let repo = repo_with_hook(&sandbox);
-    let folder = sandbox.path("broken");
     for (code, is_the_check) in [
         (127, false),
         (139, false),
@@ -287,13 +302,7 @@ fn a_loadline_that_cannot_run_stops_the_commit_and_says_so() {
         (1, true),
         (2, true),
     ] {
-        write(&folder, "loadline", format!("#!/bin/sh\nexit {code}\n"));
-        allow_running(&folder.join("loadline"));
-        let path = path_with(&sandbox, Installed::Nothing);
-        let folders = std::iter::once(folder.clone()).chain(std::env::split_paths(&path));
-        let mut git = git_with(&sandbox, &repo, Installed::Nothing);
-        git.env("PATH", std::env::join_paths(folders).unwrap());
-        let run = run(git.args(["commit", "--allow-empty", "--message=Test"]));
+        let run = commit_with_script(&sandbox, &repo, "loadline", &format!("exit {code}\n"));
         assert_eq!(run.code, Some(1), "{run:?}");
         let failed = format!("because Loadline itself failed, with exit code {code}.");
         assert_eq!(run.stderr.contains(STOPPED), is_the_check, "{run:?}");
@@ -460,8 +469,8 @@ fn a_second_run_changes_nothing_and_says_so() {
         CREATED,
         "created. `git commit` now runs `loadline check` first in this clone, on the files on disk, \
          not on what is staged, and stops if that fails.",
-        "for a merge, rebase or cherry-pick without conflicts, and other clones do not get it, so \
-         run `loadline check` in CI too\n",
+        "Git does not run it for a rebase, or for a merge, cherry-pick or revert without conflicts, \
+         and other clones do not get it, so run `loadline check` in CI too\n",
         "and commit AGENTS.md, CLAUDE.md, loadline-baseline.toml and loadline.toml.\n",
     ];
     assert_has(&text, &expected);
@@ -527,6 +536,31 @@ fn a_hook_of_somebody_else_stays_and_can_run_the_check_too() {
     assert_printed_lines_work(&sandbox, &repo);
     let expected = format!("nothing to write.\n- .git/hooks/pre-commit: {RUNS}");
     assert_not_installed(&sandbox, &repo, &[&expected]);
+}
+
+/// Whatever is wrong with it, nothing may go unchecked in silence.
+#[test]
+fn the_printed_lines_tell_a_loadline_that_fails_from_none() {
+    let sandbox = Sandbox::new();
+    let repo = repo(&sandbox);
+    write(&repo, HOOK, "#!/bin/sh\n");
+    allow_running(&repo.join(HOOK));
+    let lines = lines_after(&set_up(&sandbox, &repo), "add this to it, ");
+    write(&repo, HOOK, format!("#!/bin/sh\n{lines}"));
+    for code in [1, 101, 127, 139] {
+        // The real gh gives 1 for an extension that cannot start, as for one it does not have.
+        for (name, start) in [("loadline", ""), ("gh", LIST)] {
+            let script = format!("{start}exit {code}\n");
+            let stopped = commit_with_script(&sandbox, &repo, name, &script);
+            assert_eq!(stopped.code, Some(1), "{name}, {code}: {stopped:?}");
+            fs::remove_dir_all(sandbox.path(&format!("only-this-{name}"))).unwrap();
+        }
+    }
+    if is_installed_for_everybody() {
+        return;
+    }
+    let other = LIST.replace("loadline", "loadline-of-others") + "exit 1\n";
+    assert_through(&commit_with_script(&sandbox, &repo, "gh", &other));
 }
 
 /// Checks a script with the printed lines through real commits.
@@ -779,6 +813,30 @@ fn nothing_is_written_where_the_folder_of_hooks_was_chosen() {
     assert_printed_lines_work(&sandbox, &repo);
     let expected = format!("\n- .githooks/pre-commit: {RUNS}");
     assert_not_installed(&sandbox, &repo, &[&expected]);
+}
+
+/// Whoever moves the hook of Loadline there has it run in every repository with that folder,
+/// so it is a script like any other there, and not one to replace or delete.
+#[test]
+fn the_hook_of_loadline_in_a_shared_folder_runs_the_check() {
+    let sandbox = Sandbox::new();
+    let repo = repo_with_hook(&sandbox);
+    fs::create_dir(repo.join(".githooks")).unwrap();
+    let shared = ".githooks/pre-commit";
+    fs::rename(repo.join(HOOK), repo.join(shared)).unwrap();
+    sandbox.git(&repo, &["config", "core.hooksPath", ".githooks"]);
+    let expected = format!("\n- {shared}: {RUNS}");
+    assert_not_installed(&sandbox, &repo, &[&expected]);
+    write(&repo, "AGENTS.md", too_long());
+    assert_stopped(&commit(&sandbox, &repo, &["--all"]));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(repo.join(shared), fs::Permissions::from_mode(0o644)).unwrap();
+        let text = init_hook(&sandbox, &repo, &[]).stdout;
+        assert_has(&text, &["has `loadline check`, but is not executable"]);
+        assert_lacks(&text, &["delete"]);
+    }
 }
 
 /// `git config` alone reads the file in this variable, so the setting would seem not to be
@@ -1148,6 +1206,23 @@ fn a_manager_that_a_sparse_checkout_left_out_counts() {
         "Add this to .husky/pre-commit, above",
     ];
     assert_not_installed(&sandbox, &repo, &expected);
+}
+
+/// With a copy of the long key for each short one, this small file would take 400 MB. The limit
+/// makes that fail early, so that it never takes much. macOS does not have such a limit.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_long_key_with_many_below_it_takes_little_memory() {
+    let sandbox = Sandbox::new();
+    let repo = repo(&sandbox);
+    let below = r#""b":1,"#.repeat(40_000);
+    let package = format!(r#"{{"{}":{{{below}"c":1}}}}"#, "k".repeat(10_000));
+    write(&repo, "package.json", package);
+    let mut limited = sandbox.command("sh", &repo);
+    let script = "ulimit -v 200000 && exec \"$0\" init --hook --dry-run";
+    let run = run(limited.args(["-c", script, env!("CARGO_BIN_EXE_loadline")]));
+    assert_eq!(run.code, Some(0), "{run:?}");
+    assert_has(&run.stdout, &["pre-commit: "]);
 }
 
 /// These are not the files of a manager, but look a little like them.

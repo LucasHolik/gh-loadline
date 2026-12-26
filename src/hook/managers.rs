@@ -145,7 +145,8 @@ const fn only_named(
 /// Every one that this repository uses.
 pub fn find(repo: &Repo, place: &HookPlace) -> Vec<Way> {
     let package = repo.read(PACKAGE).unwrap_or_default();
-    let package = keys_of(&String::from_utf8_lossy(&package));
+    let package = String::from_utf8_lossy(&package);
+    let package = keys_of(&package);
     let script = script_behind(place);
     let mut ways: Vec<_> = husky(repo, place, &package).into_iter().collect();
     for manager in MANAGERS {
@@ -222,7 +223,7 @@ fn explain(repo: &Repo, manager: &Manager, file: &str) -> Way {
 
 /// Husky runs a shell script from a folder of its own. Only version 4 and older have a file
 /// with commands.
-fn husky(repo: &Repo, place: &HookPlace, package: &[String]) -> Option<Way> {
+fn husky(repo: &Repo, place: &HookPlace, package: &[Key]) -> Option<Way> {
     const NAME: &str = "Husky";
     let old = (
         &[".huskyrc", "husky.config"][..],
@@ -233,7 +234,7 @@ fn husky(repo: &Repo, place: &HookPlace, package: &[String]) -> Option<Way> {
     let mut old_file = None;
     let file = chosen.map_or(".husky/pre-commit".to_owned(), |(_, script)| script);
     if !is_chosen && !has(repo, ".husky") {
-        let key = package.iter().any(|own| own == "husky");
+        let key = package.contains(&(None, "husky"));
         old_file = first(repo, old).or_else(|| key.then(|| PACKAGE.to_owned()));
         if old_file.is_none() && !is_used(package, "husky") {
             return None;
@@ -296,24 +297,24 @@ fn first(repo: &Repo, (names, ends): (&[&str], &[&str])) -> Option<String> {
 }
 
 /// Whether a package has this key at the top, or depends on something with this name.
-fn is_used(package: &[String], name: &str) -> bool {
+fn is_used(package: &[Key], name: &str) -> bool {
     let places = [
-        "",
-        "dependencies/",
-        "devDependencies/",
-        "optionalDependencies/",
+        None,
+        Some("dependencies"),
+        Some("devDependencies"),
+        Some("optionalDependencies"),
     ];
-    !name.is_empty()
-        && places
-            .iter()
-            .any(|place| package.contains(&format!("{place}{name}")))
+    !name.is_empty() && places.iter().any(|place| package.contains(&(*place, name)))
 }
 
-/// The keys at the top of a JSON object, and those in the objects there, such as
-/// `scripts/test`. Escapes stay as they are.
-fn keys_of(json: &str) -> Vec<String> {
+/// A key of a JSON object, after the key at the top that it is below, if it is below one.
+type Key<'a> = (Option<&'a str>, &'a str);
+
+/// The keys at the top of a JSON object, and those in the objects there. Escapes stay as
+/// they are. Nothing is copied, because a long key may have very many below it.
+fn keys_of(json: &str) -> Vec<Key<'_>> {
     let mut keys = Vec::new();
-    let mut above = "";
+    let mut above = None;
     let mut depth = 0_usize;
     let mut rest = json;
     while let Some(at) = rest.find(['"', '{', '}', '[', ']']) {
@@ -334,10 +335,10 @@ fn keys_of(json: &str) -> Vec<String> {
                     continue;
                 }
                 if depth == 1 {
-                    above = text;
-                    keys.push(text.to_owned());
+                    above = Some(text);
+                    keys.push((None, text));
                 } else if depth == 2 {
-                    keys.push(format!("{above}/{text}"));
+                    keys.push((above, text));
                 }
             }
             b'{' | b'[' => depth += 1,
@@ -382,11 +383,17 @@ mod tests {
         for (json, expected) in [
             (
                 r#"{"husky": {"hooks": {"a": 1}}}"#,
-                &["husky", "husky/hooks"][..],
+                &[(None, "husky"), (Some("husky"), "hooks")][..],
             ),
-            (r#"{"a": {"b" : "^9"}, "c":1}"#, &["a", "a/b", "c"]),
-            (r#"{"a": [{"b": 1}], "c": {}}"#, &["a", "c"]),
-            (r#"{"a": "\"b\": {", "c": "\\", "d": 1}"#, &["a", "c", "d"]),
+            (
+                r#"{"a": {"b" : "^9"}, "c":1}"#,
+                &[(None, "a"), (Some("a"), "b"), (None, "c")],
+            ),
+            (r#"{"a": [{"b": 1}], "c": {}}"#, &[(None, "a"), (None, "c")]),
+            (
+                r#"{"a": "\"b\": {", "c": "\\", "d": 1}"#,
+                &[(None, "a"), (None, "c"), (None, "d")],
+            ),
             (r#"["husky", "é"]}} "a"#, &[]),
             ("", &[]),
         ] {

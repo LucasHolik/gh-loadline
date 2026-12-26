@@ -52,9 +52,16 @@ const MARK: &str = "# Installed by `loadline init --hook`.";
 
 /// The same for a script that somebody has already, which goes on after it. It works in
 /// Husky too, which stops a script at the first command that fails.
-const LINES: &str = "\
-if loadline --version >/dev/null 2>&1; then loadline check || exit 1
-elif gh loadline --version >/dev/null 2>&1; then gh loadline check || exit 1; fi";
+///
+/// It asks whether Loadline is there, not whether it works, so that one that crashes stops
+/// the commit. An extension that cannot start gives the same exit code as none, so only the
+/// list of gh can tell. `grep -q` would end before gh has written all of it, which counts as
+/// a failure in a script with `pipefail`.
+const LINES: &str = r#"if command -v loadline >/dev/null 2>&1; then
+    loadline check || exit 1
+elif gh extension list 2>/dev/null | grep "gh loadline[[:space:]]" >/dev/null; then
+    gh loadline check || exit 1
+fi"#;
 
 /// What to do with a script that Git does not run, after its name.
 const RUN_IT: &str = "is not executable, so Git ignores it. Make it executable with `chmod +x`";
@@ -185,8 +192,8 @@ fn in_own_folder(place: &HookPlace, is_own: bool) -> Plan {
                     "{path}: created. `git commit` now runs `loadline check` first in this clone, on \
                      the files on disk, not on what is staged, and stops if that fails. Where \
                      Loadline is not installed, the hook says so and lets the commit through. Git \
-                     does not run it for a merge, rebase or cherry-pick without conflicts, and other \
-                     clones do not get it, so run `loadline check` in CI too"
+                     does not run it for a rebase, or for a merge, cherry-pick or revert without \
+                     conflicts, and other clones do not get it, so run `loadline check` in CI too"
                 ))
             };
         }
