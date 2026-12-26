@@ -8,8 +8,9 @@ use std::ops::Range;
 use crate::config::{Group, RecordType};
 use crate::records::SUPERSEDED;
 
-/// Words for a status that many logs have, whether or not a type here does.
-pub const WORDS: [(Group, &str); 30] = [
+/// Words for a status that many logs have, whether or not a type here does. `invalid` and
+/// `duplicate` are not here, because most titles with them are about data.
+pub const WORDS: [(Group, &str); 37] = [
     (Group::Open, "open"),
     (Group::Open, "proposed"),
     (Group::Open, "tentative"),
@@ -18,6 +19,8 @@ pub const WORDS: [(Group, &str); 30] = [
     (Group::Open, "investigating"),
     (Group::Open, "in progress"),
     (Group::Open, "deferred"),
+    (Group::Open, "postponed"),
+    (Group::Open, "on hold"),
     (Group::Open, "reopened"),
     (Group::Active, "accepted"),
     (Group::Active, "approved"),
@@ -26,22 +29,29 @@ pub const WORDS: [(Group, &str); 30] = [
     (Group::Active, "mitigated"),
     (Group::Active, "by design"),
     (Group::Retired, "superseded"),
+    (Group::Retired, MISSPELT),
     (Group::Retired, "replaced"),
     (Group::Retired, "deprecated"),
     (Group::Retired, "rejected"),
+    (Group::Retired, "declined"),
     (Group::Retired, "withdrawn"),
     (Group::Retired, "retired"),
     (Group::Retired, "obsolete"),
     (Group::Retired, "abandoned"),
+    (Group::Retired, "dropped"),
     (Group::Retired, "cancelled"),
+    (Group::Retired, "canceled"),
     (Group::Retired, "reverted"),
     (Group::Retired, "fixed"),
     (Group::Retired, "resolved"),
     (Group::Retired, "wontfix"),
+    (Group::Retired, "wont do"),
     (Group::Retired, "done"),
     // It does not say how, so it is no status of a built-in type.
     (Group::Retired, "closed"),
 ];
+/// How many people write `superseded`.
+const MISSPELT: &str = "superceded";
 
 /// What may come after a status in a heading, as in `## Fixed bugs`, besides the names of
 /// the types. Others may make it something of its own, as in `## Open questions`.
@@ -49,20 +59,8 @@ const NOUNS: [&str; 13] = [
     "adr", "bug", "case", "decision", "defect", "entry", "finding", "issue", "item", "problem",
     "record", "task", "ticket",
 ];
-const MONTHS: [&str; 12] = [
-    "january",
-    "february",
-    "march",
-    "april",
-    "may",
-    "june",
-    "july",
-    "august",
-    "september",
-    "october",
-    "november",
-    "december",
-];
+const MONTHS: &str = "january february march april may june july august september october \
+                      november december";
 /// Symbols that say no more than the word next to them. Any other may turn it into its
 /// opposite. The last one only changes how the one before it looks.
 const TICKS: [char; 3] = ['✅', '✔', '\u{fe0f}'];
@@ -79,8 +77,8 @@ const BEFORE: [&str; 8] = [
 ];
 /// The word that comes before what a line says.
 const LABEL: &str = "status";
-/// What separates the parts of a line that each say something of their own.
-const SEPARATORS: [&str; 8] = ["|", "·", ":", "：", "–", "—", " - ", " -- "];
+/// What comes after that word if it is a label at the start of a line.
+const AFTER_LABEL: &str = ":：|·–—-=*_`)]";
 
 /// The longest part of a text that is kept to show what an entry says, in characters.
 const LONGEST_WORDS: usize = 80;
@@ -123,19 +121,17 @@ pub struct Said {
     pub words: String,
     /// All that comes from the status on.
     value: String,
-    /// The only status that `value` names, if nothing in it may change that.
+    /// The status that it names, if nothing in it may change that.
     clear: Option<String>,
 }
 
-/// Where a word is.
-#[derive(Clone, Copy)]
+/// Which text of an entry something is in, or that it comes after a label there.
+#[derive(Clone, Copy, PartialEq)]
 enum Place {
     Title,
-    /// At the start of the first line of the text.
-    FirstText,
-    /// At the start of another line.
-    Start,
-    Middle,
+    FirstLine,
+    Line,
+    Label,
 }
 
 /// A line, or the title of an entry, with its words.
@@ -186,6 +182,8 @@ pub fn stated(line: &str) -> Option<String> {
     let (label, value) = line.trim_matches(is_mark).split_once(':')?;
     let value = value.trim_matches(is_mark);
     let is_status = label.trim_matches(is_mark).eq_ignore_ascii_case(LABEL);
+    // A number or a date in brackets says no more than it does in a heading.
+    let value = without_brackets(value).unwrap_or(value).trim_end();
     (is_status && !value.is_empty()).then(|| value.to_owned())
 }
 
@@ -215,7 +213,7 @@ impl Heading {
 impl Said {
     /// Whether it says that the status is this one, and nothing that may change that.
     pub fn agrees_with(&self, status: &str) -> bool {
-        self.clear == letters(status)
+        self.clear.is_some() && self.clear == letters(status)
     }
 
     /// Whether it is only the name of this status.
@@ -244,12 +242,6 @@ impl Reader {
 
     /// Reads the text of a heading.
     pub fn heading(&self, text: &str) -> Heading {
-        // Any other symbol may say something.
-        let is_mark = |own: char| {
-            own.is_whitespace()
-                || own.is_ascii_punctuation() && !"?~".contains(own)
-                || TICKS.contains(&own)
-        };
         // After one word alone, a question mark says as little as it always did.
         let whole = text.trim_matches(|own| own == '?' || is_mark(own));
         let without = without_brackets(text);
@@ -270,12 +262,14 @@ impl Reader {
     /// Whatever looks like a status in the title of an entry, and in the lines after that.
     /// Some of it is about something else, because one that nobody notices is worse.
     pub fn said<'t>(&self, title: &str, lines: impl Iterator<Item = &'t str>) -> Vec<Said> {
-        let mut found = self.in_title(title);
+        let title = start_of(title, MOST_SEARCHED);
+        let own = self.find(&Line::new(title), Place::Title);
+        let mut found: Vec<_> = own.into_iter().collect();
         // Whether a label stood alone, so that the next line says what it is about.
         let mut is_next = false;
         // The column of a table that has them.
         let mut column = None;
-        let mut is_first = true;
+        let mut place = Place::FirstLine;
         for line in lines {
             let line = start_of(line, MOST_SEARCHED);
             column = column.filter(|_| line.contains('|'));
@@ -284,148 +278,126 @@ impl Reader {
             }
             let cells = || line.trim().trim_matches('|').split('|');
             if let Some(cell) = column.and_then(|own| cells().nth(own)) {
-                found.push(self.quote(cell, 0, 0));
+                found.push(self.quote(cell, cell, Place::Label));
             } else if std::mem::take(&mut is_next) {
-                found.push(self.quote(line, 0, 0));
-            } else if let Some((start, value)) = self.find(&Line::new(line), is_first) {
-                let own = self.quote(line, start, value);
+                found.push(self.quote(line, line, Place::Label));
+            } else if let Some(own) = self.find(&Line::new(line), place) {
                 is_next = own.value.is_empty();
                 found.push(own);
             } else {
                 let is_label = |own: &str| plain(own).trim().eq_ignore_ascii_case(LABEL);
                 column = cells().position(is_label);
             }
-            is_first = false;
+            place = Place::Line;
         }
         let mut seen = HashSet::new();
         found.retain(|own| !own.value.is_empty() && seen.insert(own.words.clone()));
         found
     }
 
-    /// The parts of a title that look like a status.
-    fn in_title(&self, title: &str) -> Vec<Said> {
-        let line = Line::new(start_of(title, MOST_SEARCHED));
-        let mut found = Vec::new();
-        let mut after = 0;
-        for at in 0..line.words.len() {
-            if line.words[at].range.start < after {
-                continue;
-            }
-            let Some((start, value)) = self.at(&line, at, Place::Title) else {
-                continue;
-            };
-            // The colon of a label ends nothing.
-            let own = &line.text[value..];
-            let first = own.len() - own.trim_start_matches([' ', ':', '：']).len();
-            let end = own[first..].find([')', ']', '}', '|', '·', ':', '–', '—']);
-            after = end.map_or(line.text.len(), |end| value + first + end);
-            found.push(self.quote(&line.text[start..after], 0, value - start));
-        }
-        found
-    }
-
-    /// Where the first thing in a line is that looks like a status, and where what it says
-    /// starts, which may be after a label.
-    fn find(&self, line: &Line, is_first: bool) -> Option<(usize, usize)> {
+    /// The first thing in a line that looks like a status, with all that comes after it.
+    fn find(&self, line: &Line, place: Place) -> Option<Said> {
         // The number of an item, a date or a ticked box says nothing.
-        let says_nothing =
-            |own: &&Word| own.plain == "x" || own.plain.bytes().all(|own| own.is_ascii_digit());
-        let start = line.words.iter().take_while(says_nothing).count();
-        (start..line.words.len()).find_map(|at| {
-            let place = match at == start {
-                true if is_first => Place::FirstText,
-                true => Place::Start,
-                false => Place::Middle,
+        let says_nothing = |own: &&Word| own.plain == "x" || own.is_number();
+        let first = line.words.iter().take_while(says_nothing).count();
+        (first..line.words.len()).find_map(|at| {
+            let (value, value_place) = self.at(line, at, at == first, place)?;
+            let start = line.words[at].range.start;
+            let own = plain(&line.text[start..]);
+            let shown = if place == Place::Title {
+                // It often stands in brackets of its own.
+                let end = own.find([')', ']']);
+                let end = end.filter(|end| !own[..*end].contains(['(', '[']));
+                own[..end.unwrap_or(own.len())].to_owned()
+            } else {
+                // The next sentence is most often not about it, and would make each different.
+                // After a label, it may be all that is odd, as in `Status: open. Fixed in 1.2.`
+                let sentence = own.split_once(". ").map(|(own, _)| own);
+                let sentence = sentence.filter(|_| value_place != Place::Label);
+                let before = &line.text[if start < NEAR_START { 0 } else { start }..start];
+                plain(before) + sentence.unwrap_or(&own)
             };
-            self.at(line, at, place)
+            Some(self.quote(&shown, &line.text[value..], value_place))
         })
     }
 
-    /// The same for what starts with one word, if anything does.
-    fn at(&self, line: &Line, at: usize, place: Place) -> Option<(usize, usize)> {
-        let Range { start, end } = line.words[at].range;
-        let is_name = line.words[at].text.starts_with(char::is_uppercase);
-        if line.words[at].plain == LABEL {
-            let after = &line.text[end..];
-            let mark = after.trim_start();
-            let is_separator = |own: &&str| after.starts_with(*own) || mark.starts_with(*own);
-            let is_label = mark.is_empty()
-                || mark.starts_with(['*', '_', '`', ')', ']'])
-                || SEPARATORS.iter().any(is_separator);
-            let is_start = matches!(place, Place::Start | Place::FirstText);
-            if is_start && is_label || is_name && mark.starts_with([':', '：']) {
-                return Some((start, end));
+    /// Where what a line says about a status starts, if it does so with this word.
+    fn at(&self, line: &Line, at: usize, is_first: bool, place: Place) -> Option<(usize, Place)> {
+        let word = &line.words[at];
+        let is_name = word.text.starts_with(char::is_uppercase);
+        if word.plain == LABEL {
+            let mark = line.text[word.range.end..].trim_start();
+            let is_label = mark.is_empty() || mark.starts_with(|own| AFTER_LABEL.contains(own));
+            if is_first && is_label || is_name && mark.starts_with([':', '：']) {
+                return Some((word.range.end, Place::Label));
             }
             // In a sentence, it is most often that of something else.
             let mut near = (at + 1..line.words.len()).take(NEAR_LABEL);
             let own = near.find(|&at| self.status_at(line, at).is_some())?;
-            return Some((start, line.words[own].range.start));
+            return Some((line.words[own].range.start, place));
         }
-        let is_changed = BEFORE.contains(&&*line.words[at].plain);
-        let status = at + usize::from(is_changed);
-        let next = status + self.status_at(line, status)?;
-        let is_last = next == line.words.len();
+        let status = self.status_at(line, at)?;
+        let own = &line.words[status.clone()];
         let is_likely = match place {
-            Place::Title => {
-                let is_in_brackets = line.before(at).contains(['(', '[', '{']);
-                is_in_brackets || (at == 0 || line.is_separated(at)) && line.ends_before(next)
-            }
+            Place::Title => true,
             // Who decided something, or when, is no status.
-            _ if line.words[status].plain == "decided" && line.is_about_who(next) => false,
-            Place::FirstText => true,
+            _ if own[0].plain == "decided" && line.is_about_who(status.end) => false,
+            // Beside the title of an item, others may come before it, as in `(High, fixed)`.
+            Place::FirstLine if is_first || line.starts_with_mark() => true,
             // The rest of a sentence starts with a small letter.
-            Place::Start => is_name || is_last,
-            Place::Middle => line.is_separated(at) && line.ends_before(next),
+            _ => is_first && (is_name || status.end == line.words.len()),
         };
-        let mut own = line.words[status..next].iter();
-        let is_capital = own.all(Word::is_capital);
         // Nothing else is said of so few other things.
-        let is_superseded = line.words[status].plain == SUPERSEDED;
-        (is_likely || is_capital || is_superseded).then_some((start, start))
+        let is_superseded = [SUPERSEDED, MISSPELT].contains(&&*own[0].plain);
+        (is_likely || is_superseded || own.iter().all(Word::is_capital))
+            .then_some((word.range.start, place))
     }
 
-    /// How many words from this one on are the name of a status, if they are not in code.
-    fn status_at(&self, line: &Line, at: usize) -> Option<usize> {
-        let words = &line.words[at.min(line.words.len())..];
+    /// The words that are the name of a status, if they are not in code and it starts at this
+    /// one, or right after it if this one may change what it says.
+    fn status_at(&self, line: &Line, at: usize) -> Option<Range<usize>> {
+        let is_changed = BEFORE.contains(&&*line.words[at].plain);
+        let start = at + usize::from(is_changed);
+        let length = self.status_length(&line.words[start..])?;
+        Some(start..start + length)
+    }
+
+    /// How many of these words, from the first one on, are the name of a status.
+    fn status_length(&self, words: &[Word]) -> Option<usize> {
         let mut name = String::new();
-        let lengths = words
-            .iter()
-            .take(MOST_WORDS)
-            .enumerate()
-            .filter_map(|(index, own)| {
-                name.push_str(&own.plain);
-                (!own.is_code && self.known.contains(&name)).then_some(index + 1)
-            });
+        let lengths = words.iter().take(MOST_WORDS).enumerate();
+        let lengths = lengths.filter_map(|(index, own)| {
+            name.push_str(&own.plain);
+            (!own.is_code && self.known.contains(&name)).then_some(index + 1)
+        });
         lengths.last()
     }
 
-    /// What a line says, given where that starts, and the place after a label.
-    fn quote(&self, line: &str, start: usize, value: usize) -> Said {
-        let is_label = value > start;
-        let is_separator = |own: char| own.is_whitespace() || "|·:：–—-=*_`)]".contains(own);
-        let value = line[value..].trim_start_matches(is_separator);
-        let value = value.trim_end_matches(is_separator);
-        let before = plain(&line[if start < NEAR_START { 0 } else { start }..start]);
-        let own = plain(&line[start..]);
-        // The next sentence is most often not about it, and would make each different. After
-        // a label, it may be all that is odd, as in `Status: open. Fixed in 1.2.`
-        let sentence = own.split_once(". ").map(|(own, _)| own);
-        let shown = before + sentence.filter(|_| !is_label).unwrap_or(&own);
+    /// What is shown of a text, and what it says about a status.
+    fn quote(&self, shown: &str, value: &str, place: Place) -> Said {
+        let shown = plain(shown);
         let shown = shown.trim_matches(|own: char| own.is_whitespace() || "#>|-+_.".contains(own));
         let mut words: String = shown.chars().take(LONGEST_WORDS).collect();
         if words.len() < shown.len() {
             words.push('…');
         }
+        let is_mark = |own: char| own.is_whitespace() || AFTER_LABEL.contains(own);
+        // After a label, backticks are only another kind of mark.
+        let value = match place {
+            Place::Label => plain(value),
+            _ => value.to_owned(),
+        };
+        let value = value.trim_matches(is_mark);
         Said {
             words,
-            clear: self.only_status(value),
+            clear: self.only_status(value, place),
             value: value.to_owned(),
         }
     }
 
     /// The status that a text starts with, if it names no other, and has nothing that may
     /// change what it says.
-    fn only_status(&self, value: &str) -> Option<String> {
+    fn only_status(&self, value: &str, place: Place) -> Option<String> {
         let is_plain = |own: char| {
             own.is_alphanumeric()
                 || own.is_whitespace()
@@ -433,27 +405,29 @@ impl Reader {
                 || "–—‘’“”…·".contains(own)
                 || TICKS.contains(&own)
         };
-        let mut line = Line::new(value);
-        // Around a status, backticks are only another kind of mark.
-        line.words.iter_mut().for_each(|own| own.is_code = false);
-        let length = self.status_at(&line, 0)?;
-        // Such as `Fixed: no`, but not `Fixed: 2026-01-02`.
-        let is_question = line.after(length).trim_start().starts_with(':')
-            && !line.words.get(length).is_some_and(Word::is_number);
-        let name = |at: usize, length: usize| -> String {
-            let words = line.words[at..at + length].iter();
-            words.map(|own| own.plain.as_str()).collect()
-        };
-        let own = name(0, length);
+        let line = Line::new(value);
+        let name = |words: &[Word]| -> String { words.iter().map(|own| &*own.plain).collect() };
+        let length = self.status_length(&line.words)?;
+        let own = name(&line.words[..length]);
         let is_other = |at: usize| {
-            BEFORE.contains(&&*line.words[at].plain)
+            let words = &line.words[at..];
+            BEFORE.contains(&&*words[0].plain)
                 || self
-                    .status_at(&line, at)
-                    .is_some_and(|length| name(at, length) != own)
+                    .status_length(words)
+                    .is_some_and(|length| name(&words[..length]) != own)
         };
-        let is_clear = value.chars().all(is_plain)
-            && !is_question
-            && !(length..line.words.len()).any(is_other);
+        let rest = &value[line.words[length - 1].range.end..];
+        let is_more = match place {
+            Place::Title => false,
+            Place::Label => !only_adds(rest),
+            // Such as `Fixed: no`, but not `Fixed: 2026-01-02`.
+            _ => {
+                rest.trim_start().starts_with(':')
+                    && !line.words.get(length).is_some_and(Word::is_number)
+            }
+        };
+        let is_clear =
+            value.chars().all(is_plain) && !is_more && !(length..line.words.len()).any(is_other);
         is_clear.then_some(own)
     }
 }
@@ -485,31 +459,9 @@ impl<'t> Line<'t> {
         Self { text, words }
     }
 
-    /// What is between a word and the one before it.
-    fn before(&self, at: usize) -> &'t str {
-        let start = at.checked_sub(1).map_or(0, |own| self.words[own].range.end);
-        &self.text[start..self.words[at].range.start]
-    }
-
-    /// What is between the word before this position and the one at it, if there is one.
-    fn after(&self, at: usize) -> &'t str {
-        let end = self
-            .words
-            .get(at)
-            .map_or(self.text.len(), |own| own.range.start);
-        &self.text[self.words[at - 1].range.end..end]
-    }
-
-    fn is_separated(&self, at: usize) -> bool {
-        SEPARATORS.iter().any(|own| self.before(at).contains(own))
-    }
-
-    /// Whether what the words before this position say ends there, or goes on with a date
-    /// or with who or what did it.
-    fn ends_before(&self, at: usize) -> bool {
-        let is_mark = |own: char| !own.is_whitespace() && !"*_`".contains(own);
-        let is_about_it = |own: &Word| own.plain == "by" || own.is_number();
-        self.words.get(at).is_none_or(is_about_it) || self.after(at).contains(is_mark)
+    fn starts_with_mark(&self) -> bool {
+        let start = self.words.first().map_or(0, |own| own.range.start);
+        self.text[..start].contains(['(', '[', '·'])
     }
 
     fn is_about_who(&self, at: usize) -> bool {
@@ -529,6 +481,11 @@ impl Word<'_> {
     }
 }
 
+/// Whether a symbol around a status says nothing. Any other may.
+fn is_mark(own: char) -> bool {
+    own.is_whitespace() || own.is_ascii_punctuation() && !"?~".contains(own) || TICKS.contains(&own)
+}
+
 /// A text without the marks that only change how it looks.
 fn plain(text: &str) -> String {
     text.replace(['*', '`'], "")
@@ -543,9 +500,30 @@ fn start_of(text: &str, most: usize) -> &str {
     &text[..end]
 }
 
+/// Whether what comes after a status only says when, which or who: a number, a date, anything
+/// in brackets, or `by` and whatever follows.
+fn only_adds(rest: &str) -> bool {
+    let mut depth = 0_usize;
+    let is_outside = |own: &char| {
+        depth += usize::from("([".contains(*own));
+        let is_outside = depth == 0;
+        depth = depth.saturating_sub(usize::from(")]".contains(*own)));
+        is_outside
+    };
+    let outside: String = rest.chars().filter(is_outside).collect();
+    let words = Line::new(&outside).words;
+    let mut words = words.iter().take_while(|own| own.plain != "by");
+    words.all(|own| own.is_number() || is_month(own.text))
+}
+
+fn is_month(word: &str) -> bool {
+    let word = word.to_lowercase();
+    MONTHS.split(' ').any(|own| own == word || own[..3] == word)
+}
+
 /// A text without the brackets at its end, if they hold only a number or a date.
 fn without_brackets(text: &str) -> Option<&str> {
-    let text = text.trim_end_matches(|own: char| !own.is_alphanumeric() && !")]".contains(own));
+    let text = text.trim_end_matches(|own| is_mark(own) && !")]".contains(own));
     let closed = text.strip_suffix([')', ']'])?;
     let open = if text.ends_with(')') { '(' } else { '[' };
     let (before, inner) = closed.rsplit_once(open)?;
@@ -554,10 +532,6 @@ fn without_brackets(text: &str) -> Option<&str> {
         word.starts_with(is_digit)
             && word.ends_with(is_digit)
             && word.chars().all(|own| is_digit(own) || "-/.".contains(own))
-    };
-    let is_month = |word: &str| {
-        let word = word.to_lowercase();
-        MONTHS.iter().any(|own| *own == word || own[..3] == word)
     };
     let words = || inner.split([' ', ',']).filter(|own| !own.is_empty());
     let is_date = words().any(is_number) && words().all(|own| is_number(own) || is_month(own));
@@ -614,6 +588,7 @@ mod tests {
             "Fixed (May)",
             "Fixed (2026) bugs",
             "Fixed (2026) (3)",
+            "Fixed (2026) ❌",
             "Fixedbugs",
             "Bugs",
             "",
@@ -637,6 +612,9 @@ mod tests {
             ("__Status:__ wont_fix", "wont_fix"),
             ("_Status_: open", "open"),
             ("Status: Tentative (a proposal)", "Tentative (a proposal)"),
+            ("Status: fixed (2026-05-05)", "fixed"),
+            ("**Status: fixed (12)**", "fixed"),
+            ("Status: fixed (2026) ❌", "fixed (2026) ❌"),
         ] {
             assert_eq!(stated(line).as_deref(), Some(value), "{line}");
         }
@@ -700,7 +678,8 @@ mod tests {
             ("Status： open", "Status： open"),
             ("**Status** — open", "Status — open"),
             ("**Status** shipped", "Status shipped"),
-            ("Status = open", "Status = open"),
+            ("Status = shipped", "Status = shipped"),
+            ("Status - shipped", "Status - shipped"),
             ("1) Status: open", "1) Status: open"),
             ("- [x] Status: open", "[x] Status: open"),
             ("> **Status:** open", "Status: open"),
@@ -730,15 +709,18 @@ mod tests {
             ("wontfix: no", "wontfix: no"),
             ("open", "open"),
             ("- [x] Fixed it", "[x] Fixed it"),
+            // Beside the title of an item.
+            ("(High, fixed)", "(High, fixed)"),
+            ("[P1] [fixed]", "[P1] [fixed]"),
+            ("· High · Fixed", "· High · Fixed"),
             // The same is said once.
             ("Fixed it.\nFixed it.", "Fixed it"),
             ("Not fixed yet", "Not fixed yet"),
             ("In progress. We will see.", "In progress"),
             ("2026-01-01: Fixed in part", "2026-01-01: Fixed in part"),
-            ("**Decision:** Rejected", "Decision: Rejected"),
-            ("High · Fixed 2026-01-01", "High · Fixed 2026-01-01"),
             ("It is still OPEN here", "It is still OPEN here"),
             ("This one was superseded", "This one was superseded"),
+            ("This one was superceded", "This one was superceded"),
         ] {
             assert_eq!(words("A", text), [expected], "{text}");
         }
@@ -747,10 +729,6 @@ mod tests {
         assert_eq!(words("A", "Some are\nopen for now"), [""; 0]);
         assert_eq!(words("A", "Text.\n\nOpen for now"), ["Open for now"]);
         assert_eq!(words("A", "Text.\nfixed"), ["fixed"]);
-        for own in ["|", "·", ": ", "：", "–", "—", " - ", " -- "] {
-            let text = format!("Text{own}Fixed");
-            assert_eq!(words("A", &text), [text]);
-        }
         for own in [
             "Not",
             "Never",
@@ -790,6 +768,8 @@ mod tests {
             "Two states: open and closed.",
             "It was rejected by the server.",
             "`Closed += handler` in the constructor.",
+            "**Decision:** Fixed the size at 8",
+            "High · Fixed 2026-01-01",
             "**Decided by**: us, 2026-01-01",
             "Decided on: 2026-01-01",
             "Openings are closed-source",
@@ -799,34 +779,55 @@ mod tests {
         }
     }
 
+    /// Most say something about what the entry is for, but a status may be anywhere.
     #[test]
-    fn whatever_stands_beside_a_title_and_looks_like_a_status_is_quoted() {
+    fn a_title_with_a_status_anywhere_is_quoted_from_there_on() {
         for (title, expected) in [
-            ("A · [proposed] · 2026", &["proposed"][..]),
-            ("A (Superseded by D-002)", &["Superseded by D-002"]),
-            ("A (partly fixed)", &["partly fixed"]),
-            ("A (status: shipped)", &[]),
-            ("A (Status: shipped) x", &["Status: shipped"]),
-            ("A. OPEN — central risk", &["OPEN"]),
-            ("A — superseded", &["superseded"]),
-            ("A - Fixed 2026-01-01", &["Fixed 2026-01-01"]),
-            ("Draft: A", &["Draft"]),
-            ("[open] A [closed]", &["open", "closed"]),
-            ("A (Status: fixed)", &["Status: fixed"]),
-            ("WON'T FIX: a", &["WON'T FIX"]),
-            ("**A** (**fixed**)", &["fixed"]),
-            // These are about something else, or in code.
-            ("Open files stay in memory", &[]),
-            ("Parser: open files leak", &[]),
-            ("Use `OPEN` and [Nell]", &[]),
-            ("Opened (or not)", &[]),
-            ("How it was fixed", &[]),
+            ("D-001. Draft: use X", "Draft: use X"),
+            ("[D-001] Rejected: x", "Rejected: x"),
+            ("D-001. Deprecated – x", "Deprecated – x"),
+            ("A · [proposed] · 2026", "proposed"),
+            ("A (Superseded by D-002)", "Superseded by D-002"),
+            ("A (partly fixed)", "partly fixed"),
+            ("A (status: shipped)", ""),
+            ("A (Status: shipped) x", "Status: shipped"),
+            ("**A** (**fixed**)", "fixed"),
+            ("A. OPEN (now) — a risk", "OPEN (now) — a risk"),
+            ("A is RULED, then retired by D-052", "retired by D-052"),
+            ("Parser: open files leak", "open files leak"),
+            ("How it was fixed", "fixed"),
+            ("Use `OPEN` and [Nell]", ""),
+            ("Opened (or not)", ""),
         ] {
-            assert_eq!(words(title, ""), expected, "{title}");
+            let found = words(title, "");
+            assert_eq!(found.concat(), expected, "{title}");
         }
     }
 
-    /// Whoever compares them should not have to read what agrees.
+    #[test]
+    fn a_title_agrees_if_it_names_no_other_status() {
+        // A status may have no letters at all.
+        assert!(!said("Fixed?", "")[0].agrees_with("✅"));
+        let agrees = |title: &str| said(title, "")[0].agrees_with("fixed");
+        for title in [
+            "Fixed: a leak",
+            "A (fixed in 1.2)",
+            "Fixed widths are fixed",
+        ] {
+            assert!(agrees(title), "{title}");
+        }
+        for title in [
+            "Fixed, then dropped",
+            "Not fixed",
+            "A (fixed?)",
+            "Open: fixed widths",
+        ] {
+            assert!(!agrees(title), "{title}");
+        }
+    }
+
+    /// Whoever compares them should not have to read what agrees. After a label, only a few
+    /// things do, because nobody can list all that take a status back.
     #[test]
     fn what_says_the_same_and_nothing_else_agrees() {
         let agrees = |text: &str| {
@@ -837,11 +838,15 @@ mod tests {
         for text in [
             "Status: Fixed",
             "**Status:** fixed (2026-01-01)",
-            "Status: ✅ Fixed in 1.2, by Ann",
-            "Fixed: 2026-01-01",
+            "Status: ✅ Fixed, 24 Dec 2026, by Ann and others",
+            "Status: fixed, 1 March 2026",
+            "Status: fixed (in 1.2) [#12]",
+            "Status: `fixed` — 2026-01-01.",
             "| Status | `fixed` |",
+            "Fixed: 2026-01-01",
             "Fixed in 1.2. It was a wrong index.",
-            "Status: fixed – it stays “fixed”…",
+            "Fixed – it stays “fixed”…",
+            "Fixed the `open` flag",
         ] {
             assert!(agrees(text), "{text}");
         }
@@ -851,13 +856,37 @@ mod tests {
             "Status: ~~fixed~~",
             "Status: open",
             "Status: fixed, then reopened",
+            "Status: Fixed, but later overturned",
+            "Status: Fixed — overturned by D-009",
+            "Status: fixed 2026-01-01, on hold since March",
+            "Status: `fixed` (was `open`)",
+            "Status: fixed by Ann, then dropped",
+            "Status:\nfixed, then overturned",
+            "| Status |\n| - |\n| fixed, then overturned |",
             "Status: shipped (fixed)",
             "Status: fixed. Still in 1.2.",
             "Status: not fixed",
+            "The status is not fixed",
             "Partly fixed",
+            "Fixed, then dropped",
             "Fixed: no",
         ] {
             assert!(!agrees(text), "{text}");
+        }
+    }
+
+    /// Each stands in a line of its own, so all of them are quoted.
+    #[test]
+    fn every_word_for_a_status_is_known() {
+        let more = [
+            "Won't do",
+            "On hold",
+            "Canceled",
+            "Superceded",
+            "in-progress",
+        ];
+        for word in WORDS.iter().map(|(_, own)| *own).chain(more) {
+            assert_eq!(words("A", &format!("Text.\n{word}")), [word]);
         }
     }
 }

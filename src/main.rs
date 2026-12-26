@@ -263,8 +263,9 @@ or an item of a list, such as `- **E-073. Title.** Text`. The ID says of which t
 An entry gets its status from a line of its own, such as `Status: accepted`, or from the headings
 above it: the nearest one that is a status of its type, such as `## Open`, `## Fixed bugs` or
 `## Fixed (2026)`. `## Closed` right above it stands for accepted decisions and fixed bugs. Nothing
-else is guessed, and an entry that says something else about its status is named. Every line of the
-log that no record would have is listed.
+else is guessed. What looks like another status in a title or a line of an entry is quoted, but not
+every sentence about one, and only English words are known. Every line of the log that no record
+would have is listed.
 
 With --write, each entry becomes a file with exactly its text, apart from links, which are corrected
 for the new folder. The log is never changed. An entry that is a record already, with the same text,

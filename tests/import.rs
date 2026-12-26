@@ -897,6 +897,7 @@ mod own_status {
             "**Status**: superseded",
             "- **Status:** Superseded.",
             "**Status: superseded**",
+            "Status: superseded (2026-05-05)",
         ] {
             for eol in ["\n", "\r\n"] {
                 let log = format!(
@@ -915,6 +916,33 @@ mod own_status {
         }
     }
 
+    /// The title has its ID before it, and a list may have it beside that.
+    #[test]
+    fn a_status_anywhere_in_a_title_is_named() {
+        for (entry, says) in [
+            ("## D-001. Draft: use X", "Draft: use X"),
+            ("### D-001. Rejected: x", "Rejected: x"),
+            ("### D-001. Deprecated \u{2013} x", "Deprecated \u{2013} x"),
+            ("### [D-001] Rejected: x", "Rejected: x"),
+            (
+                "### D-001. Use X. RULED, then largely retired by D-052",
+                "retired by D-052",
+            ),
+            ("- **D-001. Draft: use X.** Text", "Draft: use X"),
+            (
+                "- **D-001. Use X** (High, dropped) Text",
+                "(High, dropped) Text",
+            ),
+        ] {
+            let found = preview(&format!("{entry}\n"), &[], &["--status", "accepted"]);
+            let expected = [
+                "decision, accepted: 1 in",
+                &format!("    \"{says}\": D-001\n"),
+            ];
+            assert_has(&found, &expected);
+        }
+    }
+
     /// Each of these counts only where a date would, and a status that is not certain is worse
     /// than none. So nothing decides, but everything is named.
     #[test]
@@ -925,6 +953,11 @@ mod own_status {
                 "A",
                 "Status: superseded by D-002",
                 "says \"Status: superseded by D-002\"",
+            ),
+            (
+                "A",
+                "Status: Accepted, but later overturned",
+                "says \"Status: Accepted, but later overturned\"",
             ),
             ("A", "- x\n  - Status: open", "says \"Status: open\""),
             (
@@ -946,7 +979,7 @@ mod own_status {
             ] {
                 let log = format!("{heading}\n\n### D-001. {title}\n\n{text}\n");
                 let found = preview(&log, &[], args);
-                let more = "These may say something else about their own status";
+                let more = "These look like another status than the one that the entry gets";
                 assert_has(&found, &["decision, accepted: 1 in", says, more]);
             }
             let log = format!("## Notes\n\n### D-001. {title}\n\n{text}\n");
@@ -967,7 +1000,7 @@ mod own_status {
             let log = format!("## Accepted\n\n### D-001. {title}\n\n{text}\n");
             let found = preview(&log, &[], &[]);
             assert_has(&found, &["decision, accepted: 1 in"]);
-            assert_lacks(&found, &["says", "something else"]);
+            assert_lacks(&found, &["says", "another status"]);
         }
     }
 

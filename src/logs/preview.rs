@@ -293,8 +293,8 @@ impl Log {
         )
     }
 
-    /// Names every entry that may say something else about its status than what it gets,
-    /// because nobody may notice that later.
+    /// Quotes what looks like another status than the one that an entry gets, because nobody
+    /// may notice that later.
     fn explain_said(&self) -> Option<String> {
         let mut found: Vec<(&Said, Vec<&str>)> = Vec::new();
         let mut positions = HashMap::new();
@@ -317,7 +317,7 @@ impl Log {
                     .to_owned()
             });
         }
-        let start = "These may say something else about their own status than what they get, so \
+        let start = "These look like another status than the one that the entry gets, so \
                      compare the two. Only a heading above decides, or a line such as `Status: \
                      open` with nothing else on it, if the entry has one such line. Only English \
                      words are known:";
