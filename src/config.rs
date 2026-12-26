@@ -353,6 +353,10 @@ impl Rules {
             limits.extend(limit.map(|limit| (path.clone(), limit)));
             matched.extend(matches);
         }
+        // These are there on other machines, so an entry for one of them has its use.
+        for path in repo.left_out() {
+            matched.extend(self.limit_for(path).1);
+        }
         (limits, matched)
     }
 }
