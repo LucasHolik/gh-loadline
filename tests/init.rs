@@ -754,6 +754,44 @@ mod baseline {
         assert_eq!(entries(&repo), []);
     }
 
+    #[cfg(unix)]
+    #[track_caller]
+    fn kill_at_the_first_long_file(sandbox: &Sandbox, repo: &Path) {
+        let mut command = sandbox.command("sh", repo);
+        // A file may have 4 KiB, or 8 in some shells. One that is longer ends the process.
+        command.args(["-c", "ulimit -c 0; ulimit -f 8; exec \"$@\"", "sh"]);
+        let killed = run(command.args([env!("CARGO_BIN_EXE_loadline"), "init"]));
+        assert_eq!(killed.code, None, "{killed:?}");
+    }
+
+    /// B-007. Of two runs at the same moment, only one can create a file. The other must stop
+    /// there, before it changes a file that it would then undo for both.
+    #[cfg(unix)]
+    #[test]
+    fn new_files_come_before_one_that_is_changed() {
+        let sandbox = Sandbox::new();
+        let agents = text_of(3_950);
+        let repo = repo_with(&sandbox, &[(AGENTS, &agents)]);
+        kill_at_the_first_long_file(&sandbox, &repo);
+        assert_eq!(read(&repo, AGENTS), agents);
+        assert_has(&read(&repo, CONFIG), &["[records]"]);
+        assert_has(&read(&repo, BASELINE), &[AGENTS]);
+        assert_eq!(read(&repo, CLAUDE), "@AGENTS.md\n");
+        set_up_twice(&sandbox, &repo);
+        assert_passes(&sandbox, &repo);
+        // Only the text for AGENTS.md needs room in the baseline, so CLAUDE.md is there first.
+        let sandbox = Sandbox::new();
+        let baseline = format!("version = 1\n# {}\n[files]\n", "x".repeat(20_000));
+        let repo = repo_with(&sandbox, &[(AGENTS, &agents), (BASELINE, &baseline)]);
+        kill_at_the_first_long_file(&sandbox, &repo);
+        assert_eq!(read(&repo, BASELINE), baseline);
+        assert_has(&read(&repo, CONFIG), &["[records]"]);
+        assert_eq!(read(&repo, CLAUDE), "@AGENTS.md\n");
+        assert_eq!(read(&repo, AGENTS), agents);
+        set_up_twice(&sandbox, &repo);
+        assert_passes(&sandbox, &repo);
+    }
+
     /// The baseline is written first (D-043). If it came last, the next run would find an
     /// AGENTS.md that is over its limit, and nothing would show that it is Loadline's text.
     #[cfg(unix)]
@@ -764,11 +802,7 @@ mod baseline {
         // Longer than a file may be here, which AGENTS.md is not.
         let baseline = format!("version = 1\n# {}\n[files]\n", "x".repeat(20_000));
         let repo = repo_with(&sandbox, &[(CONFIG, &config), (BASELINE, &baseline)]);
-        let mut command = sandbox.command("sh", &repo);
-        // A file may have 4 KiB, or 8 in some shells. One that is longer ends the process.
-        command.args(["-c", "ulimit -c 0; ulimit -f 8; exec \"$@\"", "sh"]);
-        let killed = run(command.args([env!("CARGO_BIN_EXE_loadline"), "init"]));
-        assert_eq!(killed.code, None, "{killed:?}");
+        kill_at_the_first_long_file(&sandbox, &repo);
         assert_eq!(read(&repo, BASELINE), baseline);
         assert!(!repo.join(AGENTS).exists());
         set_up_twice(&sandbox, &repo);

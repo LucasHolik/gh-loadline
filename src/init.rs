@@ -145,9 +145,13 @@ pub fn plan(
         files.push(first_baseline(&sizes_before, &sizes, &mut notes)?);
     }
 
-    // The baseline comes first. If something kills Loadline half way, the next run finds
-    // room for what is not there yet, rather than a file that has grown without any.
-    files.sort_by_key(|own| own.path != at_the_top(BASELINE_FILE));
+    let is_long = |file: &NewFile| {
+        let sizes = sizes(&with(repo, [file])).unwrap_or_default();
+        sizes
+            .iter()
+            .any(|own| own.path == file.path && own.is_over())
+    };
+    files.sort_by_cached_key(|own| place_of(own, is_long));
     let changes: Vec<_> = files.iter().map(NewFile::change).collect();
     repo.check_changes(&changes)?;
     drop(changes);
@@ -461,6 +465,23 @@ fn growths(
         }
     }
     grown
+}
+
+/// Where a file comes in the order in which they are written. New ones are first: if two runs
+/// do this at the same moment, only one of them can create a file. The other then stops before
+/// it changes a file that was there, and does not undo what the first one did to it (B-007).
+///
+/// One that is too long as soon as it is there needs room in the baseline before that. If
+/// something kills Loadline half way, the next run would find it without any.
+fn place_of(file: &NewFile, is_long: impl Fn(&NewFile) -> bool) -> usize {
+    let is_baseline = file.path == at_the_top(BASELINE_FILE);
+    match (&file.old, is_baseline) {
+        (None, true) => 0,
+        (None, false) if !is_long(file) => 1,
+        (Some(_), true) => 2,
+        (None, false) => 3,
+        (Some(_), false) => 4,
+    }
 }
 
 /// Makes room in the baseline for what this run writes, and for nothing else.
