@@ -194,15 +194,17 @@ Neither overwrites a file, writes through a symlink or out of the repository, st
 
 `loadline import docs/decisions.md` shows the records that a long Markdown log would become, and writes nothing. With `--write` it writes them, all or none, and prints what to do next, up to a passing `check`.
 
-An entry is a heading that starts with an ID, such as `### D-012. Title`, with everything below it, or a list item such as `- **E-073. Title.** Text`. The nearest heading above that is a status, such as `## Open`, gives the status. `--status handled` is for entries that have none.
+An entry is a heading that starts with an ID, such as `### D-012. Title`, with everything below it, or a list item such as `- **E-073. Title.** Text`. A line such as `Status: accepted` gives its status, or else the nearest heading above that is one, such as `## Open` or `## Fixed bugs`. `--status handled` is for entries that have neither. An entry that seems to say another status than it gets is named, so read those before you write.
+
+If your IDs have other prefixes, such as `BUG-012`, the output has the lines for `loadline.toml` that make it work. `loadline init` names logs that it recognises, whatever their prefix.
 
 Each record keeps the ID and the text of its entry. Relative links are corrected so that they lead where they led before. Every line that no record would have is listed, and the log itself is never changed, so you decide when to delete it. An entry that is a record already, with the same text, is skipped.
 
 ### Before each commit
 
-`loadline init --hook` does what `init` does, and installs a Git hook that runs `loadline check` before each commit in this clone. If there is a hook already, or a hook manager such as Husky, pre-commit or Lefthook, it changes nothing, and prints what to add.
+`loadline init --hook` does what `init` does, and installs a Git hook, so that `git commit` runs `loadline check` first in this clone. If there is a hook already, or a hook manager such as Husky, pre-commit or Lefthook, it changes nothing, and prints what to add.
 
-The hook checks the files on disk, not what is staged. It lets the commit through, with a notice, where Loadline is not installed. A hook is never cloned with a repository, so let CI run `loadline check` too.
+The hook checks the files on disk, not what is staged. It lets the commit through, with a notice, where Loadline is not installed. Git does not run it for a rebase, or for a merge, cherry-pick or revert without conflicts, and a hook is never cloned with a repository. So let CI run `loadline check` too.
 
 ### Context
 

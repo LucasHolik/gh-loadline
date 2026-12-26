@@ -8,7 +8,8 @@ use super::preview::{MOST_NAMED, entries};
 use super::{Draft, Log};
 use crate::check;
 use crate::citations::ids_in;
-use crate::config::{BASELINE_FILE, Config, FILE as CONFIG_FILE};
+use crate::config::{BASELINE_FILE, Config};
+use crate::entry;
 use crate::findings::{Finding, Kind};
 use crate::measure::Measured;
 use crate::records::{Records, SUPERSEDED};
@@ -110,15 +111,11 @@ impl Log {
         };
         let before = check::run(repo, config, records, false);
         let notes = writing::write(repo, &before, &targets, &changes, is_known)?;
-        let is_checked = config.record_limit().is_some();
-        let errors = (!is_checked).then(|| writing::errors_once_checked(is_known));
         Ok(Written {
             output: self.describe(
-                config,
                 &long,
                 before.files().iter().any(Measured::is_over),
                 new_entries.len(),
-                errors.flatten(),
             ),
             notes,
             is_changed: true,
@@ -155,14 +152,7 @@ impl Log {
 
     /// Says what was written, and what is left to do. `are_others_long` says whether a file
     /// that was there before is over its limit.
-    fn describe(
-        &self,
-        config: &Config,
-        long: &[&Draft],
-        are_others_long: bool,
-        new_entries: usize,
-        errors: Option<String>,
-    ) -> String {
+    fn describe(&self, long: &[&Draft], are_others_long: bool, new_entries: usize) -> String {
         let mut text = format!(
             "{} from {} written:",
             match self.drafts.len() {
@@ -195,28 +185,14 @@ impl Log {
         remarks.extend(self.explain_outgrown());
         self.add_what_to_know(&mut text, remarks);
         text.push_str("\n\nWhat to do next:");
-        // `init` never changes a config, so a person has to add the table to one. Without one,
-        // it writes the table, unless `check` would fail with it, so it comes last.
-        let has_table = config.record_limit().is_some();
-        let table = (self.has_config && !has_table).then(explain_table);
-        let has_table_first = table.is_some();
-        // A baseline that somebody wrote by hand would keep `init` from accepting the other
-        // files that are too long already, so nothing tells anybody to write one (D-043). If
-        // `check` looks at records and nothing is too long, none is needed.
+        // Until there is a `[records]` table, only `init` can say what comes before it, such as
+        // another log, so nothing here names the table. A baseline that somebody wrote by hand
+        // would keep `init` from accepting the other files that are too long already, so
+        // nothing tells anybody to write one (D-043). If `check` looks at records and nothing
+        // is too long, none is needed.
         let is_all_short = long.is_empty() && !are_others_long;
-        let needs_init = !self.has_config || !self.has_baseline && !(has_table && is_all_short);
-        let errors = errors.map(|errors| {
-            let errors = errors.replace('\n', "\n     ");
-            let when = if has_table_first {
-                "from then on"
-            } else {
-                "once it looks at records"
-            };
-            format!("Correct this, on which `loadline check` fails {when}:\n\n     {errors}\n")
-        });
+        let needs_init = !self.has_table || !self.has_baseline && !is_all_short;
         let steps = [
-            table,
-            errors,
             self.explain_successors(),
             Some(self.explain_log(needs_init)),
             needs_init.then(|| self.explain_init(long, are_others_long)),
@@ -234,18 +210,25 @@ impl Log {
         if !self.has_config {
             text.push_str(
                 " It writes a config with which `loadline check` looks at every record, and at \
-                 citations and links.",
+                 citations and links, or says what comes before that.",
+            );
+        } else if !self.has_table {
+            text.push_str(
+                " It has the line that makes `loadline check` look at every record, and at \
+                 citations and links, and says what comes before that.",
             );
         }
-        if !self.has_baseline {
-            let also = if self.has_config { "" } else { "also " };
-            let named = match long.len() {
-                1 if !are_others_long => "the record that is over the limit".to_owned(),
-                number if number > 1 && !are_others_long => {
-                    format!("the {} records that are over the limit", thousands(number))
-                }
-                _ => "every file that is over its limit".to_owned(),
-            };
+        let named = match long.len() {
+            0 if !are_others_long => None,
+            1 if !are_others_long => Some("the record that is over the limit".to_owned()),
+            number if !are_others_long => Some(format!(
+                "the {} records that are over the limit",
+                thousands(number)
+            )),
+            _ => Some("every file that is over its limit".to_owned()),
+        };
+        if let Some(named) = named.filter(|_| !self.has_baseline) {
+            let also = if self.has_table { "" } else { "also " };
             let _ = write!(
                 text,
                 " It {also}writes {BASELINE_FILE}, so that {named} may stay as long as now, but not \
@@ -295,6 +278,14 @@ impl Log {
     /// What to do with the log.
     fn explain_log(&self, needs_init: bool) -> String {
         let name = self.path.as_ref().file_name().unwrap_or_default();
+        if entry::is_entry(&self.path) || name.eq_ignore_ascii_case("README.md") {
+            return format!(
+                "Look at the records, then remove the entries that they came from, and nothing \
+                 else, from {}. It has not changed, so their IDs are in two places until then. \
+                 Keep the file, because it is more than a log.",
+                self.path
+            );
+        }
         let find = how_to_find(&name.to_string_lossy());
         format!(
             "Look at the records, then delete {}. It has not changed, so its IDs are in two places \
@@ -312,12 +303,4 @@ impl Log {
             }
         )
     }
-}
-
-/// How to turn on the checks of records in a config that has no table for them.
-fn explain_table() -> String {
-    format!(
-        "Add this line at the end of {CONFIG_FILE}, and `loadline check` looks at every record, and \
-         at citations and links:\n\n     [records]\n"
-    )
 }

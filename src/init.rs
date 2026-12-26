@@ -1,9 +1,11 @@
 //! The `init` command: sets up Loadline in a repository, so that `check` passes straight
 //! after. It works out everything first, on a view of the repository as it will be, and
 //! then writes all of it or nothing. Its children: `init/block.rs` has the text for agents,
-//! and `init/table.rs` decides about the `[records]` table.
+//! `init/claude.rs` sees to it that Claude Code reads that, and `init/table.rs` decides
+//! about the `[records]` table.
 
 mod block;
+mod claude;
 mod table;
 
 use std::collections::HashMap;
@@ -11,24 +13,16 @@ use std::fmt::Write;
 use std::path::Path;
 
 use crate::check::{self, Report};
-use crate::config::{self, BASELINE_FILE, Baseline, Config, FILE as CONFIG_FILE, Growth, line_for};
+use crate::config::{self, BASELINE_FILE, Baseline, Config, FILE as CONFIG_FILE, Growth};
 use crate::findings::{Finding, Findings, Kind, Severity};
-use crate::imports::Imports;
 use crate::measure::{self, Measured};
 use crate::records::Records;
 use crate::repo::{Change, FilePath, ReadError, Repo};
-use crate::text::{count, list_in_words, thousands};
+use crate::text::{count, thousands};
 use crate::tokens;
 use crate::writing::{self, Written};
 
 const AGENTS_FILE: &str = "AGENTS.md";
-const CLAUDE_FILE: &str = "CLAUDE.md";
-/// The other place where Claude Code looks for the instructions of a project.
-const CLAUDE_FILE_IN_FOLDER: &str = ".claude/CLAUDE.md";
-/// What one person adds to them, usually ignored by Git. It stops Claude Code from reading
-/// AGENTS.md too, but only for whoever has it.
-const PERSONAL_CLAUDE_FILE: &str = "CLAUDE.local.md";
-const IMPORT: &str = "@AGENTS.md";
 /// The most files that a list names.
 const MOST_LISTED: usize = 20;
 
@@ -66,12 +60,16 @@ struct Notes {
     done: Vec<String>,
     /// What is left to do, in this order.
     steps: Vec<String>,
+    /// The files that a step has people edit, which belong in the same commit.
+    edited: Vec<FilePath>,
+    /// Whether steps have them edit others too, whichever they are.
+    has_corrections: bool,
 }
 
 /// Works out what `init` does here, and writes nothing. The error is safe to print, and is
 /// the one that `Setup::write` would give, as far as anybody can tell before.
 pub fn plan(repo: &Repo, config: &Config, records: &Records) -> Result<Setup, String> {
-    for name in [AGENTS_FILE, CLAUDE_FILE, CONFIG_FILE, BASELINE_FILE] {
+    for name in [AGENTS_FILE, claude::FILE, CONFIG_FILE, BASELINE_FILE] {
         check_name(repo, name)?;
     }
     let before = check::run(repo, config, records, false);
@@ -85,7 +83,7 @@ pub fn plan(repo: &Repo, config: &Config, records: &Records) -> Result<Setup, St
         None => at_the_top(AGENTS_FILE),
     };
     files.extend(agents);
-    files.extend(create_claude_file(repo, &mut notes));
+    files.extend(claude::create(repo, &mut notes));
 
     let old_baseline = config.baseline();
     if let Some(old) = old_baseline {
@@ -102,7 +100,7 @@ pub fn plan(repo: &Repo, config: &Config, records: &Records) -> Result<Setup, St
     // Nothing that this writes cites an ID.
     let unknown = match config.record_limit() {
         None => table::unknown_ids(repo, config, records),
-        Some(_) => Vec::new(),
+        Some(_) => table::Unknown::default(),
     };
     if !config.has_file() {
         let now = View::of(with(repo, &files))?;
@@ -139,11 +137,13 @@ pub fn plan(repo: &Repo, config: &Config, records: &Records) -> Result<Setup, St
 
     let after = View::of(with(repo, &files))?;
     let ignored = explain_ignored(repo, &agents_path, &files, &mut notes);
-    explain_claude_file(&after, &mut notes)?;
+    claude::explain(&after.repo, &mut notes)?;
+    let steps = notes.steps.len();
     explain_errors(&after.report, &before, &mut notes);
     if after.config.record_limit().is_none() {
         notes.steps.extend(table::steps(&after, &unknown)?);
     }
+    notes.has_corrections = notes.steps.len() > steps;
     let output = describe(repo, &files, notes);
     Ok(Setup {
         files,
@@ -186,7 +186,7 @@ impl Setup {
             );
             self.has_ignored && is_about_ignored
         };
-        let written = name_files(&self.files);
+        let written = name_files(self.files.iter().map(|own| &own.path));
         let was = if self.files.len() == 1 { "was" } else { "were" };
         let written = format!("{written} {was}");
         let surprise = writing::explain_rest_after(&self.expected, written, is_known);
@@ -241,6 +241,16 @@ impl View {
 
 fn at_the_top(name: &str) -> FilePath {
     FilePath::from_the_top(Path::new(name))
+}
+
+/// Names the file to edit, given a name at which it is found and its real path. An editor
+/// may put a file in the place of a symlink.
+fn name_real(name: &str, real: &FilePath) -> String {
+    if *real == at_the_top(name) {
+        name.to_owned()
+    } else {
+        format!("{real} (which {name} leads to)")
+    }
 }
 
 /// The repository as it would be with these files.
@@ -310,11 +320,7 @@ fn add_block(repo: &Repo, notes: &mut Notes) -> Result<Option<NewFile>, String> 
         }
     };
     let is_new = old.is_none();
-    let name = if path == at_the_top(AGENTS_FILE) {
-        AGENTS_FILE.to_owned()
-    } else {
-        format!("{path} (which {AGENTS_FILE} leads to)")
-    };
+    let name = name_real(AGENTS_FILE, &path);
     let old = old.unwrap_or_default();
     let is_text = !tokens::is_binary(&old);
     let text = std::str::from_utf8(&old).ok().filter(|_| is_text);
@@ -339,54 +345,8 @@ fn add_block(repo: &Repo, notes: &mut Notes) -> Result<Option<NewFile>, String> 
     }))
 }
 
-/// Creates CLAUDE.md with an import of AGENTS.md, if Claude Code has no instructions of its
-/// own here. Since 2.1.277 it reads AGENTS.md in that case, but not in every session, and
-/// older versions never do.
-fn create_claude_file(repo: &Repo, notes: &mut Notes) -> Option<NewFile> {
-    let folder_file = at_the_top(CLAUDE_FILE_IN_FOLDER);
-    let is_missing = matches!(repo.locate(CLAUDE_FILE), Err(ReadError::Missing));
-    // One that Git ignores belongs to one person.
-    if !is_missing || is_listed(repo, &folder_file) {
-        return None;
-    }
-    // Next to a CLAUDE.md at the top, it would stop reading these.
-    if let Some(other) = find_other_agents_file(repo) {
-        // Only the first run has something to say about it.
-        if !notes.done.is_empty() {
-            notes.done.push(format!(
-                "{CLAUDE_FILE}: not created, although there is none, because with one Claude Code \
-                 would no longer read {other}. Without one, it reads every {AGENTS_FILE}, from \
-                 version 2.1.277 on, for everybody who has no {PERSONAL_CLAUDE_FILE}"
-            ));
-        }
-        return None;
-    }
-    notes.done.push(format!(
-        "{CLAUDE_FILE}: created, with the line `{IMPORT}`, so that Claude Code loads {AGENTS_FILE} \
-         in every version"
-    ));
-    Some(NewFile::create(CLAUDE_FILE, format!("{IMPORT}\n")))
-}
-
 fn is_listed(repo: &Repo, path: &FilePath) -> bool {
     repo.files().binary_search(path).is_ok()
-}
-
-/// An AGENTS.md in a folder without a CLAUDE.md, which Claude Code reads only while there is
-/// no CLAUDE.md above it. A CLAUDE.local.md in that folder stops it too, but counts only if
-/// everybody has it.
-fn find_other_agents_file(repo: &Repo) -> Option<&FilePath> {
-    repo.files().iter().find(|own| {
-        let path = own.as_ref();
-        let is_below = path.parent().is_some_and(|own| own != Path::new(""));
-        let has_own = || {
-            let beside = |name| FilePath::from_the_top(&path.with_file_name(name));
-            is_listed(repo, &beside(CLAUDE_FILE))
-                || is_listed(repo, &beside(CLAUDE_FILE_IN_FOLDER))
-                || repo.is_tracked(&beside(PERSONAL_CLAUDE_FILE))
-        };
-        path.file_name() == Some(AGENTS_FILE.as_ref()) && is_below && !has_own()
-    })
 }
 
 /// How much each file grew through what this run writes. `is_created` says whether a path
@@ -521,7 +481,7 @@ fn list_lines(items: &[String]) -> String {
 fn explain_ignored(repo: &Repo, agents: &FilePath, files: &[NewFile], notes: &mut Notes) -> bool {
     let mut paths: Vec<_> = files.iter().map(|own| own.path.clone()).collect();
     paths.push(agents.clone());
-    paths.extend([AGENTS_FILE, CLAUDE_FILE, CONFIG_FILE, BASELINE_FILE].map(at_the_top));
+    paths.extend([AGENTS_FILE, claude::FILE, CONFIG_FILE, BASELINE_FILE].map(at_the_top));
     paths.sort();
     paths.dedup();
     let is_there = |own: &FilePath| {
@@ -543,111 +503,6 @@ fn explain_ignored(repo: &Repo, agents: &FilePath, files: &[NewFile], notes: &mu
         ignored.join(", ")
     ));
     true
-}
-
-/// Says what to do if Claude Code does not load the block with its own instructions.
-fn explain_claude_file(after: &View, notes: &mut Notes) -> Result<(), String> {
-    let repo = &after.repo;
-    let Ok(agents) = repo.locate(AGENTS_FILE) else {
-        return Ok(());
-    };
-    let mut imports = Imports::new(repo);
-    // The first that does not load the block, and whether only one person has it.
-    let mut first = None;
-    // Those that everybody has come first, and then the others do not matter.
-    for name in [CLAUDE_FILE, CLAUDE_FILE_IN_FOLDER, PERSONAL_CLAUDE_FILE] {
-        let path = at_the_top(name);
-        let is_personal = match name {
-            CLAUDE_FILE => false,
-            CLAUDE_FILE_IN_FOLDER => !is_listed(repo, &path),
-            _ => true,
-        };
-        if is_personal && matches!(first, Some((_, _, false))) {
-            continue;
-        }
-        let real = match repo.locate(name) {
-            Ok(real) => real,
-            Err(ReadError::Missing) => continue,
-            Err(error) => {
-                let (reason, next_step) = error.explain();
-                notes.steps.push(format!(
-                    "{name} cannot be read: {reason}. So Claude Code may not see the block in \
-                     {AGENTS_FILE}. {next_step}"
-                ));
-                return Ok(());
-            }
-        };
-        let is_loaded = real == agents
-            || imports
-                .follow(&path)
-                .is_ok_and(|own| own.files.iter().any(|(path, _)| *path == agents));
-        if is_loaded {
-            return Ok(());
-        }
-        first.get_or_insert((name, real, is_personal));
-    }
-    let Some((name, real, is_personal)) = first else {
-        return Ok(());
-    };
-    let line = if name == CLAUDE_FILE_IN_FOLDER {
-        format!("@../{AGENTS_FILE}")
-    } else {
-        IMPORT.to_owned()
-    };
-    if is_personal {
-        let mut step = format!(
-            "For whoever has {name}, Claude Code reads that, and then no {AGENTS_FILE} by itself, \
-             so it does not see the block. To have it read the one at the top, add this line to \
-             {name}, outside of code:\n\n     {line}\n"
-        );
-        if let Some(other) = find_other_agents_file(repo) {
-            let _ = write!(
-                step,
-                "\n   It then still does not read any other, such as {other}. It reads all of them if \
-                 that person sets Project instructions to `claude-md-and-agents-md` in its \
-                 `/config`.\n"
-            );
-        }
-        notes.steps.push(step);
-        return Ok(());
-    }
-    let mut step = format!(
-        "Claude Code reads {name}, and then no {AGENTS_FILE} that this does not import, so it does \
-         not see the block. Add this line to {name}, outside of code:\n\n     {line}\n"
-    );
-
-    // Somebody may put blank lines around it.
-    let mut text = format!("{line}\n\n\n\n").into_bytes();
-    text.extend(repo.read(&real).unwrap_or_default());
-    let now = sizes(repo)?;
-    let was_over = |path: &FilePath| {
-        let mut known = now.iter().filter(|own| own.path == *path);
-        known.any(|own| own.is_over() && !own.is_excused())
-    };
-    let later = sizes(&repo.with([(&real, text.as_slice())]))?;
-    let over = later
-        .iter()
-        .filter(|own| own.is_over() && !own.is_excused());
-    let over: Vec<_> = over.filter(|own| !was_over(&own.path)).collect();
-    if !over.is_empty() {
-        let _ = write!(
-            step,
-            "\n   With it, {}, more than allowed. Shorten what is loaded. Or, if a person agrees \
-             that it may stay so long, put this below `[files]` in {BASELINE_FILE}, in the place of \
-             any line for the same file:\n",
-            list_in_words(&over, |own| format!(
-                "{} has {}",
-                own.path,
-                count(own.tokens, "token")
-            ))
-        );
-        for own in over {
-            let _ = write!(step, "\n     {}", line_for(&own.path, own.tokens));
-        }
-        step.push('\n');
-    }
-    notes.steps.push(step);
-    Ok(())
 }
 
 /// Names what `check` fails on, none of which `init` hides, and anything else that it finds
@@ -680,9 +535,10 @@ fn explain_errors(after: &Report, before: &Report, notes: &mut Notes) {
     }
 }
 
-fn name_files(files: &[NewFile]) -> String {
-    let mut names: Vec<_> = files.iter().map(|own| own.path.to_string()).collect();
+fn name_files<'f>(paths: impl Iterator<Item = &'f FilePath>) -> String {
+    let mut names: Vec<_> = paths.map(FilePath::to_string).collect();
     names.sort();
+    names.dedup();
     let last = names.pop().unwrap_or_default();
     if names.is_empty() {
         last
@@ -692,7 +548,12 @@ fn name_files(files: &[NewFile]) -> String {
 }
 
 fn describe(repo: &Repo, files: &[NewFile], notes: Notes) -> String {
-    let Notes { done, mut steps } = notes;
+    let Notes {
+        done,
+        mut steps,
+        edited,
+        has_corrections,
+    } = notes;
     let mut text = if files.is_empty() {
         "Loadline is set up here already, and there was nothing to write.".to_owned()
     } else {
@@ -704,9 +565,14 @@ fn describe(repo: &Repo, files: &[NewFile], notes: Notes) -> String {
     if files.is_empty() && steps.is_empty() {
         return text;
     }
-    steps.push(match files.len() {
-        0 => "Run `loadline check`.".to_owned(),
-        _ => format!("Run `loadline check`, and commit {}.", name_files(files)),
+    let to_commit = name_files(files.iter().map(|own| &own.path).chain(&edited));
+    steps.push(match (to_commit.as_str(), has_corrections) {
+        ("", false) => "Run `loadline check`.".to_owned(),
+        ("", true) => "Run `loadline check`, and commit what you changed.".to_owned(),
+        (names, false) => format!("Run `loadline check`, and commit {names}."),
+        (names, true) => {
+            format!("Run `loadline check`, and commit {names}, and what else you changed.")
+        }
     });
     text.push_str("\n\nWhat to do next");
     if repo.is_seen_from_below() {

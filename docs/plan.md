@@ -37,7 +37,7 @@ Tests with a time bound must leave room for the Intel macOS runner (B-002).
 
 ## Part 4b: `init`
 
-**Status**: in progress on `phase-3-part4b-init`, which has part 4a merged in: attempt 2 of 3, in review. The first review found a new error where `init` creates AGENTS.md with a low limit, CLAUDE.local.md that was not looked at, and `import --write` that still had a baseline written by hand. All are fixed. It departs from the text below in one point: no CLAUDE.md where Claude Code would then stop reading another AGENTS.md (D-043)
+**Status**: in progress on `phase-3-part4b-init`, which has part 4a merged in: done, approved at the third attempt. The first two reviews found new errors from files that `init` creates, CLAUDE.local.md that was not looked at, and printed steps of `init` and `import` that contradicted each other. All are fixed. It departs from the text below in one point: no CLAUDE.md where Claude Code would then stop reading another AGENTS.md (D-043)
 
 **Goal**: one command from nothing to a passing `check`.
 
