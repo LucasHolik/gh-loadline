@@ -102,7 +102,7 @@ Four diffs, each with its own review. What parts 1 to 3 found and nobody needs f
 
 ### Part 4b: what a stranger meets first
 
-**Status**: in progress, attempt 1.
+**Status**: in review, attempt 1. All 86 entries of the old log that say "Not handled" are named, 2 before.
 
 **Goal**: `init` and `import` lead to right records without a script.
 
@@ -120,7 +120,7 @@ Four diffs, each with its own review. What parts 1 to 3 found and nobody needs f
 - The command for a decision in the block works when it is pasted, in a repository with the built-in types.
 - The block is not longer than before by more than 60 characters, and AGENTS.md stays below 3,163 tokens.
 
-**Existing tests affected**: those that quote the block or count what is listed.
+**Existing tests affected**: none.
 
 ### Part 4c: small faults
 
