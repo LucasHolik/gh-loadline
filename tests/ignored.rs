@@ -3,6 +3,8 @@
 
 mod common;
 
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use common::{Run, Sandbox, assert_failure, check, run, write};
@@ -300,8 +302,6 @@ fn a_log_there_is_not_offered() {
 #[cfg(unix)]
 #[test]
 fn a_symlink_changes_nothing_about_the_file_that_it_leads_to() {
-    use std::os::unix::fs::symlink;
-
     let sandbox = Sandbox::new();
     let repo = repo_with(
         &sandbox,
@@ -351,13 +351,64 @@ fn a_symlink_changes_nothing_about_the_file_that_it_leads_to() {
 #[test]
 fn a_symlink_to_a_file_that_git_ignores_stands_for_it() {
     let sandbox = Sandbox::new();
-    let files = [(".gitignore", "made"), ("made/a.rs", "// D-099")];
+    let files = [(".gitignore", "made"), ("made/a.rs", "// D-099 D-012")];
     let repo = repo_with(&sandbox, &files);
     std::fs::create_dir(repo.join("tests")).unwrap();
-    std::os::unix::fs::symlink("../made/a.rs", repo.join("tests/a.rs")).unwrap();
+    symlink("../made/a.rs", repo.join("tests/a.rs")).unwrap();
+    // Git lists none of the files under this path.
+    symlink("tests", repo.join("link")).unwrap();
     assert_eq!(findings(&check(&sandbox, &repo)), [""; 0]);
     let run = loadline(&sandbox, &repo, &["context", "tests"]);
     assert!(!run.stdout.contains("D-099"), "{run:?}");
+    for path in ["tests/a.rs", "link/a.rs"] {
+        let run = loadline(&sandbox, &repo, &["context", path]);
+        let nothing = format!("No record applies to {path}.\n\nnote: The IDs in tests/a.rs were");
+        assert!(run.stdout.starts_with(&nothing), "{run:?}");
+        assert!(!run.stdout.contains("D-099"), "{run:?}");
+    }
+
+    // The setting does not name the file itself, which Git does not list at all.
+    let run = loadline(&sandbox, &repo, &["context", "made/a.rs"]);
+    assert!(run.stdout.contains("\nWhy: cited at made/a.rs:1\n"));
+    assert!(run.stdout.contains("D-099"), "{run:?}");
+
+    // The path of the symlink is the right one to write.
+    set_list(&repo, "[\"tests/a.rs\"]");
+    let strict = loadline(&sandbox, &repo, &["check", "--strict"]);
+    assert_eq!(findings(&strict), [""; 0]);
+    assert_eq!(strict.code, Some(0), "{strict:?}");
+}
+
+/// `/**` would not help for these, unlike for a folder with files that Git lists.
+#[test]
+fn a_folder_without_files_to_check_is_not_given_a_glob() {
+    let sandbox = Sandbox::new();
+    let library = sandbox.repo("library");
+    write(&library, "a.rs", "// D-099");
+    sandbox.commit(&library);
+    let repo = repo_with(&sandbox, &[("src/a.rs", "x")]);
+    // By default, Git does not clone submodules from a local path.
+    let allow = ["-c", "protocol.file.allow=always"];
+    let add = ["submodule", "--quiet", "add", "../library", "module"];
+    sandbox.git(&repo, &[&allow[..], &add[..]].concat());
+    #[cfg(unix)]
+    symlink("src", repo.join("link")).unwrap();
+    // Creating symlinks on Windows needs a privilege that a user may not have.
+    let folders = if cfg!(unix) {
+        &["module", "link"][..]
+    } else {
+        &["module"]
+    };
+    for folder in folders {
+        set_list(&repo, &format!("[\"{folder}\"]"));
+        let expected = format!(
+            "warning: loadline.toml:3: \"{folder}\" in `ignore_ids_in` is a folder, and Loadline \
+             checks no file under that path. Correct any upper and lower case. If it is a symlink, \
+             write the path of the folder that it leads to, with `/**` at the end. Otherwise, \
+             remove it from the list."
+        );
+        assert_eq!(findings(&check(&sandbox, &repo)), [expected]);
+    }
 }
 
 #[test]

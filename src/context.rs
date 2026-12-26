@@ -335,7 +335,7 @@ fn look_at<'r>(
     }
 
     if !asked.is_folder && asked.exists {
-        files.insert(real.clone(), true);
+        files.insert(path_to_search(repo, asked, real), true);
     }
     for file in &listed {
         files.entry((*file).clone()).or_insert(false);
@@ -360,6 +360,23 @@ fn look_at<'r>(
         format!(" ({place})")
     };
     gaps.extend(not_checked_out(left_out, "file", &place));
+}
+
+/// The path under which to search one file that somebody named, which also decides whether
+/// its IDs count: its real one, unless Git lists only the symlink that was named (D-048).
+fn path_to_search(repo: &Repo, asked: &Asked, real: &FilePath) -> FilePath {
+    let path: &Path = asked.path.as_ref();
+    // Git lists a symlink by its real folder, but somebody may have come through another.
+    let folder = path.parent().map(|folder| repo.locate_folder(folder));
+    let (Some(Ok(Some(folder))), Some(name)) = (folder, path.file_name()) else {
+        return real.clone();
+    };
+    let link = FilePath::from_the_top(&folder.as_ref().join(name));
+    if repo.files().binary_search(&link).is_ok() {
+        repo.own_path(&link, real).clone()
+    } else {
+        real.clone()
+    }
 }
 
 /// A sentence about files whose citations nobody can see, if there are any.
