@@ -65,7 +65,8 @@ impl Repo {
     /// Changes by others at the same moment are noticed as far as the system allows,
     /// but there is no lock. What must happen only once should come first in the list, such
     /// as the creation of a file, because of two runs that do the same, only one can create
-    /// it. The files that this `Repo` lists stay as they were.
+    /// it. If each would create another file, a change that both make comes first. The files
+    /// that this `Repo` lists stay as they were.
     pub fn write(&self, changes: &[Change]) -> Result<(), String> {
         let steps = self.steps(changes)?;
         let mut made = Made::default();

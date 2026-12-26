@@ -1129,6 +1129,31 @@ mod supersedes {
         assert_eq!(mode & 0o777, 0o640);
     }
 
+    /// Two runs at the same moment would create two files with one ID. Only one of them can
+    /// change the old record, so nothing may be created before that.
+    #[cfg(unix)]
+    #[test]
+    fn the_old_record_changes_before_the_new_one_is_there() {
+        let sandbox = Sandbox::new();
+        let path = "docs/decisions/D-001-a.md";
+        let text = decision("D-001", "open", "") + &"x".repeat(20_000);
+        let repo = repo_with(&sandbox, &[(path, &text)]);
+        let mut command = sandbox.command("sh", &repo);
+        // A file may have 4 KiB, or 8 in some shells. One that is longer ends the process.
+        command.args(["-c", "ulimit -c 0; ulimit -f 8; exec \"$@\"", "sh"]);
+        let args = ["new", "decision", "x", "--supersedes=D-001"];
+        let killed = Run::from(
+            command
+                .arg(env!("CARGO_BIN_EXE_loadline"))
+                .args(args)
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(killed.code, None, "{killed:?}");
+        assert_eq!(fs::read_to_string(repo.join(path)).unwrap(), text);
+        assert!(!repo.join("docs/decisions/D-002-x.md").exists());
+    }
+
     #[test]
     fn several_can_be_replaced_at_once() {
         let sandbox = Sandbox::new();
