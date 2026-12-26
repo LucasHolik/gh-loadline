@@ -9,8 +9,8 @@ use std::path::Path;
 use toml::de::DeValue;
 
 use super::source::{self, ConfigError, Format, Source, explain_unquoted, in_order, positive};
+use crate::conflicts;
 use crate::findings::{Finding, Kind};
-use crate::frontmatter;
 use crate::repo::{Change, FilePath, Repo};
 use crate::text::printable;
 
@@ -321,7 +321,7 @@ fn parse(
 ) -> Result<Vec<Entry>, ConfigError> {
     let source = Source::new(&FORMAT, contents)?;
     // Two branches that both lower it often meet in one.
-    if let Some(line) = source.text().lines().position(frontmatter::is_conflict) {
+    if let Some(line) = source.text().lines().position(conflicts::is_mark) {
         let message = "this is a merge conflict. Keep one line for each file, with the lower \
                        number if there are two, and remove the marks. Then run `loadline check`.";
         return Err(ConfigError::new(FILE, Some(line + 1), message));

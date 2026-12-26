@@ -10,6 +10,7 @@ use std::path::Path;
 
 use crate::baseline::{self, Review};
 use crate::config::{self, BASELINE_FILE, Config, Limit};
+use crate::conflicts;
 use crate::findings::{Finding, Findings, Kind, Severity};
 use crate::imports::{Imports, Load, NotCounted, Reason};
 use crate::json::{self, Value};
@@ -73,6 +74,7 @@ pub fn run(repo: &Repo, config: &Config, records: &Records, strict: bool) -> Rep
     }
     let mut imports = Imports::new(repo);
     let mut found = Vec::new();
+    let mut in_conflict = Vec::new();
     // The files that the report already covers, although they have no limit.
     let mut imported = HashSet::new();
     for (path, limit, load) in measure::all(repo, config, records, &mut imports) {
@@ -89,6 +91,7 @@ pub fn run(repo: &Repo, config: &Config, records: &Records, strict: bool) -> Rep
         };
         imported.extend(load.files.iter().map(|(path, _)| path.clone()));
         imported.extend(load.too_large.iter().cloned());
+        in_conflict.append(&mut load.conflicts);
         // Otherwise the size is unknown, so it is not given as if it were. A
         // finding says so, and fails the check.
         let is_size_known = load.too_large.is_empty();
@@ -100,6 +103,10 @@ pub fn run(repo: &Repo, config: &Config, records: &Records, strict: bool) -> Rep
         if is_size_known {
             report.files.push(measured);
         }
+    }
+    // They come first, because they may be the reason for much of what follows.
+    for finding in conflicts::check(repo, records, in_conflict) {
+        report.findings.add(finding);
     }
     let review = baseline::review(repo, config, records, &mut imports, &report.files);
     let renamed = review.as_ref().map(Review::renamed).unwrap_or_default();

@@ -10,7 +10,7 @@ use std::ops::Range;
 use super::split::Entry;
 use crate::frontmatter::line_end;
 use crate::links::{self, Place};
-use crate::markdown::{Definition, Definitions, Links, Source, Use};
+use crate::markdown::{Definition, Definitions, Links, Source, Use, values_in_html};
 use crate::repo::FilePath;
 
 /// The most bytes of definitions that all records together get. A log with one very long
@@ -105,11 +105,13 @@ impl<'l> Mover<'l> {
     pub fn move_to(&self, entry: &Entry, record: &FilePath) -> Moved {
         let body = Body::new(self.text, entry);
         let links = Links::of_part(&body.text, Some(&self.definitions));
+        let headings = self.headings_in(&body, &links);
         let mut notes = self.compare(entry, &body, &links, record);
         let mut corrected = Vec::new();
         let mut changes = Changes::default();
         let mut correct = |own: &str, place: Option<&Range<usize>>, text: &str| {
-            let new = self.correct(own, place.map_or("", |own| &text[own.clone()]), record);
+            let written = place.map_or("", |own| &text[own.clone()]);
+            let new = self.correct(own, written, record, &headings);
             let destination = new.as_ref().map_or(own, |new| &new.destination);
             if Place::of_link(record, destination).is_some_and(|own| own.is(self.log)) {
                 notes.push((Note::LeadsToLog, start_of(own)));
@@ -209,12 +211,43 @@ impl<'l> Mover<'l> {
         }
     }
 
-    /// Finds how to write a link for a record, or nothing if it can stay as it is.
-    fn correct(&self, own: &str, written: &str, record: &FilePath) -> Option<Correction> {
+    /// The headings that an entry takes to its record: their names in the log, and those
+    /// that they get in the record, where nothing before the entry counts. Without those
+    /// for which either cannot be told.
+    fn headings_in<'n>(&'n self, body: &Body, links: &'n Links) -> HashMap<&'n str, &'n str> {
+        let all = &self.links.headings;
+        let own = links.headings.iter().filter_map(|(start, name)| {
+            let place = body.place_in_log(*start);
+            let position = all.binary_search_by_key(&place, |own| own.0).ok()?;
+            Some((all[position].1.as_str(), name.as_str()))
+        });
+        own.collect()
+    }
+
+    /// Finds how to write a link for a record that has these headings, or nothing if it can
+    /// stay as it is.
+    fn correct(
+        &self,
+        own: &str,
+        written: &str,
+        record: &FilePath,
+        headings: &HashMap<&str, &str>,
+    ) -> Option<Correction> {
         let is_to_log = || match Place::of_link(self.log, own) {
             Some(place) => place.is(self.log),
             None => own.starts_with('#'),
         };
+        let name = links::heading_of(own).filter(|_| is_to_log());
+        if let Some(name) = name
+            && let Some(&new) = headings.get(name.as_str())
+        {
+            let destination = format!("#{new}");
+            let is_right = own.starts_with('#') && name == new;
+            return (!is_right).then(|| Correction {
+                written: destination.clone(),
+                destination,
+            });
+        }
         let heading = own.split_once('#').map(|(_, heading)| heading);
         if let Some(path) = heading
             .and_then(|own| self.record_in(own))
@@ -313,7 +346,8 @@ impl<'l> Mover<'l> {
             }
         }
         for html in &links.html {
-            let relative = links_in_html(&body.text[html.clone()]);
+            let names = ["src", "href", "poster", "srcset"];
+            let relative = values_in_html(&body.text[html.clone()], &names);
             let relative = relative.filter(|own| links::moved(own, "", self.log, record).is_some());
             notes.extend(relative.map(|own| (Note::Html, start_of(own))));
         }
@@ -409,32 +443,6 @@ fn reads_as(text: &str, before: &[Use], destinations: &[String]) -> bool {
     let now = Links::of_part(text, None).uses;
     let expected = before.iter().zip(destinations);
     now.len() == before.len() && now.iter().zip(expected).all(is_same)
-}
-
-/// What the attributes in a piece of HTML that lead somewhere say, such as `src="a.png"`
-/// and `src=a.png`.
-fn links_in_html(html: &str) -> impl Iterator<Item = &str> {
-    let mut parts = html.split('=').peekable();
-    std::iter::from_fn(move || {
-        loop {
-            let before = parts.next()?.trim_ascii_end().as_bytes();
-            let after = parts.peek()?.trim_ascii_start();
-            let is_link = ["src", "href", "poster", "srcset"].iter().any(|name| {
-                let start = before.len().saturating_sub(name.len());
-                before[start..].eq_ignore_ascii_case(name.as_bytes())
-            });
-            if is_link {
-                // It may go on after another `=`, but that is enough to name it.
-                let own = match after.chars().next() {
-                    Some(quote @ ('"' | '\'')) => after[1..].split(quote).next(),
-                    _ => after
-                        .split(|own: char| own == '>' || own.is_whitespace())
-                        .next(),
-                };
-                return Some(own.unwrap_or_default());
-            }
-        }
-    })
 }
 
 #[cfg(test)]

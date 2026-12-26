@@ -372,6 +372,15 @@ pub fn moved(
     Some(shortest)
 }
 
+/// The heading that a link names, in lower case, such as `context-1` for
+/// `log.md#Context%2D1`. Nothing for one that asks for the page in another form, as
+/// `?plain=1` does, because that has no headings.
+pub fn heading_of(destination: &str) -> Option<String> {
+    let (path, heading) = destination.split_once('#')?;
+    let is_page = !path.contains('?') && !heading.is_empty();
+    is_page.then(|| text(&decode(heading)).to_lowercase())
+}
+
 /// Writes a link that leads from a document to a file, given its path from the top,
 /// and to the same heading as another link. It needs no angle brackets.
 pub fn relative(document: &FilePath, path: &str, other: &str) -> String {
