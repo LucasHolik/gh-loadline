@@ -683,6 +683,7 @@ fn nothing_is_written_where_the_folder_of_hooks_was_chosen() {
         ("--local", ".githooks", ".githooks/pre-commit"),
         ("--global", whole.as_str(), "/shared hooks/pre-commit"),
         ("--global", "~/hooks", "/home/hooks/pre-commit"),
+        ("--local", "../beside", "/beside/pre-commit"),
         ("--local", default, ".git/hooks/pre-commit"),
     ] {
         sandbox.git(&repo, &["config", scope, "core.hooksPath", value]);
@@ -695,7 +696,8 @@ fn nothing_is_written_where_the_folder_of_hooks_was_chosen() {
         let below = init_hook(&sandbox, &repo.join("src"), &[]);
         let start = "from the top of the repository";
         assert_has(&below.stdout, &[shown, start]);
-        assert!(text.contains("     #!/bin/sh\n"), "{text}");
+        assert_has(&text, &["     #!/bin/sh\n"]);
+        assert_lacks(&(text + &below.stdout), &["/../", "?"]);
         sandbox.git(&repo, &["config", scope, "--unset", "core.hooksPath"]);
     }
 
@@ -754,10 +756,14 @@ fn nothing_is_written_through_a_link() {
     let repo = repo(&sandbox);
     fs::remove_dir_all(repo.join(".git/hooks")).unwrap();
     std::os::unix::fs::symlink("../../shared", repo.join(".git/hooks")).unwrap();
-    // It leads nowhere at first, so Git cannot be told where a hook would go.
-    let link = "because .git/hooks is a symlink";
-    for expected in ["That is no folder", link] {
-        let text = assert_not_installed(&sandbox, &repo, &[".git/hooks is a symlink", expected]);
+    // It leads nowhere at first.
+    for expected in [
+        ".git/hooks is a symlink. That is no folder, so Git runs no hooks here, and none was \
+         installed. If you want one, remove that link, and run",
+        "that may not be its own, because .git/hooks is a symlink, so no hook was installed. \
+         Create ",
+    ] {
+        let text = assert_not_installed(&sandbox, &repo, &[expected]);
         assert_lacks(&text, &["core.hooksPath"]);
         fs::create_dir_all(sandbox.path("shared")).unwrap();
     }

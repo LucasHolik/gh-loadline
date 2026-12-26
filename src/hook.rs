@@ -94,9 +94,8 @@ pub fn plan(repo: &Repo) -> Result<Plan, String> {
         } else {
             unusable = Some(format!(
                 "{}. That is no folder, so Git runs no hooks here, and none was installed. If you \
-                 want one, remove that setting, which `git config --show-origin \
-                 core.hooksPath` finds, and run `loadline init --hook` again.",
-                shared.reason
+                 want one, {}, and run `loadline init --hook` again.",
+                shared.reason, shared.how_to_undo
             ));
         }
     }

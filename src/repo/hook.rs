@@ -4,7 +4,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use super::{
@@ -16,8 +16,6 @@ use crate::text::printable;
 const NAME: &str = "pre-commit";
 /// What Git for Windows runs if there is no file with the other name.
 const PROGRAM: &str = "pre-commit.exe";
-/// How Git answers with a whole path, since version 2.31. Older ones repeat it.
-const WHOLE_PATH: &str = "--path-format=absolute";
 
 /// The place where Git looks for the pre-commit hook. Every path in it is one from the
 /// top of the repository, or a whole one if it is not below that, and safe to print.
@@ -50,6 +48,8 @@ pub struct SharedFolder {
     pub path: String,
     /// Whether it is a folder, or could become one.
     pub is_usable: bool,
+    /// How to have Git look in the usual folder again, as an instruction.
+    pub how_to_undo: &'static str,
 }
 
 impl Repo {
@@ -136,6 +136,11 @@ impl Repo {
                 reason,
                 path: self.show(&folder),
                 is_usable,
+                how_to_undo: if chosen.is_some() {
+                    "remove that setting, which `git config --show-origin core.hooksPath` finds"
+                } else {
+                    "remove that link"
+                },
             }),
         };
         Ok((place, folder))
@@ -190,7 +195,12 @@ impl Repo {
             }
             break;
         }
-        printable(&path.to_string_lossy())
+        let path = path.to_string_lossy();
+        if cfg!(windows) {
+            printable(&path.replace('\\', "/"))
+        } else {
+            printable(&path)
+        }
     }
 }
 
@@ -210,18 +220,32 @@ fn chosen_folder() -> Result<Option<String>, String> {
 
 /// The folder where Git looks for hooks. It need not exist.
 fn hooks_folder() -> Result<PathBuf, String> {
-    let output = run(git_with_its_hooks().args(["rev-parse", WHOLE_PATH, "--git-path", "hooks"]))?;
+    // With `--path-format=absolute`, Git would follow symlinks, and nobody would know that
+    // the folder is one.
+    let output = run(git_with_its_hooks().args(["rev-parse", "--git-path", "hooks"]))?;
     if !output.status.success() {
         return Err(failure(&output).to_string());
     }
-    if output.stdout.starts_with(WHOLE_PATH.as_bytes()) {
-        return Err(
-            "This version of Git cannot say where it looks for hooks. Update it to 2.31 or later, \
-             then try again."
-                .to_owned(),
-        );
+    let path = path_from_git(&output.stdout).map_err(|error| error.to_string())?;
+    if path.has_root() {
+        return Ok(path);
     }
-    path_from_git(&output.stdout).map_err(|error| error.to_string())
+    // It is one from the current folder, whose own path has no symlinks, so that two dots
+    // cancel the name before them.
+    let mut folder = std::env::current_dir().map_err(|error| {
+        let error = printable(&error.to_string());
+        format!("The current folder cannot be looked at: {error}. Try again in another one.")
+    })?;
+    for part in path.components() {
+        match part {
+            Component::ParentDir => {
+                folder.pop();
+            }
+            Component::Normal(name) => folder.push(name),
+            _ => {}
+        }
+    }
+    Ok(folder)
 }
 
 fn run(command: &mut Command) -> Result<std::process::Output, String> {
