@@ -86,20 +86,17 @@ pub fn create(
     })?;
 
     let path = path_for(own_type, &next.id, &title);
-    // Two runs at the same moment may each create a file with this ID, but only one of them can
-    // change the record that both replace. So that comes first, and the other stops.
-    let replace = replaced.iter().filter_map(|old| {
+    let mut changes = vec![Change::Create {
+        path: &path,
+        new: text.as_bytes(),
+    }];
+    changes.extend(replaced.iter().filter_map(|old| {
         Some(Change::Replace {
             path: &old.record.file,
             old: &old.contents,
             new: old.changed.as_deref()?,
         })
-    });
-    let mut changes: Vec<_> = replace.collect();
-    changes.push(Change::Create {
-        path: &path,
-        new: text.as_bytes(),
-    });
+    }));
     let target = Target {
         id: &next.id,
         path: &path,

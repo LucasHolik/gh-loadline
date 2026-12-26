@@ -289,7 +289,7 @@ impl NewFile {
     fn change(&self) -> Change<'_> {
         let (path, new) = (&self.path, self.new.as_slice());
         match &self.old {
-            Some(old) => Change::Replace { path, old, new },
+            Some(old) => Change::Ensure { path, old, new },
             None => Change::Create { path, new },
         }
     }
