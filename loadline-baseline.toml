@@ -1,0 +1,7 @@
+# Files that were over their limits when Loadline was set up here, each with the most
+# tokens that it may have. They may stay that long, but not grow, and `loadline check`
+# fails if one does. After you shorten one, run `loadline baseline`, which lowers its
+# number. Shorten files rather than add or raise a number, unless a person agrees.
+version = 1
+
+[files]

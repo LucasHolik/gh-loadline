@@ -12,7 +12,7 @@ Before part 1, check that 0.3.0 is on crates.io and the releases page, and that 
 
 ## Part 1: the logs become records
 
-**Status**: todo
+**Status**: done. The logs are imported and deleted, statuses corrected (D-046), the documents name the folders, and the three tests write the logs again from the records. `status` shows 3 open records: E-112, E-124, and B-011, which the new tests led to. A script found the text of all 230 entries. `import` dropped only the comma or colon between a title and its text, in 15 of them.
 
 **Goal**: `docs/decisions.md`, `docs/bugs.md` and `docs/edge_cases.md` are folders of records, and `check` passes with a `[records]` table.
 
@@ -78,6 +78,7 @@ Before part 1, check that 0.3.0 is on crates.io and the releases page, and that 
 
 - IDs in code that are only examples (E-124, E-079). They cause 114 warnings here, fill `context` for `src/citations.rs` and `src/records.rs`, and make `new bug` skip `B-008` to `B-010`. Then CI runs `check --strict`.
 - `scripts/verify.sh` as root, as in cloud sessions: tests of permissions skip themselves there, so a fault showed only in CI. With `capsh --drop=cap_dac_override,cap_dac_read_search` the whole suite passes and nothing is skipped. Skip messages show only with `--show-output`, which the script needs to report them.
+- B-011, a link to a heading in the same entry.
 - The rest is listed after part 3. Candidates: fields that Loadline does not know (E-112), and an import with a status for each entry. Leave out what nobody needed.
 
 Each of these is a diff of its own. Split this part once the list is known.

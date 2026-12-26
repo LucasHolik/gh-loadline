@@ -2,11 +2,12 @@
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use common::{Run, Sandbox, assert_failure, run, write};
+use common::{Run, Sandbox, assert_failure, logs, run, write};
 
 /// How a preview starts and ends its first line.
 const ONE: &str = "log.md has 1 entry that would become a record. Nothing was written.\n";
@@ -113,34 +114,39 @@ fn the_size_is_that_of_the_whole_file() {
     assert_has(&found, &expected);
 }
 
+/// The logs are written again from the records (D-046).
 #[test]
 fn the_logs_of_this_repository_are_understood() {
-    let read = |name: &str| {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("docs")
-            .join(name);
-        std::fs::read_to_string(path).unwrap()
-    };
-    // Counted by the marks of an entry alone.
-    let entries =
-        |text: &str, start: &str| text.lines().filter(|own| own.starts_with(start)).count();
-    for (name, start, args, expected) in [
-        ("decisions.md", "### D-", &[][..], "decision, accepted: "),
-        ("bugs.md", "### B-", &[], "bug, fixed: "),
-        (
-            "edge_cases.md",
-            "- **E-",
-            &["--status", "handled"],
-            "edge-case, handled: ",
-        ),
+    let top = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for (folder, record_type, given) in [
+        ("decisions", "decision", None),
+        ("bugs", "bug", None),
+        (logs::EDGE_CASES, "edge-case", Some("handled")),
     ] {
-        let text = read(name);
-        let number = entries(&text, start);
-        assert!(number > 0, "{name}");
-        let found = preview(&text, &[], args);
-        let first = format!("log.md has {number} entries that would become records.");
-        assert_has(&found, &[&first, expected]);
+        let records = logs::records(top, folder);
+        let args = given.map_or(vec![], |own| vec!["--status", own]);
+        let found = preview(&logs::log(folder, &records), &[], &args);
+        let number = records.len();
+        let entries = if number == 1 { "entry" } else { "entries" };
+        assert_has(&found, &[&format!("log.md has {number} {entries} that ")]);
         assert_lacks(&found, &["To settle", "The title is", "No title"]);
+        let mut numbers = BTreeMap::new();
+        for own in &records {
+            *numbers.entry(given.unwrap_or(&own.status)).or_insert(0) += 1;
+            let start = format!("  {}-", own.id);
+            let line = found.lines().find(|line| line.starts_with(&start));
+            let line = line.unwrap_or_else(|| panic!("{} is not in {found}", own.id));
+            // A long title is cut.
+            let title: String = own.title.chars().take(40).collect();
+            assert_has(line, &[&format!(".md: {title}")]);
+            if logs::has_date_in_text(own) {
+                assert_has(line, &[own.date.as_deref().unwrap()]);
+            }
+        }
+        for (status, number) in numbers {
+            let expected = format!("{record_type}, {status}: {number} in docs/{folder}\n");
+            assert_has(&found, &[&expected]);
+        }
     }
 }
 
