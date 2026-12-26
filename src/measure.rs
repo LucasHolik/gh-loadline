@@ -75,6 +75,18 @@ pub fn all(
     })
 }
 
+/// Every file that has a limit and whose size is known, in the order of their paths.
+pub fn known(repo: &Repo, config: &Config, records: &Records) -> Vec<Measured> {
+    let mut imports = Imports::new(repo);
+    let files = all(repo, config, records, &mut imports);
+    let known = files.filter_map(|(path, limit, load)| {
+        let load = load.ok()??;
+        let is_known = load.too_large.is_empty();
+        is_known.then(|| Measured::new(config, records, path, limit, &load))
+    });
+    known.collect()
+}
+
 /// What agents load along with a file that has this limit, as `all` gives it.
 pub fn load(
     repo: &Repo,

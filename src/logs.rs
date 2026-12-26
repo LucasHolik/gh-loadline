@@ -41,6 +41,10 @@ pub struct Log {
     split: Split,
     /// Whether the repository has a list of files that may be over their limits.
     has_baseline: bool,
+    /// Whether it has a config.
+    has_config: bool,
+    /// Whether `check` looks at records.
+    has_table: bool,
     /// The files in `drafts` that nobody else would get, because Git ignores them.
     ignored: Vec<FilePath>,
     /// Whether a status was given that no entry needs.
@@ -93,6 +97,28 @@ pub fn read(
     status: Option<&str>,
 ) -> Result<Log, String> {
     let (path, text) = find(repo, records, typed)?;
+    work_out(repo, config, records, path, text, status)
+}
+
+/// The IDs of the entries in a listed file that no record has. None if it can be no log.
+/// This is quick, and leaves it to `read` to find anything else that is wrong with one.
+pub fn ids_in(repo: &Repo, config: &Config, records: &Records, path: &FilePath) -> Vec<String> {
+    let Ok((_, text)) = open(repo, records, path, path.to_string()) else {
+        return Vec::new();
+    };
+    let entries = Split::new(&text, config.record_types()).entries;
+    let ids = entries.into_iter().map(|own| own.id);
+    ids.filter(|own| !records.exists(own)).collect()
+}
+
+fn work_out(
+    repo: &Repo,
+    config: &Config,
+    records: &Records,
+    path: FilePath,
+    text: String,
+    status: Option<&str>,
+) -> Result<Log, String> {
     let types = config.record_types();
     let mut split = Split::new(&text, types);
     if split.entries.is_empty() {
@@ -197,6 +223,8 @@ pub fn read(
         imported,
         split,
         has_baseline: config.baseline().is_some(),
+        has_config: config.has_file(),
+        has_table: config.record_limit().is_some(),
         ignored,
         has_unused_status,
         gaps,
@@ -305,7 +333,22 @@ fn find(repo: &Repo, records: &Records, typed: &Path) -> Result<(FilePath, Strin
             "{shown} is a folder. Name one Markdown file in it that has many entries."
         ));
     }
-    let own = asked.real.as_ref().unwrap_or(&asked.path);
+    open(
+        repo,
+        records,
+        asked.real.as_ref().unwrap_or(&asked.path),
+        shown,
+    )
+}
+
+/// Reads the text of the log at a path from the top, if it can be one. The errors name it
+/// by a text that is safe to print.
+fn open(
+    repo: &Repo,
+    records: &Records,
+    own: &FilePath,
+    shown: String,
+) -> Result<(FilePath, String), String> {
     if repo.nested_around(own).is_some() {
         return Err(format!(
             "{shown} is in another repository inside this one. Run this command there."
@@ -324,7 +367,7 @@ fn find(repo: &Repo, records: &Records, typed: &Path) -> Result<(FilePath, Strin
              an ID."
         ));
     }
-    let (path, contents) = repo.locate_and_read(&asked.path).map_err(|error| {
+    let (path, contents) = repo.locate_and_read(own).map_err(|error| {
         let (reason, next_step) = error.explain();
         // For a log, which nobody can shorten without losing text.
         let next_step = match error {

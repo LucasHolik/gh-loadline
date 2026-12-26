@@ -318,9 +318,13 @@ impl Log {
                 )
             } else {
                 format!(
-                    "`loadline check` fails on those that are too long once it looks at records. \
-                     If they should stay as they are, create {BASELINE_FILE} with the line `version \
-                     = 1` first. Then --write adds their sizes to it."
+                    "`loadline check` fails on those that are too long{}. If they should stay as \
+                     they are, run `loadline init` afterwards, which has room for them.",
+                    if self.has_table {
+                        ""
+                    } else {
+                        " once it looks at records"
+                    }
                 )
             },
         ];

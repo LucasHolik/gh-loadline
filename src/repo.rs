@@ -4,6 +4,7 @@
 mod asked;
 mod changed;
 mod names;
+mod planned;
 mod write;
 
 use std::borrow::Cow;
@@ -19,6 +20,8 @@ use std::thread;
 use crate::text::{mebibytes, printable};
 use crate::tokens;
 
+use planned::Planned;
+
 pub use asked::Asked;
 pub use write::Change;
 
@@ -33,6 +36,7 @@ const MAX_LINKS: usize = 40;
 
 /// The working tree of a Git repository, with its files as they were listed
 /// when it was opened.
+#[derive(Clone)]
 pub struct Repo {
     /// Always canonical. On Windows, canonical paths have a `\\?\` prefix that
     /// Git's paths lack, so the two kinds must not be compared.
@@ -50,6 +54,8 @@ pub struct Repo {
     /// The folders of submodules and other nested repositories.
     nested: Vec<PathBuf>,
     warnings: Vec<String>,
+    /// Contents that take the place of those on disk.
+    planned: Planned,
 }
 
 /// The path of a file from the top of the repository, with forward slashes on
@@ -117,6 +123,7 @@ impl Repo {
             left_out: Vec::new(),
             nested: Vec::new(),
             warnings: Vec::new(),
+            planned: Planned::default(),
         })
     }
 
@@ -133,6 +140,18 @@ impl Repo {
     /// broken ones. Files in submodules and other nested repositories are not.
     pub fn files(&self) -> &[FilePath] {
         &self.files
+    }
+
+    /// Whether a path is that of a file on disk that Git tracks, so that everybody has it.
+    pub fn is_tracked(&self, path: &FilePath) -> bool {
+        self.files.binary_search(path).is_ok() && !self.untracked.contains(path)
+    }
+
+    /// Whether the current folder is one below the top, so that a path from the top would
+    /// mean something else there.
+    pub fn is_seen_from_below(&self) -> bool {
+        let current = std::env::current_dir().and_then(|own| own.canonicalize());
+        current.is_ok_and(|own| own != self.root)
     }
 
     /// Files that Git tracks and a sparse checkout left out, in no order. They are
@@ -272,6 +291,10 @@ impl Repo {
         path: impl AsRef<Path>,
     ) -> Result<(FilePath, Vec<u8>), ReadError> {
         let located = self.locate(path)?;
+        if let Some(contents) = self.planned.get(&located) {
+            let contents = read_bounded(contents, contents.len() as u64)?;
+            return Ok((located, contents));
+        }
         let file = File::open(self.root.join(&located)).map_err(ReadError::Io)?;
         let size = file.metadata().map_err(ReadError::Io)?.len();
         Ok((located, read_bounded(file, size)?))
@@ -280,6 +303,9 @@ impl Repo {
     /// The size in bytes of the file that `read` would read.
     pub fn size(&self, path: impl AsRef<Path>) -> Result<u64, ReadError> {
         let located = self.locate(path)?;
+        if let Some(contents) = self.planned.get(&located) {
+            return Ok(contents.len() as u64);
+        }
         let metadata = fs::metadata(self.root.join(located)).map_err(ReadError::Io)?;
         Ok(metadata.len())
     }
@@ -416,7 +442,10 @@ impl Repo {
         }
         let target = match self.root.join(path).canonicalize() {
             Ok(target) => target,
-            Err(error) if is_absent(&error) => return Err(self.explain_absence(path)),
+            Err(error) if is_absent(&error) => {
+                let planned = self.find_planned(path).map(Place::File);
+                return planned.ok_or_else(|| self.explain_absence(path));
+            }
             Err(error) => return Err(ReadError::Io(error)),
         };
         let Ok(from_the_top) = target.strip_prefix(&self.root) else {

@@ -388,6 +388,30 @@ fn destination_at(text: &str, range: Range<usize>) -> Option<Range<usize>> {
     Some(range.start + start..range.start + start + end)
 }
 
+/// Where something starts before this place that goes on after it, such as a code block or
+/// an HTML comment that nobody closed. Nothing if what follows reads as if it stood alone.
+pub fn cut_through(text: &str, place: usize) -> Option<usize> {
+    let start = start_of_markdown(text);
+    if place < start && !text[..place].trim_start_matches('\u{feff}').is_empty() {
+        return Some(0);
+    }
+    let mut depth = 0;
+    let events = Parser::new_ext(&text[start..], options()).into_offset_iter();
+    for (event, range) in events {
+        let own = start + range.start..start + range.end;
+        let is_outermost = depth == 0;
+        match event {
+            Event::Start(_) => depth += 1,
+            Event::End(_) => depth -= 1,
+            _ => {}
+        }
+        if is_outermost && own.start < place && place < own.end {
+            return Some(own.start);
+        }
+    }
+    None
+}
+
 fn options() -> Options {
     Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_FOOTNOTES
 }

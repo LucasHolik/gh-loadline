@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use crate::check::{self, Report};
 use crate::config::Config;
-use crate::findings::{Finding, Findings, Kind, Severity};
+use crate::findings::{Finding, Findings, Kind};
 use crate::records::Records;
 use crate::repo::{Change, FilePath, ReadError, Repo};
 use crate::text::{count, list_in_words};
@@ -103,32 +103,28 @@ pub fn write(
 /// Looks at the repository again after a file that is no record was written, and
 /// returns notes like those of `write`, given what `check` found until then.
 pub fn explain_after(before: &Report, path: &str) -> Option<String> {
+    explain_rest_after(before, format!("{path} was"), |_| false)
+}
+
+/// The same after several files were written, with a text such as `a.md was` that names
+/// them. `before` may be what the caller expects `check` to find now, and `is_known` says
+/// which other findings it explains itself.
+pub fn explain_rest_after(
+    before: &Report,
+    written: String,
+    is_known: impl Fn(&Finding) -> bool,
+) -> Option<String> {
     let (repo, config) = match look_again() {
         Ok(found) => found,
-        Err(error) => return Some(cannot_look_again(format!("{path} was"), &error)),
+        Err(error) => return Some(cannot_look_again(written, &error)),
     };
     let records = Records::load(&repo, &config);
     let after = check::run(&repo, &config, &records, false);
-    let new = after.since(before, None);
+    let mut new = after.since(before, None);
+    new.retain(|own| !is_known(own));
     let mut found = Findings::default();
     new.iter().for_each(|&finding| found.add(finding.clone()));
     (!new.is_empty()).then(|| explain_new(&found))
-}
-
-/// The errors that `check` would find now if it looked at records, one on each line,
-/// but for those that the caller explains. Nothing if there are none, or if nobody can
-/// tell, which `write` says already. Safe to print.
-pub fn errors_once_checked(is_known: impl Fn(&Finding) -> bool) -> Option<String> {
-    let (repo, config) = look_again().ok()?;
-    let config = config.with_records_checked();
-    let records = Records::load(&repo, &config);
-    let report = check::run(&repo, &config, &records, false);
-    let mut found = Findings::default();
-    let errors = report.findings();
-    let errors = errors.filter(|own| own.severity() == Severity::Error && !is_known(own));
-    errors.for_each(|own| found.add(own.clone()));
-    let text = found.to_string();
-    (!text.is_empty()).then(|| text.trim_end().to_owned())
 }
 
 fn explain_new(found: &Findings) -> String {

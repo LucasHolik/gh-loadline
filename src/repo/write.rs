@@ -64,35 +64,7 @@ impl Repo {
     /// Changes by others at the same moment are noticed as far as the system allows,
     /// but there is no lock. The files that this `Repo` lists stay as they were.
     pub fn write(&self, changes: &[Change]) -> Result<(), String> {
-        let mut steps = Vec::new();
-        for change in changes {
-            let permissions = match change {
-                Change::Rename { from, .. } => permissions_of(&self.root.join(from)).ok(),
-                _ => None,
-            };
-            let mut add = |path, before, after| {
-                steps.push(Step {
-                    path,
-                    before,
-                    after,
-                    permissions: permissions.clone(),
-                });
-            };
-            match *change {
-                Change::Create { path, new } => add(path, None, Some(new)),
-                Change::Replace { path, old, new } => add(path, Some(old), Some(new)),
-                Change::Rename { from, to, old, new } => {
-                    add(to, None, Some(new));
-                    add(from, Some(old), None);
-                }
-            }
-        }
-        // Most failures are found here, before anything has changed.
-        for step in &steps {
-            self.check_step(step)
-                .map_err(|reason| format!("{} {reason} Nothing was changed.", step.path))?;
-        }
-
+        let steps = self.steps(changes)?;
         let mut made = Made::default();
         for (index, step) in steps.iter().enumerate() {
             let Err(error) = self.take_step(step, &mut made) else {
@@ -125,6 +97,45 @@ impl Repo {
         Ok(())
     }
 
+    /// Finds out whether `write` could make these changes, as far as that shows without
+    /// trying. The error is the one that it would give.
+    pub fn check_changes(&self, changes: &[Change]) -> Result<(), String> {
+        self.steps(changes).map(drop)
+    }
+
+    /// What to do for these changes, once it is known that each step can be taken.
+    fn steps<'a>(&self, changes: &[Change<'a>]) -> Result<Vec<Step<'a>>, String> {
+        let mut steps = Vec::new();
+        for change in changes {
+            let permissions = match change {
+                Change::Rename { from, .. } => permissions_of(&self.root.join(from)).ok(),
+                _ => None,
+            };
+            let mut add = |path, before, after| {
+                steps.push(Step {
+                    path,
+                    before,
+                    after,
+                    permissions: permissions.clone(),
+                });
+            };
+            match *change {
+                Change::Create { path, new } => add(path, None, Some(new)),
+                Change::Replace { path, old, new } => add(path, Some(old), Some(new)),
+                Change::Rename { from, to, old, new } => {
+                    add(to, None, Some(new));
+                    add(from, Some(old), None);
+                }
+            }
+        }
+        // Most failures are found here, before anything has changed.
+        for step in &steps {
+            self.check_step(step)
+                .map_err(|reason| format!("{} {reason} Nothing was changed.", step.path))?;
+        }
+        Ok(steps)
+    }
+
     /// Why no file can be created in the folder of this path, whatever its name, as far
     /// as this shows without trying. It continues a sentence that starts with the path,
     /// ends with what to do, and is safe to print.
@@ -147,8 +158,8 @@ impl Repo {
             // One that leads nowhere is still in the way.
             return match metadata {
                 Some(_) => Err(
-                    "exists already, and Loadline never overwrites a file. Try again, \
-                                or use another title or name."
+                    "exists already, and Loadline never overwrites a file. Something else may \
+                     have created it just now, so try again. If that does not help, move it away."
                         .to_owned(),
                 ),
                 None => Ok(()),
@@ -157,6 +168,17 @@ impl Repo {
         let Some(metadata) = metadata else {
             return Err("is gone. Try again.".to_owned());
         };
+        let is_replaced = |real: FilePath| real.as_ref() == path;
+        if !metadata.is_symlink()
+            && self.links.contains_key(path)
+            && self.locate(path).is_ok_and(is_replaced)
+        {
+            return Err(format!(
+                "is a file now, but Git still has it as a symlink. Run `git rm --cached` and then \
+                 `git add` with {}, and try again.",
+                step.path
+            ));
+        }
         if metadata.is_symlink() || self.links.contains_key(path) {
             return Err(
                 "is a symlink, and Loadline never writes through one. Use the file that it leads \
@@ -515,6 +537,20 @@ mod tests {
         assert!(error.contains(expected), "{error}");
         assert!(error.contains("Nothing was changed."), "{error}");
         assert_eq!(state(repo), before);
+    }
+
+    /// Not every command gives its files a name that somebody can choose.
+    #[test]
+    fn what_to_do_about_a_file_that_is_in_the_way_is_true_for_every_command() {
+        let (_folder, repo) = sandbox();
+        let a = path("docs/a.md");
+        let changes = [Change::Create {
+            path: &a,
+            new: b"new",
+        }];
+        let error = repo.write(&changes).unwrap_err();
+        assert!(error.contains("try again"), "{error}");
+        assert!(!error.contains("title"), "{error}");
     }
 
     #[test]
