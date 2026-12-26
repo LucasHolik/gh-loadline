@@ -207,9 +207,11 @@ impl Mentions {
         let mut found = Self::default();
         for path in repo.files() {
             let is_markdown = path.is_markdown();
-            let contents = match repo.read(path) {
-                Ok(contents) => contents,
-                Err(ReadError::Io(_) | ReadError::TooLarge { .. }) if is_markdown => {
+            let (real, contents) = match repo.locate_and_read(path) {
+                Ok(read) => read,
+                Err(ReadError::Io(_) | ReadError::TooLarge { .. })
+                    if is_markdown && !records.ignores_ids_in(path) =>
+                {
                     found.unreadable.push(path.clone());
                     continue;
                 }
@@ -217,6 +219,11 @@ impl Mentions {
                 Err(_) => continue,
             };
             if records.is_set_apart(path) || tokens::is_binary(&contents) {
+                continue;
+            }
+            // The setting is about the file itself, which is searched too.
+            let own_path = repo.own_path(path, &real);
+            if own_path != path && records.ignores_ids_in(own_path) {
                 continue;
             }
             for own in citations.in_use(path, &String::from_utf8_lossy(&contents)) {

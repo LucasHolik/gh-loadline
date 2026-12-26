@@ -15,6 +15,7 @@ const LONGEST: usize = 4_096;
 ///
 /// Thousands of globs in one set are slow. But most differ only in the folder that
 /// they start with, so that is looked up, and only what follows it is a glob.
+#[derive(Default)]
 pub struct Patterns {
     /// The positions of the patterns without a wildcard.
     exact: HashMap<PathBuf, Vec<usize>>,

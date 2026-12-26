@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::citations::Citations;
-use crate::config::Group;
+use crate::config::{FILE as CONFIG_FILE, Group, IGNORE_KEY};
 use crate::layout;
 use crate::patterns::{self, Patterns, Specificity};
 use crate::records::{Lost, Problem, Record, Records, Successors};
@@ -204,6 +204,7 @@ pub fn find<'r>(
         gaps.insert(0, sentence);
     }
     patterns.add_to(&mut found);
+    gaps.extend(explain_ignored(records, &files));
     gaps.extend(search(repo, records, &files, &mut found));
     let is_cited = |file: &Unreadable| file.id.is_some_and(|id| found.unusable.contains(id));
     // One that applies anyway needs no guess.
@@ -418,6 +419,24 @@ impl<'r> Found<'r> {
     }
 }
 
+/// A sentence about files that somebody named, but whose IDs are only examples by the
+/// config, if there are any.
+fn explain_ignored(records: &Records, files: &BTreeMap<FilePath, bool>) -> Option<String> {
+    let named = files.iter().filter(|&(_, &is_named)| is_named);
+    let named: Vec<_> = named
+        .map(|(file, _)| file)
+        .filter(|file| records.ignores_ids_in(file))
+        .collect();
+    (!named.is_empty()).then(|| {
+        format!(
+            "The IDs in {} were ignored, because `{IGNORE_KEY}` in {CONFIG_FILE} matches {}, so \
+             only the `paths` of records could match.",
+            list_in_words(&named, |file| file.to_string()),
+            if named.len() == 1 { "it" } else { "them" }
+        )
+    })
+}
+
 /// Searches files for citations. Gives a sentence about those that could not be
 /// searched.
 fn search<'r>(
@@ -447,6 +466,7 @@ fn search<'r>(
             Err(ReadError::TooLarge {
                 is_binary: true, ..
             }) => continue,
+            Err(_) if records.ignores_ids_in(file) => continue,
             Err(error) => {
                 // Git lists symlinks to folders and out of the repository as files.
                 let is_text = matches!(error, ReadError::Io(_) | ReadError::TooLarge { .. });

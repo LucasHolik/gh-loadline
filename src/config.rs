@@ -2,12 +2,14 @@
 //! applies to a file, and holds the types of records and the baseline.
 
 mod baseline;
+mod ignored;
 mod source;
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::Path;
+use std::rc::Rc;
 
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
@@ -20,6 +22,7 @@ use crate::text::{excerpt, nearest, printable};
 use source::{Format, Source, explain_unquoted, in_order, positive};
 
 pub use baseline::{Baseline, Entry as BaselineEntry, FILE as BASELINE_FILE, Growth, line_for};
+pub use ignored::{IgnoredIds, KEY as IGNORE_KEY};
 pub use source::ConfigError;
 
 /// The path of the config from the top of the repository.
@@ -30,7 +33,7 @@ const FORMAT: Format = Format {
     line_name: "A limit",
     keys: &["version", "limits", "records"],
     about_keys: "The only keys are `version`, `limits` and `records`, and the limit of each file \
-                 goes under `[limits]`.",
+                 goes under `[limits]`, and `ignore_ids_in` under `[records]`.",
 };
 /// The limit in tokens for each entry file, unless the config sets another.
 const DEFAULT_LIMIT: usize = 4_000;
@@ -61,6 +64,7 @@ struct RecordRules {
     types: Vec<RecordType>,
     /// Nothing without the table.
     limit: Option<usize>,
+    ignored: Rc<IgnoredIds>,
 }
 
 /// A type of record, such as a decision.
@@ -168,6 +172,7 @@ impl Config {
             records: settings.records.unwrap_or_else(|| RecordRules {
                 types: default_types(),
                 limit: None,
+                ignored: Rc::default(),
             }),
             baseline,
             findings,
@@ -201,6 +206,11 @@ impl Config {
     /// repository has not asked for its records to be checked (D-027).
     pub fn record_limit(&self) -> Option<usize> {
         self.records.limit
+    }
+
+    /// The files whose IDs are only examples.
+    pub fn ignored_ids(&self) -> &Rc<IgnoredIds> {
+        &self.records.ignored
     }
 
     /// The same settings, but with a `[records]` table, if there is none.
@@ -406,6 +416,9 @@ fn review(repo: &Repo, settings: &Settings, matched: &HashSet<usize>) -> Vec<Fin
         let finding = Finding::new(kind, message, printable(&next_step));
         findings.push(finding.in_file(FILE).on_line(*line));
     }
+    if let Some(records) = &settings.records {
+        findings.extend(records.ignored.review(repo, &folders));
+    }
     // Only a note, because a new repository may have no records yet.
     for folder in &settings.folders {
         if folders.contains(Path::new(&folder.path)) {
@@ -463,7 +476,7 @@ fn parse(contents: &[u8]) -> Result<Settings, ConfigError> {
                          below it any settings, such as `limit = 1500`.",
                     ));
                 };
-                let found = record_rules(table);
+                let found = record_rules(table, &source);
                 let (found, places) =
                     found.map_err(|(span, message)| source.error_at(&span, message))?;
                 folders.extend(places.into_iter().map(|(index, place)| Folder {
@@ -490,7 +503,9 @@ fn limit(key: &str, is_quoted: bool, value: &DeValue) -> Result<usize, String> {
     }
     check_key(key)?;
     positive(value).map_err(|actual| {
-        let hint = if let DeValue::Table(_) = value {
+        let hint = if key == IGNORE_KEY {
+            " This key belongs under `[records]`."
+        } else if let DeValue::Table(_) = value {
             " To limit a file in a folder, write its full path as one key, directly under \
              `[limits]`, as in `\"docs/plan.md\" = 5000`."
         } else {
@@ -511,8 +526,12 @@ type TypePlace = (usize, Range<usize>);
 /// Reads the `[records]` table. A default type keeps what the table leaves out.
 /// Also gives each type with a folder that is not a default, by its position, and
 /// the place of that setting.
-fn record_rules(table: &DeTable) -> Result<(RecordRules, Vec<TypePlace>), Misplaced> {
+fn record_rules(
+    table: &DeTable,
+    source: &Source,
+) -> Result<(RecordRules, Vec<TypePlace>), Misplaced> {
     let mut limit = DEFAULT_RECORD_LIMIT;
+    let mut ignored = IgnoredIds::default();
     let mut types = default_types();
     let defaults: HashMap<_, _> = default_types()
         .into_iter()
@@ -534,12 +553,19 @@ fn record_rules(table: &DeTable) -> Result<(RecordRules, Vec<TypePlace>), Mispla
             })?;
             continue;
         }
+        if name == IGNORE_KEY {
+            let found = IgnoredIds::read(value.get_ref(), |place| source.line_of(place));
+            ignored = found.map_err(|(place, message)| (place.unwrap_or(key.span()), message))?;
+            continue;
+        }
         let DeValue::Table(settings) = value.get_ref() else {
-            let next_step = match nearest(name, ["limit"]) {
+            let next_step = match nearest(name, ["limit", IGNORE_KEY]) {
                 Some(key) => format!("Did you mean `{key}`?"),
-                None => "The only key is `limit`, and each type of record has a table of its own, \
-                         such as `[records.decision]`."
-                    .to_owned(),
+                None => {
+                    "The only keys are `limit` and `ignore_ids_in`, and each type of record has a \
+                         table of its own, such as `[records.decision]`."
+                        .to_owned()
+                }
             };
             return Err(error(format!(
                 "unknown key `{name}` in `[records]`. {next_step}"
@@ -603,7 +629,12 @@ fn record_rules(table: &DeTable) -> Result<(RecordRules, Vec<TypePlace>), Mispla
     }
     check_shared(&types, &given)?;
     let limit = Some(limit);
-    Ok((RecordRules { types, limit }, folders))
+    let rules = RecordRules {
+        types,
+        limit,
+        ignored: Rc::new(ignored),
+    };
+    Ok((rules, folders))
 }
 
 /// Finds two types with one prefix or one folder. This comes after reading every
@@ -680,6 +711,11 @@ fn change_type(
             folder_place = Some(key.span());
         } else {
             let next_step = match nearest(name, KEYS) {
+                _ if name == IGNORE_KEY => format!(
+                    "It is for all types, so write it directly under `[records]`, above \
+                     `[records.{}]`.",
+                    record_type.name
+                ),
                 Some(key) => format!("Did you mean `{key}`?"),
                 None => "The only keys are `prefix`, `folder`, `open`, `active` and `retired`."
                     .to_owned(),

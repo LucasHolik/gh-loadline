@@ -56,7 +56,9 @@ pub fn unknown_ids(repo: &Repo, config: &Config, records: &Records) -> Unknown {
             continue;
         }
         let text = String::from_utf8_lossy(&contents);
-        if ids_in(&text, &prefixes).all(|(_, id)| records.exists(id)) {
+        if ids_in(&text, &prefixes).all(|(_, id)| records.exists(id))
+            || records.ignores_ids_in(path)
+        {
             continue;
         }
         unknown.documents.push(path.clone());

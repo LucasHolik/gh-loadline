@@ -14,6 +14,10 @@ const RECORD: &str = "docs/decisions/D-012-x.md";
 const NO_MATCH: &str = "matches no file. Correct it, remove it, or change the status of the record \
                         if it no longer applies.";
 
+/// What a warning about an ID in code says about one that is only an example.
+const IGNORE: &str = "If no ID in this file means a record, as in a test with examples, add its \
+                      path to `ignore_ids_in`, a list under `[records]` in loadline.toml.";
+
 /// A record with these last fields, each on a line that ends with a new line.
 fn record(id: &str, status: &str, more: &str) -> String {
     format!("---\nid: {id}\ntitle: x\nstatus: {status}\n{more}---\n\nWhy.\n")
@@ -89,8 +93,10 @@ fn a_missing_record_is_an_error_in_a_managed_document_and_a_warning_elsewhere() 
     write(&repo, "src/a.rs", "\n\n// D-099, D-099\n");
     let in_document = "but no record has that ID. Correct the ID, or put backticks around it if it \
                        is only an example.";
-    let in_code = "but no record has that ID. Correct the ID. If it does not mean a record, there \
-                   is nothing to do.";
+    let in_code = format!(
+        "but no record has that ID. Correct the ID. {IGNORE} If only this one does not, there is \
+         nothing to do."
+    );
     let expected = [
         format!("error: docs/bugs/B-001-x.md:8: this cites D-099, {in_document}"),
         format!("error: docs/plan.md:2: this cites D-099 (and 2 more times below), {in_document}"),
@@ -263,10 +269,12 @@ fn citing_a_superseded_record_names_what_replaced_it() {
         format!("warning: AGENTS.md:1: this cites D-005, which D-004 replaced. {end}"),
         "warning: src/a.rs:1: this cites D-001, which D-003 and D-004 together replaced. Check \
          that this still agrees with D-003 and D-004, and cite those that apply instead."
-            .to_owned(),
+            .to_owned()
+            + " "
+            + IGNORE,
         format!(
             "warning: src/a.rs:2: this cites D-005 (and 1 more time below), which D-004 replaced. \
-             {end}"
+             {end} {IGNORE}"
         ),
     ];
     assert_findings(
