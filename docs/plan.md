@@ -14,7 +14,7 @@ Before part 1, check that 0.3.0 is on crates.io and the releases page, and that 
 
 ## Part 1: the logs become records
 
-**Status**: in progress. The logs are imported and deleted, statuses corrected (D-046), the documents name the folders, and the three tests write the logs again from the records. `status` shows 3 open records: E-112, E-124, and B-011, which the new tests led to. A script found the text of all 230 entries. `import` dropped only the comma or colon between a title and its text, in 15 of them.
+**Status**: done. The logs are imported and deleted, statuses corrected (D-046), the documents name the folders, and the three tests write the logs again from the records. `status` shows 3 open records: E-112, E-124, and B-011, which the new tests led to. A script found the text of all 230 entries. `import` dropped only the comma or colon between a title and its text, in 15 of them.
 
 **Goal**: `docs/decisions.md`, `docs/bugs.md` and `docs/edge_cases.md` are folders of records, and `check` passes with a `[records]` table.
 
@@ -38,7 +38,7 @@ Before part 1, check that 0.3.0 is on crates.io and the releases page, and that 
 
 ## Part 2: `paths` for the records
 
-**Status**: in progress. Every open and active record has `paths`, and none is about no file. Two decisions no longer guided anybody: D-026 now supersedes D-003, and D-013 supersedes D-008. In the tests those IDs are examples, so `check` has 21 warnings more, for part 4.
+**Status**: done. Every open and active record has `paths`, and none is about no file. Two decisions no longer guided anybody: D-026 now supersedes D-003, and D-013 supersedes D-008. In the tests those IDs are examples, so `check` has 21 warnings more, for part 4.
 
 **Goal**: `loadline context src/repo.rs` gives an agent what it needs before a change.
 
@@ -55,7 +55,7 @@ Before part 1, check that 0.3.0 is on crates.io and the releases page, and that 
 
 ## Part 3: shorter rules
 
-**Status**: in progress. AGENTS.md had 3,163 tokens before the block, 3,383 with it, and 3,351 after part 1. It now has 3,159, so the rules outside the block went from 3,163 to 2,939 (D-047). What a decision, a bug and an edge case should say moved into a `_template.md` in each folder, which `loadline new` uses.
+**Status**: done. AGENTS.md had 3,163 tokens before the block, 3,383 with it, and 3,351 after part 1. It now has 3,159, so the rules outside the block went from 3,163 to 2,939 (D-047). What a decision, a bug and an edge case should say moved into a `_template.md` in each folder, which `loadline new` uses.
 
 **Goal**: AGENTS.md gets shorter, because the block replaces the rules that it covers.
 
@@ -80,10 +80,17 @@ Before part 1, check that 0.3.0 is on crates.io and the releases page, and that 
 
 - IDs in code that are only examples (E-124, E-079). They cause 135 warnings here, 21 of them about superseded records, fill `context` for `src/citations.rs` and `src/records.rs`, and make `new bug` skip `B-008` to `B-010`. Then CI runs `check --strict`.
 - `scripts/verify.sh` as root, as in cloud sessions: tests of permissions skip themselves there, so a fault showed only in CI. With `capsh --drop=cap_dac_override,cap_dac_read_search` the whole suite passes and nothing is skipped. Skip messages show only with `--show-output`, which the script needs to report them.
+<<<<<<< HEAD
 - Found in part 1: `import --status handled` took 178 edge cases, 74 of which were not. The entries said "Not handled, low priority", but only 2 of them were quoted. A script was needed to correct the statuses.
 - Found in part 2: `context src/records.rs` lists D-028, the decision that matters most there, instead of printing it, because example IDs count as citations and come before `paths`. It is the only file in `src` where this happens. The warning about a superseded record says to cite the new one, which would break a test, and does not say that there is nothing to do for an example.
 - Found in part 2: no command lets a record that exists supersede another. It takes an edit in two files, which `check` then verifies.
-- Found in part 3: `new decision` starts as `open`, and the block does not say that one already made needs `--status accepted`. `context --changed` compares with whatever `origin` has checked out, so in a clone of a local checkout it can say that nothing has changed, and no option chooses another branch. `check` does not notice a record whose template was never filled in. A quoted glob given to `context` is taken as a file name.
+<<<<<<< HEAD
+- Found in part 3: `new decision` starts as `open`, and the block does not say that one already made needs `--status accepted`. `context --changed` compares with the branch that `origin/HEAD` names, so in a clone of a local checkout it can say that nothing has changed, and no option chooses another branch. `check` does not notice a record whose template was never filled in. A quoted glob given to `context` is taken as a file name.
+=======
+=======
+- B-011, a link to a heading in the same entry.
+>>>>>>> claude/confident-turing-gxnr31
+>>>>>>> phase-4-part2-paths
 - The rest is listed after part 3. Candidates: fields that Loadline does not know (E-112), and an import with a status for each entry. Leave out what nobody needed.
 
 Each of these is a diff of its own. Split this part once the list is known.
