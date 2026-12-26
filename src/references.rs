@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::citations::{Citation, Citations};
-use crate::config::{Config, Group};
+use crate::config::{Config, FILE as CONFIG_FILE, Group, IGNORE_KEY};
 use crate::entry;
 use crate::findings::{Finding, Kind};
 use crate::frontmatter::Text;
@@ -161,7 +161,11 @@ fn check_files<'r>(
         found.extend(in_file.into_iter().map(|(_, item)| item));
     }
     // Any that has a limit has an error already.
-    not_searched.retain(|path| config.limit_for(path).is_none() && records.ids_in(path).is_none());
+    not_searched.retain(|path| {
+        config.limit_for(path).is_none()
+            && records.ids_in(path).is_none()
+            && !records.ignores_ids_in(path)
+    });
     found.extend(note_not_searched(&not_searched).map(Found::Finding));
     found
 }
@@ -234,15 +238,18 @@ fn missing_record(file: &FilePath, citation: &Citation, is_managed: bool) -> Fin
     let (kind, next_step) = match (is_managed, is_markdown) {
         (true, _) => (
             Kind::CitationMissingInDocument,
-            "Correct the ID, or put backticks around it if it is only an example.",
+            "Correct the ID, or put backticks around it if it is only an example.".to_owned(),
         ),
         (false, true) => (
             Kind::CitationMissingElsewhere,
-            "Correct the ID, or put backticks around it if it does not mean a record.",
+            "Correct the ID, or put backticks around it if it does not mean a record.".to_owned(),
         ),
         (false, false) => (
             Kind::CitationMissingElsewhere,
-            "Correct the ID. If it does not mean a record, there is nothing to do.",
+            format!(
+                "Correct the ID.{} If only this one does not, there is nothing to do.",
+                how_to_ignore()
+            ),
         ),
     };
     Finding::new(kind, message, next_step)
@@ -268,7 +275,7 @@ fn superseded(file: &FilePath, citation: &Citation, newer: &[&Record]) -> Option
             "together replaced"
         },
     );
-    let next_step = format!(
+    let mut next_step = format!(
         "Check that this still agrees with {names}, and cite {} instead.",
         if newer.len() == 1 {
             "that"
@@ -276,8 +283,19 @@ fn superseded(file: &FilePath, citation: &Citation, newer: &[&Record]) -> Option
             "those that apply"
         },
     );
+    if !file.is_markdown() {
+        next_step.push_str(&how_to_ignore());
+    }
     let finding = Finding::new(Kind::CitationSuperseded, message, next_step);
     Some(finding.in_file(file.exact()).on_line(line))
+}
+
+/// What to do about code whose IDs are only examples. Backticks only work in Markdown.
+fn how_to_ignore() -> String {
+    format!(
+        " If no ID in this file means a record, as in a test with examples, add its path to \
+         `{IGNORE_KEY}`, a list under `[records]` in {CONFIG_FILE}."
+    )
 }
 
 /// Such as ` and 2 more times`, for something that was found this often.

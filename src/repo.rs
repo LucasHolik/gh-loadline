@@ -144,6 +144,16 @@ impl Repo {
         &self.files
     }
 
+    /// The path to call a file by, given one that Git lists and the real file that it leads
+    /// to: that of the file itself, unless Git lists only symlinks to it.
+    pub fn own_path<'p>(&self, listed: &'p FilePath, real: &'p FilePath) -> &'p FilePath {
+        if self.files.binary_search(real).is_ok() {
+            real
+        } else {
+            listed
+        }
+    }
+
     /// Whether a path is that of a file on disk that Git tracks, so that everybody has it.
     pub fn is_tracked(&self, path: &FilePath) -> bool {
         self.files.binary_search(path).is_ok() && !self.untracked.contains(path)

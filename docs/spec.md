@@ -87,7 +87,7 @@ Why this was chosen, and what was ruled out.
 - `paths` are globs from the top of the repository, using forward slashes on every platform.
 - Unknown fields are allowed and never removed.
 - The body is free-form. `new` starts it from a short template, which `_template.md` in the type's folder overrides.
-- A citation is an ID in any tracked text file, such as `// See D-012`: a configured prefix, a hyphen and three or more digits, as a whole word, outside code spans and blocks if the file is Markdown. Agents write these naturally, so `context` uses them as well as `paths`.
+- A citation is an ID in any tracked text file, such as `// See D-012`: a configured prefix, a hyphen and three or more digits, as a whole word, outside code spans and blocks if the file is Markdown. `ignore_ids_in` names files whose IDs are only examples, and cite nothing (D-048). Agents write these naturally, so `context` uses them as well as `paths`.
 
 ## Commands
 
@@ -139,9 +139,10 @@ version = 1
 
 [records]
 limit = 1500
+ignore_ids_in = ["tests/**"]
 ```
 
-Keys may be globs, and the most specific wins. Test the defaults against realistic repositories and adjust them.
+Keys may be globs, and the most specific wins. The entries of `ignore_ids_in` may be globs too. Test the defaults against realistic repositories and adjust them.
 
 A check that fails on day one gets switched off. So `init` writes a baseline file, `loadline-baseline.toml`, with the current size of each file already over its limit. Those files may shrink but not grow. `loadline baseline` lowers recorded sizes and removes entries that are no longer needed, and never raises them. `import --write` adds entries only for records that it creates (D-040), and `init` adds or raises one only for its own text (D-043). Raising one means editing the file by hand, which shows up in review.
 

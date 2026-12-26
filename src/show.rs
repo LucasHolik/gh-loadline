@@ -177,8 +177,8 @@ impl<'r> Index<'r> {
     }
 }
 
-/// The prefix and the number in something like an ID, such as `d-12`, `#D-012`,
-/// `D012`, `12` or the path of a file.
+/// The prefix and the number in something like an ID, such as `adr-12`, `#ADR-012`,
+/// `ADR012`, `12` or the path of a file.
 fn parts(typed: &str) -> Option<(&str, &str)> {
     let name = typed.rsplit(['/', '\\']).next().unwrap_or_default();
     let is_other = |letter: char| !letter.is_alphanumeric();
