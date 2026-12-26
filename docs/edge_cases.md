@@ -190,4 +190,6 @@ Entries that are not handled say in which phase that is expected, if any.
 - **E-158. A hook, a hook manager or `core.hooksPath` that is there already.** Nothing is written, and the lines to add are printed. Handled: `a_hook_manager_gets_lines_to_add_and_no_hook`, `a_hook_of_somebody_else_stays_and_can_run_the_check_too`, `nothing_is_written_where_the_folder_of_hooks_was_chosen`.
 - **E-159. A hook that Git's config defines**, which Git can do from version 2.54. Both hooks run, so one that runs Loadline too checks twice. Not handled, low priority.
 - **E-160. A hook manager that is not noticed**: prek in `pyproject.toml` or `Cargo.toml`, cargo-husky, `hk.local.pkl`, or one in a subfolder that has not set `core.hooksPath`. A hook is then installed, which the manager may replace. Not handled, low priority.
-- **E-161. A merge without conflicts.** Git runs `pre-merge-commit` and not `pre-commit`, so only CI checks it. Not handled, low priority.
+- **E-161. Commits for which Git runs no `pre-commit`**: a merge, cherry-pick or rebase without conflicts. Only CI checks them, and the output of `init --hook` speaks of `git commit`. Not handled, low priority.
+- **E-162. A `gh` that hangs in the hook** makes the commit hang. The real one took 0.05 seconds without the extension. Not handled, low priority.
+- **E-163. Two runs of `init --hook` at once.** One succeeds, and the other usually exits with 2 and says to try again. Handled as far as that goes.

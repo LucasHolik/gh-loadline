@@ -60,7 +60,7 @@ Tests with a time bound must leave room for the Intel macOS runner (B-002).
 
 ## Part 5: the hook
 
-**Status**: in progress on `phase-3-part5-hook`, which is based on part 4b: built, in review (attempt 1)
+**Status**: in progress on `phase-3-part5-hook`, which is based on part 4b: attempt 2 of 3. The first review found that the output could say that a check runs which does not, that `GIT_CONFIG` in the environment hid a shared folder of hooks, and that no test held the promises of the one function that writes into `.git`
 
 **Goal**: `check` runs before each commit for whoever wants it.
 
