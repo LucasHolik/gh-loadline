@@ -114,18 +114,19 @@ fn text_in_log(own: &Record) -> String {
 #[track_caller]
 pub fn assert_same(folder: &str, before: &[Record], after: &[Record], given: &str) {
     let ids = |all: &[Record]| all.iter().map(|own| own.id.clone()).collect::<Vec<_>>();
-    assert_eq!(ids(after), ids(before));
+    let hint = "see docs/decisions/D-046*.md for what such a log cannot hold";
+    assert_eq!(ids(after), ids(before), "{hint}");
     for (before, after) in before.iter().zip(after) {
-        let id = &before.id;
+        let hint = format!("{}: {hint}", before.id);
         // A log may have these after any title, so an import leaves them out.
         let title = |own: &Record| own.title.trim_end_matches(['.', ':']).to_owned();
-        assert_eq!(title(after), title(before), "{id}");
-        assert_eq!(after.text, with_deeper_headings(&before.text), "{id}");
+        assert_eq!(title(after), title(before), "{hint}");
+        assert_eq!(after.text, with_deeper_headings(&before.text), "{hint}");
         let is_given = folder == EDGE_CASES;
         let status = if is_given { given } else { &before.status };
-        assert_eq!(after.status, status, "{id}");
+        assert_eq!(after.status, status, "{hint}");
         if before.date.is_none() || has_date_in_text(before) {
-            assert_eq!(after.date, before.date, "{id}");
+            assert_eq!(after.date, before.date, "{hint}");
         }
     }
 }
@@ -153,31 +154,37 @@ fn with_deeper_headings(text: &str) -> String {
 /// a link, such as one in code, stays.
 fn with_links(text: &str, change: impl Fn(&str) -> Option<String>) -> String {
     let parser = Parser::new_ext(text, options());
-    let definitions = parser.reference_definitions().iter();
-    let definitions = definitions.map(|(_, own)| (own.dest.to_string(), own.span.clone()));
-    let mut links: Vec<_> = definitions.collect();
-    links.extend(
-        parser
-            .into_offset_iter()
-            .filter_map(|(event, range)| match event {
-                Event::Start(
-                    Tag::Link {
-                        link_type: LinkType::Inline,
-                        dest_url,
-                        ..
-                    }
-                    | Tag::Image {
-                        link_type: LinkType::Inline,
-                        dest_url,
-                        ..
-                    },
-                ) => Some((dest_url.to_string(), range)),
-                _ => None,
-            }),
-    );
+    let mut links = Vec::new();
+    for (_, own) in parser.reference_definitions().iter() {
+        let label = text[own.span.clone()].find("]:").unwrap_or_default();
+        links.push((own.dest.to_string(), own.span.start + label..own.span.end));
+    }
+    let events: Vec<_> = parser.into_offset_iter().collect();
+    for (index, (event, range)) in events.iter().enumerate() {
+        if let Event::Start(
+            Tag::Link {
+                link_type: LinkType::Inline,
+                dest_url,
+                ..
+            }
+            | Tag::Image {
+                link_type: LinkType::Inline,
+                dest_url,
+                ..
+            },
+        ) = event
+        {
+            // The end of the link has the same range as its start.
+            let inside = events[index + 1..].iter().take_while(|own| own.1 != *range);
+            let start = inside.last().map_or(range.start, |own| own.1.end);
+            links.push((dest_url.to_string(), start..range.end));
+        }
+    }
+    // Each range starts after the text of the link, because that may repeat the path, and so
+    // may the title behind it.
     let edits = links.into_iter().filter_map(|(old, range)| {
         let new = change(&old)?;
-        let start = range.start + text[range].rfind(&old)?;
+        let start = range.start + text[range].find(&old)?;
         Some((start..start + old.len(), new))
     });
     replace(text, edits.collect())
