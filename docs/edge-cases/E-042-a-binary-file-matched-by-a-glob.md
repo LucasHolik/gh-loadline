@@ -3,6 +3,7 @@ id: E-042
 title: A binary file matched by a glob
 status: handled
 paths:
+  - src/check.rs
   - src/measure.rs
 ---
 

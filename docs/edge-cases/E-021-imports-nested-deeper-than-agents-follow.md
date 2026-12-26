@@ -3,6 +3,7 @@ id: E-021
 title: Imports nested deeper than agents follow
 status: handled
 paths:
+  - src/check.rs
   - src/imports.rs
 ---
 

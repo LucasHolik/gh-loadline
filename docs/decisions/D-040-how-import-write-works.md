@@ -4,6 +4,7 @@ title: How `import --write` works
 status: accepted
 date: 2026-12-25
 paths:
+  - src/logs.rs
   - src/logs/create.rs
   - src/logs/moved.rs
   - src/logs/split.rs

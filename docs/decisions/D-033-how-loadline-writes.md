@@ -4,6 +4,7 @@ title: How Loadline writes
 status: accepted
 date: 2026-12-25
 paths:
+  - src/main.rs
   - src/new.rs
   - src/renumber.rs
   - src/repo/write.rs

@@ -3,6 +3,7 @@ id: E-061
 title: A missing import that Git ignores
 status: handled
 paths:
+  - src/check.rs
   - src/imports.rs
 ---
 

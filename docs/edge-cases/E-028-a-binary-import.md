@@ -3,6 +3,7 @@ id: E-028
 title: A binary import
 status: handled
 paths:
+  - src/check.rs
   - src/imports.rs
 ---
 

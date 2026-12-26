@@ -4,6 +4,7 @@ title: A cited record that was superseded by nobody knows what
 status: handled
 paths:
   - src/context.rs
+  - src/context/report.rs
   - src/records.rs
 ---
 

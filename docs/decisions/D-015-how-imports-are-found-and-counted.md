@@ -4,6 +4,7 @@ title: How imports are found and counted
 status: accepted
 date: 2026-12-24
 paths:
+  - src/entry.rs
   - src/imports.rs
 ---
 

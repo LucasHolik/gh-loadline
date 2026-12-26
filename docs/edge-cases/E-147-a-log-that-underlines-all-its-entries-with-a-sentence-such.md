@@ -3,6 +3,7 @@ id: E-147
 title: A log that underlines all its entries, with a sentence such as `D-001 is older.` above a `---`
 status: accepted
 paths:
+  - src/logs/preview.rs
   - src/logs/split.rs
 ---
 

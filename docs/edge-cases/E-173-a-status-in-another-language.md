@@ -3,6 +3,7 @@ id: E-173
 title: A status in another language
 status: accepted
 paths:
+  - src/logs/preview.rs
   - src/logs/status.rs
 ---
 

@@ -3,6 +3,7 @@ id: E-165
 title: A log whose entries are list items with another prefix
 status: accepted
 paths:
+  - src/logs.rs
   - src/logs/foreign.rs
 ---
 

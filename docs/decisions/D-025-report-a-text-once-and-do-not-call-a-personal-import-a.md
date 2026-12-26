@@ -4,6 +4,7 @@ title: Report a text once, and do not call a personal import a mistake
 status: accepted
 date: 2026-12-24
 paths:
+  - src/check.rs
   - src/imports.rs
   - src/repeats.rs
 ---

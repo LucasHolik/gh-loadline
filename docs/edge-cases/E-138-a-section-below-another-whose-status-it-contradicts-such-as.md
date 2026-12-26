@@ -3,6 +3,7 @@ id: E-138
 title: A section below another whose status it contradicts, such as `### Deprecated` below `## Accepted`
 status: accepted
 paths:
+  - src/logs/split.rs
   - src/logs/status.rs
 ---
 

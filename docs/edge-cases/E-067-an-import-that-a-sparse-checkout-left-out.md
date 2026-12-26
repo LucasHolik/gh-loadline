@@ -3,6 +3,7 @@ id: E-067
 title: An import that a sparse checkout left out
 status: accepted
 paths:
+  - src/check.rs
   - src/imports.rs
 ---
 

@@ -4,6 +4,8 @@ title: What `import` and `init` say about logs as people really keep them
 status: accepted
 date: 2026-12-26
 paths:
+  - src/init/table.rs
+  - src/logs.rs
   - src/logs/foreign.rs
   - src/logs/preview.rs
   - src/logs/status.rs

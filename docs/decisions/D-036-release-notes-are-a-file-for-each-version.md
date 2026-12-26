@@ -5,6 +5,7 @@ status: accepted
 date: 2026-12-25
 paths:
   - .github/scripts/check-release-notes.sh
+  - .github/workflows/ci.yml
   - .github/workflows/release.yml
   - docs/releases/**
 ---

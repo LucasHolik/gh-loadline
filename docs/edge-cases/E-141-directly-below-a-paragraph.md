@@ -3,6 +3,7 @@ id: E-141
 title: "`---` directly below a paragraph"
 status: handled
 paths:
+  - src/logs/preview.rs
   - src/logs/split.rs
 ---
 
