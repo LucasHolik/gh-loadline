@@ -1056,6 +1056,31 @@ mod next_steps {
         assert_lacks(&written(&sandbox, &repo, &[]), &["loadline init"]);
     }
 
+    /// Agents load it, and it has more than its entries.
+    #[test]
+    fn nobody_is_told_to_delete_a_file_for_agents() {
+        let sandbox = Sandbox::new();
+        let own = "# Ours\n\nUse tabs.\n\n";
+        let log = "## Closed\n### D-001. A\n\nText.\n";
+        for name in ["AGENTS.md", "app/CLAUDE.md", "readme.md"] {
+            let repo = sandbox.repo("repo");
+            write(&repo, name, own.to_owned() + log);
+            let run = run(&mut sandbox.loadline(&repo, &["import", name, "--write"]));
+            assert_eq!((run.code, run.stderr.as_str()), (Some(0), ""), "{run:?}");
+            let expected = format!("and nothing else, from {name}. ");
+            assert_has(
+                &run.stdout,
+                &["1. Look at the records, then remove", &expected],
+            );
+            assert_lacks(&run.stdout, &["delete"]);
+            write(&repo, name, own);
+            let text = init(&sandbox, &repo);
+            assert_has(&text, &["with the `[records]` table"]);
+            assert_eq!(check(&sandbox, &repo).code, Some(0));
+            fs::remove_dir_all(repo).unwrap();
+        }
+    }
+
     /// Everything that it says is done exactly as it says. The log is like those of this
     /// repository.
     #[test]
