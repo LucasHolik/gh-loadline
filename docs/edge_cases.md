@@ -206,3 +206,6 @@ Entries that are not handled say in which phase that is expected, if any.
 - **E-172. `gh loadline` as an alias of gh and not an extension.** It is not in the list of extensions, so the hook takes Loadline as not installed. The same goes for a gh that cannot read its own config, and for `GH_FORCE_TTY` with a number so small that gh shortens the names. Not handled, low priority.
 - **E-173. A status in another language**, such as `**状态**：已关闭`. It is not known, so the entry gets the status of its heading or of `--status`. The output says that only English words are read. Not handled further, low priority.
 - **E-174. A prefix that is a reserved name on Windows**, such as `CON`. Its folder cannot exist there. Not handled, low priority.
+- **E-175. A sentence that takes a decision back**, such as "This was later reverted", or a title that is struck through or has a ❌. It is not quoted (D-045). Not handled, on purpose.
+- **E-176. An entry that says that it supersedes another one**, as text. `import` says nothing about the other one, which gets the status of its heading. Not handled, low priority.
+- **E-177. A block of Loadline without its end mark, or there twice, in a log.** `import` takes it as text. `init` refuses the file, with the repair, unless it is another file than AGENTS.md. Not handled, low priority.
