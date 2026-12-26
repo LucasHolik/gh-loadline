@@ -102,10 +102,18 @@ pub struct Reader {
 
 /// A heading, as far as it may be the name of a status.
 pub struct Heading {
-    /// All of it, and what is left without a noun, both in lower case.
-    names: Vec<String>,
+    /// All of it, and what is left without a noun.
+    names: Vec<Name>,
     /// Whether brackets after that say something else, such as a year.
     pub has_brackets: bool,
+}
+
+/// Words that may be the name of a status. They are read once, because they may be long, and
+/// are compared with many.
+struct Name {
+    /// In lower case.
+    words: String,
+    letters: Option<String>,
 }
 
 /// Something in an entry that looks like its status.
@@ -148,10 +156,7 @@ struct Word<'t> {
 /// is `wontfix`, and `✅ Fixed` is `fixed`. With a question mark or anything else that may
 /// change what it says, they are not.
 pub fn is_same(status: &str, words: &str) -> bool {
-    let words = words.trim();
-    let words = words.strip_suffix('.').unwrap_or(words);
-    words.to_lowercase() == status.to_lowercase()
-        || letters(words).is_some_and(|own| letters(status).is_some_and(|status| own == status))
+    Name::new(words).is(status)
 }
 
 /// The letters and digits of a text in lower case, if what is between them says nothing.
@@ -170,6 +175,10 @@ fn letters(text: &str) -> Option<String> {
 
 /// What a line such as `- **Status**: accepted` says, if there is nothing else on it.
 pub fn stated(line: &str) -> Option<String> {
+    // Most lines have none, and the rest takes time.
+    if !line.contains(':') {
+        return None;
+    }
     let line = plain(line);
     let line = line.trim();
     let line = line.strip_prefix(['-', '+']).unwrap_or(line);
@@ -180,10 +189,26 @@ pub fn stated(line: &str) -> Option<String> {
     (is_status && !value.is_empty()).then(|| value.to_owned())
 }
 
+impl Name {
+    fn new(words: &str) -> Self {
+        let words = words.trim();
+        let words = words.strip_suffix('.').unwrap_or(words);
+        Self {
+            words: words.to_lowercase(),
+            letters: letters(words),
+        }
+    }
+
+    fn is(&self, status: &str) -> bool {
+        self.words == status.to_lowercase()
+            || self.letters.is_some() && self.letters == letters(status)
+    }
+}
+
 impl Heading {
     /// Whether it is the name of this status, and nothing else that matters.
     pub fn names(&self, status: &str) -> bool {
-        self.names.iter().any(|own| is_same(status, own))
+        self.names.iter().any(|own| own.is(status))
     }
 }
 
@@ -235,9 +260,9 @@ impl Reader {
             (own.len() < before.len() && own.ends_with(char::is_alphanumeric))
                 .then(|| own.to_owned())
         });
-        let names = [whole.to_lowercase(), core].into_iter();
+        let names = [whole, &core].into_iter().chain(before_noun.as_deref());
         Heading {
-            names: names.chain(before_noun).collect(),
+            names: names.map(Name::new).collect(),
             has_brackets: without.is_some(),
         }
     }

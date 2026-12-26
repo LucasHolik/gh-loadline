@@ -865,6 +865,31 @@ fn the_help_shows_what_an_entry_is_and_how_to_write() {
 mod own_status {
     use super::*;
 
+    /// Every line, and every word of a title, may be one that has a status.
+    #[test]
+    fn hostile_logs_with_statuses_are_read_quickly() {
+        let started = Instant::now();
+        let different: String = (0..100_000).map(|own| format!("Fixed {own}\n")).collect();
+        for log in [
+            format!("### D-001. a\n\n{}", "Status open ".repeat(100_000)),
+            format!("### D-001. a\n\n{}", "Status: open\n".repeat(100_000)),
+            format!("### D-001. a\n\n{different}"),
+            format!("### D-001. {}", "(open) ".repeat(100_000)),
+            format!("- D-001: {}", "open - ".repeat(100_000)),
+            format!("### D-001. a\n\n{}", "Status\n\n".repeat(100_000)),
+            format!(
+                "### D-001. a\n\n| a | Status |\n| - | - |\n{}",
+                "| a | open |\n".repeat(50_000)
+            ),
+            format!("## {}\n### D-001. a\n", "open bugs ".repeat(100_000)),
+        ] {
+            let found = preview(&log, &[], &[]);
+            assert!(found.starts_with(ONE), "{found}");
+            assert!(found.len() < 12_000, "{found}");
+        }
+        assert!(started.elapsed() < Duration::from_secs(60));
+    }
+
     #[test]
     fn a_line_of_the_entry_decides_before_headings_and_the_option() {
         for line in [

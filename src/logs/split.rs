@@ -607,10 +607,12 @@ impl<'t> Splitter<'t> {
         let lines = lines.filter(|line| {
             let own = start;
             start += line.len();
-            !matches!(
-                self.outline.set_apart(own),
-                Some("in code" | "in a comment")
-            )
+            // There may be very many blank ones, and it takes time to look for each.
+            line.trim().is_empty()
+                || !matches!(
+                    self.outline.set_apart(own),
+                    Some("in code" | "in a comment")
+                )
         });
         self.reader.said(&self.text[title], lines)
     }
