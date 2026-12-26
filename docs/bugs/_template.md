@@ -1,4 +1,4 @@
 - **Steps**: how to see it, what happens, and what should happen.
 - **Severity**: low, medium, high or critical, and why.
 - **Location**: where in the code.
-- **Fixed**: once it is, what was changed, and the regression test that fails without it.
+- **Fixed**: once it is, set `status: fixed`, and say what was changed and which regression test fails without it.

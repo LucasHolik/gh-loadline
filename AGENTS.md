@@ -8,13 +8,13 @@ The user's direct instructions win over this file, and this file wins over the p
 
 Sessions end and containers are reclaimed, so a fresh agent with no memory must always be able to resume.
 
-- **On start**, read `docs/plan.md` for the current phase and any part marked `in progress`, check the branch and `git status`, and skim `README.md` and `ARCHITECTURE.md`, and run `loadline status` for the open records. Continue from there.
+- **On start**, read `docs/plan.md` for the current phase and any part marked `in progress`, check the branch and `git status`, skim `README.md` and `ARCHITECTURE.md`, and run `loadline status` (see section 10) for the open records. Continue from there.
 - **The planning files are the memory.** Keep each part's status in `docs/plan.md` current, with what a successor needs ("attempt 2 of 3, reviewer flagged X").
 - **Commit and push often**, because anything not pushed is lost.
 
 ## 1. Roles and permissions
 
-**The overseer** is the main agent the user talks to. It owns planning, coordination, documentation and git. It edits the documentation directly, but does not write feature code or tests: those go through section 4. It sends broad searches to subagents, to keep its context lean.
+**The overseer** is the main agent the user talks to. It owns planning, coordination, documentation and git. It edits the documentation directly, but does not write feature code or tests: those go through section 4. It leaves broad searches to subagents.
 
 **Implementer** subagents build one part, with its tests. **Reviewer** subagents are fresh for each review, never review their own work, and only report.
 
@@ -45,14 +45,14 @@ Make your own decisions on design, dependencies, scope, interfaces and plans. Do
 - Keep the default suite quick enough to run after every part. Slow tests and benchmarks go behind `#[ignore]` with the reason, and reports say whether they were run.
 - Git changes between versions, and CI has a newer one than cloud sessions, so do not depend on its exact words. Run the suite with a recent one from conda-forge too: `scripts/verify.sh <folder with that git>`.
 - Tests run on Linux, macOS and Windows. Avoid hard-coded separators, line-ending assumptions and shell scripts. A test that needs one platform is marked and skipped elsewhere, with the reason.
-- Before a part is done, run `scripts/verify.sh`: the full suite, formatting and clippy in under a minute. Runs in other checkouts wait for it, because some tests have a time bound. CI runs the same on every PR for all three platforms. Do not add `[skip ci]`.
+- Before a part is done, run `scripts/verify.sh`: the full suite, formatting and clippy in under a minute. Runs in other checkouts wait for it. CI runs the same on every PR for all three platforms. Do not add `[skip ci]`.
 
 ## 4. The implement/review loop
 
 For every part of `docs/plan.md`:
 
 1. **Check the baseline.** Run the suite on the current branch. Record any failure as a bug before starting.
-2. **Brief an implementer** with the part's section of the plan, the files it should touch, the relevant parts of `ARCHITECTURE.md` and `docs/spec.md`, and sections 2 and 3. Do not pick out decisions, bugs and edge cases by hand: tell it to run `loadline context` on those files, and on any other before it changes one. It builds the part, runs everything, and reports what changed, what it decided and any bugs or edge cases it found. It stops and reports rather than guess at a non-obvious decision.
+2. **Brief an implementer** with the part's section of the plan, the files it should touch, the relevant parts of `ARCHITECTURE.md` and `docs/spec.md`, and sections 2 and 3. Do not pick out decisions, bugs and edge cases by hand: tell it to run `loadline context`, in the form of section 10, on those files and on any other before changing it. It builds the part, runs everything, and reports what changed, what it decided and any bugs or edge cases it found. It stops and reports rather than guess at a non-obvious decision.
 3. **Brief a fresh reviewer** with the same part, the diff, the implementer's report and this file. It runs the suite itself, tries the binary, and runs `loadline context --changed`. It checks that:
    - the acceptance criteria are met
    - tests are meaningful and pass, with formatting and clippy
@@ -84,7 +84,7 @@ Only `README.md`, `AGENTS.md`, `CLAUDE.md` and `ARCHITECTURE.md` live in the roo
 | `docs/decisions/`, `docs/bugs/`, `docs/edge-cases/` | Records, one file each. The `_template.md` beside them says what belongs in one. |
 
 - **Parts** are one coherent change, reviewable as a single diff. Each has: Goal, Changes (files and interfaces), Tests, Acceptance criteria, Existing tests affected, and Status (`todo`, `in progress`, `done`).
-- **Records**: give each open or active one `paths`, as exact as they can be, because `context` finds it by them. Close an open decision before building anything that depends on it, and never rewrite an accepted one: supersede it. Bugs outside the current part are recorded, not fixed on the spot.
+- **Records**: give each open or active one `paths`, as exact as they can be, because `context` finds it by them. Close an open decision before building anything that depends on it, and never rewrite an accepted one: use `new` with `--supersedes`. One already made needs `--status accepted`. Bugs outside the current part are recorded, not fixed on the spot.
 
 ## 6. Phase lifecycle
 
@@ -114,18 +114,17 @@ Only if a secret has been committed or exposed, or if something would cost money
 - Before stopping, merge everything finished into main, because the next agent starts from a fresh clone of it. Bring every planning file up to date, and push unfinished work to a named branch.
 - Write in British English, without em dashes, in code comments, documentation and messages. Report failures and skipped steps honestly.
 - Final reports are short and have three headings: **Done**, **Not done, and why**, and **Needs your input** (only if there is something, including new `high` or `critical` bugs).
-- End the final message with a prompt for the next overseer in one code block, to be pasted into a new cloud session. It must work for an agent with no memory: restate the permissions in section 1 in the user's voice, point to `AGENTS.md` and `docs/plan.md`, say which parts come next and anything they need to know, and tell them to end with a prompt of the same kind.
+- End the final message with a prompt for the next overseer in one code block. Pasted into a new cloud session, it must work for an agent with no memory: restate the permissions in section 1 in the user's voice, point to `AGENTS.md` and `docs/plan.md`, say which parts come next and anything they need to know, and tell them to end with a prompt of the same kind.
 - When the roadmap is finished, say so plainly instead of inventing more work.
 
 ## 10. Project specifics
 
 - **Language**: stable Rust through `rustup`, edition 2024. Minimum version in `Cargo.toml`.
 - **Target platforms**: Linux, macOS and Windows, on amd64 and arm64.
-- **Run everything**: `scripts/verify.sh`
 - **Run tests**: `cargo test --locked`
 - **Run benchmarks**, before a release: `cargo test --release --locked --test speed --test changed -- --ignored --nocapture --test-threads 1`, with nothing else running
 - **Lint, type check and format**: `cargo clippy --locked --all-targets -- -D warnings` and `cargo fmt --check`
-- **Build or run**: `cargo run -q --locked -- check`. Use this for every `loadline` command here, because `loadline.toml` may need something that is not released yet.
+- **Build or run**: `cargo run -q --locked -- check`. Run every `loadline` command here this way, because `loadline.toml` may need something unreleased. If the code does not compile, use the last build, `target/debug/loadline`.
 - **Unusual**: cloud sessions reach GitHub through a proxy that may refuse tags, secrets and settings, so releases run entirely in Actions.
 
 <!-- loadline start. `loadline init` writes this block and replaces it whole. Text outside it is safe. -->

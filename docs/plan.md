@@ -8,6 +8,8 @@ Most parts of phase 3 needed three attempts. Keep parts small, and write accepta
 
 Parts 1 to 3 are mostly documentation, which the overseer edits, but the tests that read these logs are code and go through the loop in AGENTS.md section 4.
 
+Until part 4, `check` prints warnings about IDs in `src` and `tests` that are examples. Do not correct those.
+
 Before part 1, check that 0.3.0 is on crates.io and the releases page, and that `after-release.yml` was green for it. If not, finish that first.
 
 ## Part 1: the logs become records
@@ -53,7 +55,7 @@ Before part 1, check that 0.3.0 is on crates.io and the releases page, and that 
 
 ## Part 3: shorter rules
 
-**Status**: in progress. AGENTS.md had 3,163 tokens before the block, 3,383 with it, and 3,351 after part 1. It now has 3,147, so the rules outside the block went from 3,163 to 2,927 (D-047). What a decision, a bug and an edge case should say moved into a `_template.md` in each folder, which `loadline new` uses.
+**Status**: in progress. AGENTS.md had 3,163 tokens before the block, 3,383 with it, and 3,351 after part 1. It now has 3,159, so the rules outside the block went from 3,163 to 2,939 (D-047). What a decision, a bug and an edge case should say moved into a `_template.md` in each folder, which `loadline new` uses.
 
 **Goal**: AGENTS.md gets shorter, because the block replaces the rules that it covers.
 
@@ -81,6 +83,7 @@ Before part 1, check that 0.3.0 is on crates.io and the releases page, and that 
 - Found in part 1: `import --status handled` took 178 edge cases, 74 of which were not. The entries said "Not handled, low priority", but only 2 of them were quoted. A script was needed to correct the statuses.
 - Found in part 2: `context src/records.rs` lists D-028, the decision that matters most there, instead of printing it, because example IDs count as citations and come before `paths`. It is the only file in `src` where this happens. The warning about a superseded record says to cite the new one, which would break a test, and does not say that there is nothing to do for an example.
 - Found in part 2: no command lets a record that exists supersede another. It takes an edit in two files, which `check` then verifies.
+- Found in part 3: `new decision` starts as `open`, and the block does not say that one already made needs `--status accepted`. `context --changed` compares with whatever `origin` has checked out, so in a clone of a local checkout it can say that nothing has changed, and no option chooses another branch. `check` does not notice a record whose template was never filled in. A quoted glob given to `context` is taken as a file name.
 - The rest is listed after part 3. Candidates: fields that Loadline does not know (E-112), and an import with a status for each entry. Leave out what nobody needed.
 
 Each of these is a diff of its own. Split this part once the list is known.
