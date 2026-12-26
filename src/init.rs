@@ -1,10 +1,8 @@
 //! The `init` command: sets up Loadline in a repository, so that `check` passes straight
 //! after. It works out everything first, on a view of the repository as it will be, and
-//! then writes all of it or nothing. Its children: `init/block.rs` has the text for agents,
-//! `init/claude.rs` sees to it that Claude Code reads that, and `init/table.rs` decides
-//! about the `[records]` table.
+//! then writes all of it or nothing. Its children: `init/claude.rs` sees to it that Claude
+//! Code reads the block for agents, and `init/table.rs` decides about the `[records]` table.
 
-mod block;
 mod claude;
 mod table;
 
@@ -12,6 +10,7 @@ use std::collections::HashMap;
 use std::fmt::Write;
 use std::path::Path;
 
+use crate::block;
 use crate::check::{self, Report};
 use crate::config::{self, BASELINE_FILE, Baseline, Config, FILE as CONFIG_FILE, Growth};
 use crate::findings::{Finding, Findings, Kind, Severity};

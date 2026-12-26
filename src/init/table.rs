@@ -2,7 +2,6 @@
 //! first if it is not. Records that are too long are no reason, because the baseline of
 //! `init` has room for them.
 
-use std::cmp::Reverse;
 use std::collections::HashSet;
 
 use super::{View, sizes};
@@ -10,7 +9,7 @@ use crate::check::Report;
 use crate::citations::{Citations, ids_in};
 use crate::config::{BASELINE_FILE, Config, FILE as CONFIG_FILE};
 use crate::findings::{Finding, Findings, Kind, Severity};
-use crate::logs::{self, Foreign};
+use crate::logs::{self, Foreign, Source};
 use crate::records::Records;
 use crate::repo::{FilePath, Repo};
 use crate::text::{count, excerpt, list_at_most, thousands};
@@ -78,20 +77,13 @@ impl Unknown {
         self.cited.is_empty()
     }
 
-    /// The documents that `import` can turn into records, with the IDs of their entries, of
-    /// which at least one is cited somewhere.
-    fn logs(&self, now: &View) -> Vec<(&FilePath, Vec<String>)> {
+    /// The documents that `import` can turn into records.
+    fn sources(&self, now: &View) -> Vec<Source> {
         if self.is_empty() {
             return Vec::new();
         }
-        let cited: HashSet<_> = self.cited.iter().map(|own| own.id.as_str()).collect();
-        let entries = |path| logs::ids_in(&now.repo, &now.config, &now.records, path);
-        let logs = self.documents.iter().map(|path| (path, entries(path)));
-        let is_cited = |id: &String| cited.contains(id.as_str());
-        let mut logs: Vec<_> = logs.filter(|(_, ids)| ids.iter().any(is_cited)).collect();
-        // One that repeats a few entries of another must not take their IDs.
-        logs.sort_by_key(|(_, ids)| Reverse(ids.len()));
-        logs
+        let read = |path| Source::read(&now.repo, &now.config, &now.records, path);
+        self.documents.iter().filter_map(read).collect()
     }
 }
 
@@ -144,10 +136,12 @@ pub fn explain(unknown: &Unknown, errors: usize) -> String {
 /// with another run of `init`, to which `import` leads too.
 pub fn steps(now: &View, unknown: &Unknown) -> Result<Vec<String>, String> {
     let mut steps = Vec::new();
-    let logs = unknown.logs(now);
-    let in_logs: HashSet<_> = logs.iter().flat_map(|(_, ids)| ids).collect();
+    let sources = unknown.sources(now);
+    let cited = unknown.cited.iter().map(|own| own.id.as_str()).collect();
+    let logs = Source::choose(&sources, &cited);
+    let is_in_logs = |own: &&Cited| sources.iter().any(|log| log.entries.contains_key(&own.id));
     let left = unknown.cited.iter();
-    let left: Vec<_> = left.filter(|own| !in_logs.contains(&own.id)).collect();
+    let left: Vec<_> = left.filter(|own| !is_in_logs(own)).collect();
     if !left.is_empty() {
         let named = list_at_most(MOST_PLACES, &left, |own| {
             let more = match own.times {
@@ -209,7 +203,7 @@ fn may_outgrow_baseline(now: &View, cited: &[&Cited]) -> Result<bool, String> {
     Ok(bound.any(|own| own.imports > 0 || cited.iter().any(|cited| cited.path == own.path)))
 }
 
-fn explain_logs(logs: &[(&FilePath, Vec<String>)]) -> String {
+fn explain_logs(logs: &[&Source]) -> String {
     let (start, then) = match logs.len() {
         1 => (
             "Turn this log into records, because documents cite the IDs of its entries. The command \
@@ -225,11 +219,11 @@ fn explain_logs(logs: &[(&FilePath, Vec<String>)]) -> String {
         ),
     };
     let mut text = format!("{start}, and writes nothing without `--write`:\n");
-    for (path, ids) in logs.iter().take(MOST_LOGS) {
-        let entries = name_entries(ids.len());
+    for own in logs.iter().take(MOST_LOGS) {
+        let entries = name_entries(own.entries.len());
         text.push_str(&format!(
             "\n     {} ({entries})",
-            logs::import_command(path)
+            logs::import_command(&own.path)
         ));
     }
     if logs.len() > MOST_LOGS {

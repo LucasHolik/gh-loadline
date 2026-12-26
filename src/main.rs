@@ -2,6 +2,7 @@
 //! and current.
 
 mod baseline;
+mod block;
 mod check;
 mod citations;
 mod config;

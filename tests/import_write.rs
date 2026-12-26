@@ -1490,6 +1490,46 @@ fn a_thousand_records_are_no_problem() {
 }
 
 /// What an import says about other logs, other prefixes and files that nobody sees.
+/// B-006. The block of Loadline is no part of the entry above it, whatever that starts with,
+/// and stays a block that `init` can replace.
+#[test]
+fn the_block_of_loadline_is_in_no_record() {
+    let sandbox = Sandbox::new();
+    for (start, before) in [("# ", ""), ("### ", "## Open\n\n"), ("- ", "## Open\n\n")] {
+        let repo = sandbox.repo("repo");
+        let log = format!("{before}{start}D-001: A\n\n{start}D-002: B. The last text.\n");
+        write(&repo, "AGENTS.md", &log);
+        init(&sandbox, &repo);
+        let text = read(&repo, "AGENTS.md");
+        let (_, block) = text.split_once("<!--").unwrap();
+        write(
+            &repo,
+            "AGENTS.md",
+            format!("{text}\nMore text.\n\n{start}D-003: C\n"),
+        );
+        let args = ["import", "AGENTS.md", "--write", "--status", "open"];
+        let run = run(&mut sandbox.loadline(&repo, &args));
+        assert_eq!((run.code, run.stderr.as_str()), (Some(0), ""), "{run:?}");
+        assert_has(&run.stdout, &["3 records from AGENTS.md", ": More text.\n"]);
+        assert_lacks(&run.stdout, &["loadline start", "D-002 already"]);
+        let records = snapshot(&repo.join("docs/decisions"));
+        assert_eq!(records.len(), 3);
+        for (path, own) in records {
+            let own = String::from_utf8(own).unwrap();
+            assert_lacks(&own, &["oadline", "More text."]);
+            assert_eq!(
+                own.contains("The last text"),
+                path.ends_with("D-002-b.md") || own.contains("title: B. The"),
+                "{own}"
+            );
+        }
+        write(&repo, "AGENTS.md", format!("<!--{block}"));
+        init(&sandbox, &repo);
+        assert_eq!(read(&repo, "AGENTS.md"), format!("<!--{block}"));
+        fs::remove_dir_all(repo).unwrap();
+    }
+}
+
 mod ways_out {
     use super::*;
 
@@ -1579,6 +1619,56 @@ mod ways_out {
         assert_lacks(&run.stdout, &["Import this log"]);
         fs::remove_file(repo.join("docs/old log.md")).unwrap();
         assert_eq!(check(&sandbox, &repo).code, Some(0));
+    }
+
+    /// An index would become records without text, and `check` would pass.
+    #[test]
+    fn a_log_comes_before_a_list_of_its_entries() {
+        let sandbox = Sandbox::new();
+        let log = "## Closed\n\n### D-003. C\n\nSee D-001 and D-002.\n";
+        let old = "## Closed\n\n### D-001. A\n\nOld text.\n\n### D-002. B\n\nOld text.\n";
+        let index = "# Mine\n\n- D-001: A\n- D-002: B\n";
+        let more = [(CONFIG, TABLE), ("docs/old.md", old), ("AGENTS.md", index)];
+        let repo = repo_with(&sandbox, log, &more);
+        let run = import(&sandbox, &repo, &["--write"]);
+        assert_eq!(run.code, Some(0), "{run:?}");
+        assert_has(
+            &run.stdout,
+            &["1. Import this log too", "import docs/old.md\n"],
+        );
+        assert_lacks(&run.stdout, &["import AGENTS.md"]);
+        let args = ["import", "docs/old.md", "--write"];
+        let run = common::run(&mut sandbox.loadline(&repo, &args));
+        assert_eq!((run.code, run.stderr.as_str()), (Some(0), ""), "{run:?}");
+        for name in ["D-001-a.md", "D-002-b.md"] {
+            let text = read(&repo, &format!("docs/decisions/{name}"));
+            assert!(text.ends_with("Old text.\n"), "{text}");
+        }
+        fs::remove_file(repo.join(LOG)).unwrap();
+        fs::remove_file(repo.join("docs/old.md")).unwrap();
+        assert_eq!(check(&sandbox, &repo).code, Some(0));
+    }
+
+    #[test]
+    fn a_long_list_of_other_logs_is_cut_short() {
+        let sandbox = Sandbox::new();
+        let ids: Vec<_> = (2..=24).map(|own| format!("D-{own:03}")).collect();
+        let log = format!("## Closed\n\n### D-001. A\n\nSee {}.\n", ids.join(", "));
+        let repo = repo_with(&sandbox, &log, &[(CONFIG, TABLE)]);
+        for id in &ids {
+            let text = format!("## Closed\n\n### {id}. A\n\nWhy.\n");
+            write(&repo, format!("docs/{id} old.md"), text);
+        }
+        let run = import(&sandbox, &repo, &["--write"]);
+        assert_eq!(run.code, Some(0), "{run:?}");
+        assert_has(
+            &run.stdout,
+            &[
+                "Import these logs too, which have 23 cited IDs, such as D-002.",
+                "\n     and 3 more\n",
+            ],
+        );
+        assert_eq!(run.stdout.matches("     loadline import ").count(), 20);
     }
 
     /// An ID that no log has is still one to correct.

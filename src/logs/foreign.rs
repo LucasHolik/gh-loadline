@@ -25,7 +25,18 @@ const HIGHEST_START: usize = 10;
 /// first ones have a type, the next run finds the others.
 const MOST_PREFIXES: usize = 10;
 /// How many names for a type are tried.
-const MOST_NAMES: usize = 5;
+const MOST_NAMES: usize = 3;
+/// Folders with logs that are only made up.
+const FOLDERS_OF_EXAMPLES: [&str; 8] = [
+    "test",
+    "tests",
+    "__tests__",
+    "testdata",
+    "fixture",
+    "fixtures",
+    "example",
+    "examples",
+];
 
 /// Logs that `import` accepts as soon as the config has some more types.
 pub struct Foreign {
@@ -72,7 +83,7 @@ pub fn find(repo: &Repo, config: &Config, records: &Records) -> Option<Foreign> 
     let types = config.record_types().iter();
     let known: HashSet<&str> = types.map(|own| own.prefix.as_str()).collect();
     let mut logs: Vec<Candidate> = Vec::new();
-    for (path, text) in documents(repo, records) {
+    for (path, text) in documents(repo, records).filter(|(path, _)| may_be_log(path)) {
         let mut ids = headings(&text);
         ids.retain(|own, ids| ids.numbers.len() >= FEWEST_ENTRIES && !known.contains(&**own));
         let is_clear = !ids.is_empty() && ids.keys().all(|own| is_known_kind(own, &path));
@@ -89,7 +100,7 @@ pub fn find(repo: &Repo, config: &Config, records: &Records) -> Option<Foreign> 
     let unclear: HashSet<String> = by_prefix.into_keys().map(str::to_owned).collect();
     logs.retain(|own| own.ids.keys().all(|own| !unclear.contains(own)));
 
-    let mut types = Types::new(repo, config, records)?;
+    let mut types = Types::new(repo, config)?;
     let prefixes: BTreeSet<&String> = logs.iter().flat_map(|own| own.ids.keys()).collect();
     let mut added = HashSet::new();
     for prefix in prefixes.into_iter().take(MOST_PREFIXES) {
@@ -148,7 +159,7 @@ impl Candidate {
             let ids = log.drafts.iter().map(|own| own.entry.id.split('-').next());
             let number = ids.filter(|own| *own == Some(prefix)).count();
             let is_free = log.drafts.iter().all(|own| own.clash.is_none());
-            is_free && log.split.underlined.is_empty() && number == self.ids[prefix].numbers.len()
+            is_free && number == self.ids[prefix].numbers.len()
         })
     }
 }
@@ -168,11 +179,10 @@ fn without_statuses(prefix: &str) -> RecordType {
 pub fn lines_for(
     repo: &Repo,
     config: &Config,
-    records: &Records,
     (path, text): (&FilePath, &str),
     prefixes: &[&str],
 ) -> Option<String> {
-    let mut types = Types::new(repo, config, records)?;
+    let mut types = Types::new(repo, config)?;
     let source = [Source { path, text }];
     let all = prefixes.iter().all(|own| types.add(own, &source, |_| true));
     all.then_some(types.lines)
@@ -191,7 +201,7 @@ struct Types {
 }
 
 impl Types {
-    fn new(repo: &Repo, config: &Config, records: &Records) -> Option<Self> {
+    fn new(repo: &Repo, config: &Config) -> Option<Self> {
         let (path, text) = if config.has_file() {
             let (path, contents) = repo.locate_and_read(CONFIG_FILE).ok()?;
             (path, String::from_utf8(contents).ok()?)
@@ -199,9 +209,7 @@ impl Types {
             let path = FilePath::from_the_top(CONFIG_FILE.as_ref());
             (path, "version = 1\n".to_owned())
         };
-        let own = Self::load(repo, path, text, String::new())?;
-        // Without a file, this one is the start of the new one.
-        (errors(&own.records) == errors(records)).then_some(own)
+        Self::load(repo, path, text, String::new())
     }
 
     fn load(repo: &Repo, path: FilePath, text: String, lines: String) -> Option<Self> {
@@ -345,7 +353,6 @@ impl Pattern {
                 (Group::Retired, "deprecated"),
                 (Group::Retired, "rejected"),
             ]),
-            (Some("debt"), _) => built_in("bug", false),
             (Some(name), _) => built_in(name, true),
             // Such as `UX-001` in a list of bugs.
             (None, Some(name)) => built_in(name, false),
@@ -360,14 +367,13 @@ impl Pattern {
     }
 }
 
-/// What a prefix stands for, if that is clear: a built-in type, or one of two others.
+/// What a prefix stands for, if that is clear: a built-in type, or `adr`.
 fn kind_of(prefix: &str) -> Option<&'static str> {
     Some(match &*prefix.to_ascii_uppercase() {
         "D" | "DEC" | "DECISION" | "DR" | "DL" => "decision",
         "B" | "BUG" | "BUGS" | "DEFECT" | "ISSUE" | "KI" => "bug",
         "E" | "EC" | "EDGE" => "edge-case",
         "ADR" => "adr",
-        "DEBT" => "debt",
         _ => return None,
     })
 }
@@ -391,8 +397,15 @@ fn kind_of_file(path: &FilePath) -> Option<&'static str> {
 }
 
 fn is_known_kind(prefix: &str, path: &FilePath) -> bool {
-    // A changelog lists what was done, by the IDs of something else.
-    !is_changelog(path) && (kind_of(prefix).is_some() || kind_of_file(path).is_some())
+    kind_of(prefix).is_some() || kind_of_file(path).is_some()
+}
+
+/// Whether a document may have the log of this repository. A changelog lists what was done,
+/// by the IDs of something else.
+fn may_be_log(path: &FilePath) -> bool {
+    let folders = path.as_ref().parent().into_iter().flatten();
+    let mut folders = folders.map(|own| own.to_string_lossy().to_ascii_lowercase());
+    !is_changelog(path) && !folders.any(|own| FOLDERS_OF_EXAMPLES.contains(&&*own))
 }
 
 /// Adds the lists of statuses that a type needs: all of them, or only those that are not

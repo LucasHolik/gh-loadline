@@ -109,15 +109,62 @@ pub fn read(
     work_out(repo, config, records, path, text, status)
 }
 
-/// The IDs of the entries in a listed file that no record has. None if it can be no log.
-/// This is quick, and leaves it to `read` to find anything else that is wrong with one.
-pub fn ids_in(repo: &Repo, config: &Config, records: &Records, path: &FilePath) -> Vec<String> {
-    let Ok((_, text)) = open(repo, records, path, path.to_string()) else {
-        return Vec::new();
-    };
-    let entries = Split::new(&text, config.record_types()).entries;
-    let ids = entries.into_iter().map(|own| own.id);
-    ids.filter(|own| !records.exists(own)).collect()
+/// A document with entries that could become records, and are none yet.
+pub struct Source {
+    pub path: FilePath,
+    /// Each ID once, with the length of its text.
+    pub entries: HashMap<String, usize>,
+}
+
+impl Source {
+    /// Reads a listed file. Nothing if it has no such entry, or can be no log. This is quick,
+    /// and leaves it to `read` to find anything else that is wrong with one.
+    pub fn read(repo: &Repo, config: &Config, records: &Records, path: &FilePath) -> Option<Self> {
+        let (_, text) = open(repo, records, path, path.to_string()).ok()?;
+        let is_missing = |id: &str| !records.exists(id);
+        Self::new(path.clone(), &text, config.record_types(), is_missing)
+    }
+
+    fn new(
+        path: FilePath,
+        text: &str,
+        types: &[RecordType],
+        is_missing: impl Fn(&str) -> bool,
+    ) -> Option<Self> {
+        let mut entries = HashMap::new();
+        let all = Split::new(text, types).entries.into_iter();
+        for own in all.filter(|own| is_missing(&own.id)) {
+            let length: usize = own.body.iter().map(|part| part.range.len()).sum();
+            let known = entries.entry(own.id).or_default();
+            *known = length.max(*known);
+        }
+        (!entries.is_empty()).then_some(Self { path, entries })
+    }
+
+    /// Those of some documents that have to become records so that these IDs are known, in
+    /// the order in which that is best done. An ID belongs to the document with the most text
+    /// for it, because a list of all entries, which has only their titles, must not take the
+    /// place of the log. One that has IDs of others comes last for the same reason.
+    pub fn choose<'s>(all: &'s [Self], needed: &HashSet<&str>) -> Vec<&'s Self> {
+        let mut most: HashMap<&str, (usize, usize)> = HashMap::new();
+        for (position, own) in all.iter().enumerate() {
+            for (id, &length) in &own.entries {
+                let known = most.entry(id).or_insert((length, position));
+                if length > known.0 {
+                    *known = (length, position);
+                }
+            }
+        }
+        let own = all.iter().enumerate().filter_map(|(position, own)| {
+            let ids = own.entries.keys().map(String::as_str);
+            let (best, others): (Vec<_>, Vec<_>) = ids.partition(|id| most[id].1 == position);
+            let is_needed = best.iter().any(|id| needed.contains(id));
+            is_needed.then_some((!others.is_empty(), Reverse(best.len()), own))
+        });
+        let mut own: Vec<_> = own.collect();
+        own.sort_by_key(|&(has_others, number, _)| (has_others, number));
+        own.into_iter().map(|(.., own)| own).collect()
+    }
 }
 
 fn work_out(
@@ -132,7 +179,7 @@ fn work_out(
     let mut split = Split::new(&text, types);
     if split.entries.is_empty() {
         let unknown =
-            |prefixes: &[&str]| foreign::lines_for(repo, config, records, (&path, &text), prefixes);
+            |prefixes: &[&str]| foreign::lines_for(repo, config, (&path, &text), prefixes);
         let has_config = config.has_file();
         return Err(explain_no_entries(
             &path, types, &split, has_config, unknown,
@@ -570,8 +617,7 @@ fn explain_unknown(
     let several = all.iter().skip(1).filter(|(_, own)| own.number > 1);
     let mut prefixes = vec![prefix.as_str()];
     prefixes.extend(several.map(|(own, _)| own.as_str()).take(MOST_PREFIXES - 1));
-    let lines = lines_for(&prefixes).or_else(|| lines_for(&prefixes[..1]));
-    let Some(lines) = lines else {
+    let Some(lines) = lines_for(&prefixes) else {
         return Some(format!(
             "{start} give a type in {CONFIG_FILE} the setting `prefix = \"{prefix}\"`, and run \
              this again."

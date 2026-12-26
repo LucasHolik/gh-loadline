@@ -658,7 +658,7 @@ impl Log {
                     headings.push(own.lines.0);
                     continue;
                 }
-                RestKind::Blank | RestKind::Refused(_) => continue,
+                RestKind::Blank | RestKind::OwnBlock | RestKind::Refused(_) => continue,
             };
             let words = if own.kind == RestKind::Frontmatter {
                 let mut lines = self.text[own.range.clone()].lines().skip(1).map(str::trim);

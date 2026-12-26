@@ -7,6 +7,7 @@ use std::ops::Range;
 
 use super::label::{Label, Labels, Start, Title, TitleKind};
 use super::status::{self, Reader, Said};
+use crate::block;
 use crate::citations::ids_in;
 use crate::config::RecordType;
 use crate::frontmatter;
@@ -124,6 +125,8 @@ pub enum RestKind {
     Underlined,
     /// A line across the page.
     Rule,
+    /// Loadline's own block for agents.
+    OwnBlock,
     Text,
     /// Almost like an entry. This says why it is none, and is safe to print.
     Refused(String),
@@ -200,6 +203,8 @@ struct Splitter<'t> {
     /// before it. A status in a section that has one itself is not here: below an
     /// underlined one it needs marks, because only two levels can be underlined.
     marked: [Vec<(usize, String)>; 2],
+    /// Loadline's own block for agents, which is no part of any entry, until it is reached.
+    own_block: Option<Range<usize>>,
     /// Where the last piece ends.
     cursor: usize,
     /// Where the lines end.
@@ -227,6 +232,7 @@ impl Split {
             sections: Vec::new(),
             split: Self::default(),
             marked: Default::default(),
+            own_block: None,
             cursor: 0,
             ends: text.match_indices('\n').map(|(end, _)| end).collect(),
         };
@@ -234,6 +240,11 @@ impl Split {
         if let Some(end) = body {
             splitter.add_rest(0..end, RestKind::Frontmatter);
         }
+        // Further in, it would be a part of an item, or of what is around it.
+        let start = splitter.cursor;
+        let is_apart =
+            |own: &Range<usize>| own.start >= start && text[own.start..].starts_with('<');
+        splitter.own_block = block::range_in(text).filter(is_apart);
         splitter.read(&labels, &blocks);
         splitter.fill(text.len());
         splitter.find_strays(&blocks);
@@ -253,6 +264,17 @@ impl<'t> Splitter<'t> {
         let mut open: Option<Open> = None;
         for (position, block) in blocks.iter().enumerate() {
             let label = std::mem::replace(&mut found[position], Label::Other);
+            let is_before = |own: &mut Range<usize>| own.start <= block.range.start;
+            if let Some(own) = self.own_block.take_if(is_before) {
+                self.close(open.take(), blocks, own.start);
+                self.add_own_block(own);
+            }
+            let own = self.split.rest.last();
+            if own.is_some_and(|own| own.kind == RestKind::OwnBlock)
+                && block.range.start < self.cursor
+            {
+                continue;
+            }
             let BlockKind::Heading(level) = block.kind else {
                 match &mut open {
                     None => self.read_item_or_rule(block, label, &with_heading),
@@ -342,7 +364,17 @@ impl<'t> Splitter<'t> {
                 self.add_rest(own, kind);
             }
         }
+        if let Some(own) = self.own_block.take() {
+            self.close(open.take(), blocks, own.start);
+            self.add_own_block(own);
+        }
         self.close(open, blocks, self.text.len());
+    }
+
+    fn add_own_block(&mut self, range: Range<usize>) {
+        self.add_rest(range, RestKind::OwnBlock);
+        // Its heading ends the sections above it.
+        self.sections.clear();
     }
 
     /// Reads what is not below the heading of an entry.
@@ -1125,7 +1157,7 @@ mod tests {
 
     #[test]
     fn every_line_is_in_one_piece_whatever_the_log_looks_like() {
-        const PARTS: [&str; 67] = [
+        const PARTS: [&str; 69] = [
             "\n",
             "\n",
             "\n",
@@ -1167,6 +1199,8 @@ mod tests {
             "| - |\n",
             "<!--",
             "-->",
+            "<!-- loadline start -->\n",
+            "<!-- loadline end -->\n",
             "<b>",
             "&amp;",
             "\u{feff}",
@@ -1200,6 +1234,53 @@ mod tests {
             let parts = (0..length).map(|_| PARTS[numbers.below(PARTS.len())]);
             assert_whole(&parts.collect::<String>());
         }
+    }
+
+    /// Few of the texts above have a whole block, so all of these do.
+    #[test]
+    fn the_block_of_loadline_is_a_piece_of_its_own() {
+        const PARTS: [&str; 16] = [
+            "\n",
+            "\n\n",
+            "\r\n",
+            "# D-001. A\n",
+            "### D-002. B\n",
+            "## Open\n",
+            "- D-003: C\n",
+            "- a\n  - D-004: D\n",
+            "  text\n",
+            "text\n",
+            "> quote\n",
+            "D-005. E\n---\n",
+            "---\n",
+            "```\ncode\n```\n",
+            "## D-12\n",
+            "| a |\n",
+        ];
+        let mut numbers = Numbers(0x6a09_e667_f3bc_c908);
+        let mut some = || -> String {
+            let length = numbers.below(6);
+            let parts = (0..length).map(|_| PARTS[numbers.below(PARTS.len())]);
+            parts.collect()
+        };
+        for _ in 0..1_000 {
+            let block = format!(
+                "<!-- loadline start -->\n{}\n<!-- loadline end -->\n",
+                some()
+            );
+            let text = format!("# Log\n\n{}\n{block}{}", some(), some());
+            assert_whole(&text);
+            let split = split(&text);
+            let own = split.rest.iter().find(|own| own.kind == RestKind::OwnBlock);
+            let own = own.map(|own| &text[own.range.clone()]);
+            assert_eq!(own.map(str::trim_end), Some(block.trim_end()), "{text:?}");
+        }
+        // What was above the block says nothing about what comes after its heading.
+        let log = "## Open\n\n### D-001. A\n\n<!-- loadline start -->\n<!-- loadline end -->\n\n\
+                   ### D-002. B\n";
+        let split = split(log);
+        let statuses = split.entries.iter().map(|own| own.status.as_deref());
+        assert_eq!(statuses.collect::<Vec<_>>(), [Some("open"), None]);
     }
 
     /// What is below an item is the same text without the spaces that put it there.

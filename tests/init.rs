@@ -798,6 +798,29 @@ mod baseline {
 mod records_table {
     use super::*;
 
+    /// An index would become records without text, and `check` would pass.
+    #[test]
+    fn a_log_comes_before_a_list_of_its_entries() {
+        let sandbox = Sandbox::new();
+        let index = "# Mine\n\n- D-001: A\n- D-002: B\n- D-003: C\n- D-004: D\n";
+        let old = "## Closed\n\n### D-001. A\n\nWhy.\n\n### D-002. B\n\nWhy.\n";
+        let new = "## Closed\n\n### D-003. C\n\nLike D-001.\n";
+        let files = [(AGENTS, index), ("docs/new.md", new), ("docs/old.md", old)];
+        let repo = repo_with(&sandbox, &files);
+        let expected = "     loadline import docs/old.md (2 entries)\n     loadline import \
+                        docs/new.md (1 entry)\n     loadline import AGENTS.md (4 entries)\n";
+        assert_has(&set_up(&sandbox, &repo), &[expected]);
+        // Nothing but an index has D-004. Without it, nobody needs one.
+        write(
+            &repo,
+            AGENTS,
+            read(&repo, AGENTS).replace("- D-004: D\n", ""),
+        );
+        let text = set_up(&sandbox, &repo);
+        assert_has(&text, &["import docs/old.md", "import docs/new.md"]);
+        assert_lacks(&text, &["import AGENTS.md"]);
+    }
+
     /// Follows the steps that are the same each time, and returns the text of the config.
     fn add_table(repo: &Path, text: &str) {
         let table = lines_after(text, "citations and links:");
@@ -1978,6 +2001,43 @@ mod foreign_logs {
         assert_lacks(&text, &["prefix = "]);
     }
 
+    /// The built-in type for bugs would write to a folder that cannot be there.
+    #[test]
+    fn a_type_is_named_only_if_it_can_be_written() {
+        let sandbox = Sandbox::new();
+        let bugs = log("BUG", &[1, 2, 3]);
+        let files = [("docs/known bugs.md", bugs.as_str()), ("docs/bugs", "x")];
+        let text = named(&sandbox, &files).unwrap();
+        let expected = "[records.bug-2]\n     prefix = \"BUG\"\n     folder = \"docs/bug-2\"\n";
+        assert_has(&text, &[expected]);
+        // Neither can this one.
+        let more = [("docs/bug-2", "x"), ("docs/bug-3", "x")];
+        assert_eq!(named(&sandbox, &[&files[..], &more].concat()), None);
+    }
+
+    /// Each prefix takes a while, so the rest has to wait for the next run.
+    #[test]
+    fn many_prefixes_are_named_a_few_at_a_time() {
+        let sandbox = Sandbox::new();
+        let logs = ('A'..='L').map(|own| {
+            let prefix = format!("P{own}");
+            (format!("docs/{prefix}/bugs.md"), log(&prefix, &[1, 2, 3]))
+        });
+        let logs: Vec<_> = logs.collect();
+        let files: Vec<_> = logs.iter().map(|(path, own)| (&**path, &**own)).collect();
+        let repo = repo_with(&sandbox, &files);
+        let mut found = Vec::new();
+        for _ in 0..3 {
+            let text = set_up(&sandbox, &repo);
+            found.push(text.matches("prefix = ").count());
+            if let Some((_, lines)) = text.split_once("at the end of loadline.toml:\n\n") {
+                let (lines, _) = lines.split_once("\n\nThen look").unwrap();
+                write(&repo, CONFIG, format!("{}\n{lines}\n", read(&repo, CONFIG)));
+            }
+        }
+        assert_eq!(found, [10, 2, 0]);
+    }
+
     /// To name what is no log would be worse than to leave one out.
     #[test]
     fn what_is_no_clear_log_is_not_named() {
@@ -1994,6 +2054,9 @@ mod foreign_logs {
             ("docs/standards.md", log("RFC", &[2119, 8174, 9110])),
             ("docs/encodings.md", log("UTF", &[8, 16, 32])),
             ("docs/requirements.md", log("FR", &[1, 2, 3])),
+            // Not this repository's own.
+            ("tests/fixtures/bugs.md", bugs.clone()),
+            ("docs/Examples/one/bugs.md", bugs.clone()),
             // Too few, too far apart, not from the start, and with too few digits.
             ("docs/bugs.md", log("BUG", &[1, 2])),
             ("docs/bugs.md", log("BUG", &[1, 200, 900])),
@@ -2006,6 +2069,20 @@ mod foreign_logs {
         ] {
             let found = named(&sandbox, &[(name, &text)]);
             assert_eq!(found, None, "{name}: {text}");
+        }
+        // Each of these is just clear enough.
+        let part = format!("{bugs}\n## Notes\n\n{}", "x".repeat(bugs.len() / 2));
+        let less = format!("{bugs}\n## Notes\n\n{}", "x".repeat(bugs.len()));
+        assert_eq!(named(&sandbox, &[("docs/bugs.md", &less)]), None);
+        for text in [part, log("BUG", &[2, 3, 30]), log("BUG", &[10, 11, 12])] {
+            assert!(
+                named(&sandbox, &[("docs/bugs.md", &text)]).is_some(),
+                "{text}"
+            );
+        }
+        for numbers in [[2, 3, 31], [11, 12, 13]] {
+            let text = log("BUG", &numbers);
+            assert_eq!(named(&sandbox, &[("docs/bugs.md", &text)]), None);
         }
         // The same IDs for different things in two files.
         let other = log("BUG", &[3, 4, 5]);

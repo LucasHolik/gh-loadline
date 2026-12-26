@@ -329,7 +329,7 @@ impl Reader {
             let is_separator = |own: &&str| after.starts_with(*own) || mark.starts_with(*own);
             let is_label = mark.is_empty()
                 || mark.starts_with(['*', '_', '`', ')', ']'])
-                || SEPARATORS.iter().any(|own| is_separator(&own));
+                || SEPARATORS.iter().any(is_separator);
             let is_start = matches!(place, Place::Start | Place::FirstText);
             if is_start && is_label || is_name && mark.starts_with([':', '：']) {
                 return Some((start, end));

@@ -50,8 +50,6 @@ pub fn place(name: &str, text: &str) -> Result<Option<Placed>, String> {
     };
     let block = TEXT.replace('\n', line_end);
     let marks = find_marks(text);
-    let is_usable = marks.iter().all(|own| own.problem.is_none());
-    let names: Vec<_> = marks.iter().map(|own| own.name).collect();
     let (new, start, lost) = match &marks[..] {
         [] => {
             let bare = text.trim_start_matches('\u{feff}');
@@ -75,7 +73,7 @@ pub fn place(name: &str, text: &str) -> Result<Option<Placed>, String> {
             }
             (new, start, None)
         }
-        [first, last] if is_usable && names == [START, END] => {
+        [first, last] if is_pair(first, last) => {
             let old = &text[first.range.start..last.range.end];
             if old.replace("\r\n", "\n") == TEXT {
                 return Ok(None);
@@ -100,6 +98,21 @@ pub fn place(name: &str, text: &str) -> Result<Option<Placed>, String> {
         ));
     }
     Ok(Some(Placed { text: new, lost }))
+}
+
+/// Where the lines of the block are in a text. Nothing if it has none, or if nobody can tell
+/// where it ends, because its marks are broken.
+pub fn range_in(text: &str) -> Option<Range<usize>> {
+    // Hardly any text has one, and to look for its marks takes time.
+    if !text.contains("loadline") {
+        return None;
+    }
+    let [first, last] = &find_marks(text)[..] else {
+        return None;
+    };
+    let after = &text[last.range.end..];
+    let line_end = after.find('\n').map_or(after.len(), |own| own + 1);
+    is_pair(first, last).then(|| first.range.start..last.range.end + line_end)
 }
 
 fn find_marks(text: &str) -> Vec<Mark> {
@@ -145,6 +158,12 @@ fn find_marks(text: &str) -> Vec<Mark> {
         });
     }
     marks
+}
+
+/// Whether these are the marks around one whole block.
+fn is_pair(first: &Mark, last: &Mark) -> bool {
+    let is_usable = first.problem.is_none() && last.problem.is_none();
+    is_usable && [first.name, last.name] == [START, END]
 }
 
 /// Says what is wrong with the marks, and what to do.

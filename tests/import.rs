@@ -1058,6 +1058,88 @@ fn an_id_with_too_few_digits_has_a_way_out() {
     assert_failure(&run, &["prefix = \"KI\"\n"]);
 }
 
+/// The statuses that the log uses belong to the type, each where it is right.
+#[test]
+fn the_type_that_is_offered_has_the_statuses_of_the_log() {
+    let sandbox = Sandbox::new();
+    let repo = repo_with(&sandbox, "", &[]);
+    let headings = [
+        "Draft",
+        "Mitigated",
+        "Obsolete",
+        "Abandoned",
+        "Closed",
+        "Notes",
+    ];
+    let log = |prefix: &str| {
+        let entries = headings.iter().enumerate().map(|(index, own)| {
+            let status = if *own == "Notes" {
+                "Status: Reverted"
+            } else {
+                ""
+            };
+            format!("## {own}\n\n### {prefix}-00{index}: A\n\n{status}\n\n")
+        });
+        entries.collect::<String>()
+    };
+    for (prefix, expected) in [
+        (
+            "ADR",
+            "     [records.adr]\n     prefix = \"ADR\"\n     folder = \"docs/adr\"\n     open = \
+             [\"proposed\", \"draft\"]\n     active = [\"accepted\", \"mitigated\"]\n     retired = \
+             [\"superseded\", \"deprecated\", \"rejected\", \"obsolete\", \"abandoned\", \"reverted\", \
+             \"closed\"]\n",
+        ),
+        // Here, a bug that is closed counts as fixed (D-039).
+        (
+            "BUG",
+            "     [records.bug]\n     prefix = \"BUG\"\n     open = [\"open\", \"draft\"]\n     \
+             active = [\"mitigated\"]\n     retired = [\"fixed\", \"wontfix\", \"obsolete\", \
+             \"abandoned\", \"reverted\"]\n",
+        ),
+    ] {
+        write(&repo, "log.md", log(prefix));
+        let run = import(&sandbox, &repo, &["log.md"]);
+        assert_failure(&run, &[expected]);
+    }
+}
+
+/// Another type gets the prefix, so that nothing that is there changes its meaning.
+#[test]
+fn a_type_that_is_in_use_keeps_its_prefix() {
+    let sandbox = Sandbox::new();
+    let own_type = "     [records.bug-2]\n     prefix = \"BUG\"\n     folder = \"docs/bug-2\"\n";
+    let changed = "     [records.bug]\n     prefix = \"BUG\"\n";
+    let record = "---\nid: B-001\ntitle: A\nstatus: open\n---\n";
+    for (path, text, expected) in [
+        ("docs/bugs/B-001-a.md", record, own_type),
+        ("docs/bugs.md", "## Open\n\n### B-001. A\n", own_type),
+        // This only mentions one.
+        ("docs/bugs.md", "See B-001.\n", changed),
+    ] {
+        let more = [(path, text), ("loadline.toml", "version = 1\n[records]\n")];
+        let log = "## Open\n\n### BUG-001. A\n\n### BUG-002. B\n\n### RFC-2119. C\n";
+        let repo = repo_with(&sandbox, log, &more);
+        let run = import(&sandbox, &repo, &["log.md"]);
+        assert_failure(&run, &[expected]);
+        // One heading alone is no log.
+        assert_lacks(&run.stderr, &["prefix = \"RFC\""]);
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+}
+
+/// A year is in no record, so whoever deletes the log should know.
+#[test]
+fn a_status_with_brackets_is_named_among_what_is_in_no_record() {
+    let found = preview(
+        "# Bugs\n\n## Fixed (2026)\n\n### B-001. A\n\n## Open\n",
+        &[],
+        &[],
+    );
+    let expected = "In no record, so only in the log:\n  line 3: ## Fixed (2026)\n\n";
+    assert_has(&found, &[expected, "(lines 1, 7)"]);
+}
+
 /// Neither a standard nor a ticket is an entry of anybody.
 #[test]
 fn no_type_is_offered_for_what_only_looks_like_an_id() {
@@ -1071,6 +1153,6 @@ fn no_type_is_offered_for_what_only_looks_like_an_id() {
         write(&repo, "log.md", log);
         let run = import(&sandbox, &repo, &["log.md"]);
         assert_eq!(run.code, Some(2), "{run:?}");
-        assert_lacks(&run.stderr, &["prefix = "]);
+        assert_lacks(&run.stderr, &["prefix = ", "or more digits. If these"]);
     }
 }

@@ -1,15 +1,13 @@
 //! Writes the records that a log would become, and says what to do next.
 
 use std::cell::RefCell;
-use std::cmp::Reverse;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::fmt::Write;
 use std::path::Path;
 use std::ptr;
 
 use super::preview::{MOST_NAMED, entries};
-use super::split::Split;
-use super::{Draft, Log, documents, import_command};
+use super::{Draft, Log, Source, documents, import_command};
 use crate::check::{self, Report};
 use crate::citations::ids_in;
 use crate::config::{BASELINE_FILE, Config};
@@ -116,7 +114,7 @@ impl Log {
         let missing = RefCell::new(HashSet::new());
         let is_known = |finding: &Finding| {
             if let Some(id) = finding.record()
-                && others.iter().any(|(_, ids)| ids.contains(id))
+                && others.iter().any(|own| own.entries.contains_key(id))
             {
                 missing.borrow_mut().insert(id.to_owned());
                 return true;
@@ -201,9 +199,9 @@ impl Log {
         text
     }
 
-    /// Other documents with entries that no record has, each with their IDs, which have the
-    /// prefixes of those that this writes.
-    fn other_logs(&self, repo: &Repo, records: &Records) -> Vec<(FilePath, HashSet<String>)> {
+    /// Other documents with entries that no record has, and with IDs like those that this
+    /// writes.
+    fn other_logs(&self, repo: &Repo, records: &Records) -> Vec<Source> {
         let written: HashSet<&str> = self
             .drafts
             .iter()
@@ -211,22 +209,13 @@ impl Log {
             .collect();
         let prefixes = written.iter().filter_map(|own| own.split('-').next());
         let prefixes: HashSet<String> = prefixes.map(str::to_owned).collect();
+        // This leaves out the log itself too.
         let is_missing = |id: &str| !written.contains(id) && !records.exists(id);
-        let mut found = Vec::new();
-        for (path, text) in documents(repo, records) {
-            if path == self.path || !ids_in(&text, &prefixes).any(|(_, id)| is_missing(id)) {
-                continue;
-            }
-            let entries = Split::new(&text, &self.types).entries.into_iter();
-            let ids = entries.map(|own| own.id).filter(|own| is_missing(own));
-            let ids: HashSet<_> = ids.collect();
-            if !ids.is_empty() {
-                found.push((path, ids));
-            }
-        }
-        // One that repeats a few entries of another must not take their place.
-        found.sort_by_key(|(_, ids)| Reverse(ids.len()));
-        found
+        let all = documents(repo, records);
+        // To split each would take long.
+        let all = all.filter(|(_, text)| ids_in(text, &prefixes).any(|(_, id)| is_missing(id)));
+        all.filter_map(|(path, text)| Source::new(path, &text, &self.types, is_missing))
+            .collect()
     }
 
     /// What `check` fails on, but for what is settled in another way. What is new is named
@@ -405,35 +394,25 @@ impl Log {
 }
 
 /// Names the logs that have the IDs which `check` misses.
-fn explain_other_logs(
-    logs: &[(FilePath, HashSet<String>)],
-    missing: &HashSet<String>,
-) -> Option<String> {
-    let mut left: BTreeSet<&str> = missing.iter().map(String::as_str).collect();
-    let number = left.len();
-    let first = excerpt(left.first()?);
-    let mut commands = Vec::new();
-    for (path, ids) in logs {
-        let before = left.len();
-        left.retain(|own| !ids.contains(*own));
-        if left.len() < before {
-            commands.push(format!("\n     {}", import_command(path)));
-        }
+fn explain_other_logs(logs: &[Source], missing: &HashSet<String>) -> Option<String> {
+    let missing: HashSet<&str> = missing.iter().map(String::as_str).collect();
+    let first = excerpt(missing.iter().min()?);
+    let logs = Source::choose(logs, &missing);
+    let commands = logs.iter().take(MOST_LOGS);
+    let commands = commands.map(|own| format!("\n     {}", import_command(&own.path)));
+    let mut commands: String = commands.collect();
+    if logs.len() > MOST_LOGS {
+        let _ = write!(commands, "\n     and {} more", logs.len() - MOST_LOGS);
     }
-    let more = commands.len().saturating_sub(MOST_LOGS);
-    let (log, has) = match commands.len() {
+    let (log, has) = match logs.len() {
         1 => ("this log", "has"),
         _ => ("these logs", "have"),
     };
-    commands.truncate(MOST_LOGS);
-    if more > 0 {
-        commands.push(format!("\n     and {} more", thousands(more)));
-    }
+    let number = missing.len();
     Some(format!(
         "Import {log} too, which {has} {}, such as {first}. `loadline check` misses {} until \
-         then. Without `--write`, it only shows what would become of it:\n{}\n",
+         then. Without `--write`, it only shows what would become of it:\n{commands}\n",
         count(number, "cited ID"),
         if number == 1 { "it" } else { "them" },
-        commands.concat()
     ))
 }
