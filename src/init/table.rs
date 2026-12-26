@@ -139,7 +139,7 @@ pub fn steps(now: &View, unknown: &Unknown) -> Result<Vec<String>, String> {
     let sources = unknown.sources(now);
     let cited = unknown.cited.iter().map(|own| own.id.as_str()).collect();
     let logs = Source::choose(&sources, &cited);
-    let is_in_logs = |own: &&Cited| sources.iter().any(|log| log.entries.contains_key(&own.id));
+    let is_in_logs = |own: &&Cited| logs.iter().any(|log| log.entries.contains_key(&own.id));
     let left = unknown.cited.iter();
     let left: Vec<_> = left.filter(|own| !is_in_logs(own)).collect();
     if !left.is_empty() {

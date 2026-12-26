@@ -1275,6 +1275,16 @@ mod tests {
             let own = own.map(|own| &text[own.range.clone()]);
             assert_eq!(own.map(str::trim_end), Some(block.trim_end()), "{text:?}");
         }
+        // It is a part of what is around it.
+        for text in [
+            "---\n\n<!-- loadline start -->\n\n---\n\n<!-- loadline end -->\n",
+            "- D-001: A\n  <!-- loadline start -->\n  <!-- loadline end -->\n",
+        ] {
+            assert_whole(text);
+            let split = split(text);
+            let mut rest = split.rest.iter();
+            assert!(rest.all(|own| own.kind != RestKind::OwnBlock), "{text:?}");
+        }
         // What was above the block says nothing about what comes after its heading.
         let log = "## Open\n\n### D-001. A\n\n<!-- loadline start -->\n<!-- loadline end -->\n\n\
                    ### D-002. B\n";

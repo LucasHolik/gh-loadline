@@ -190,11 +190,7 @@ impl Heading {
 impl Said {
     /// Whether it says that the status is this one, and nothing that may change that.
     pub fn agrees_with(&self, status: &str) -> bool {
-        self.clear.is_some() && self.clear == letters(status)
-    }
-
-    fn is_something(&self) -> bool {
-        self.value.contains(char::is_alphanumeric)
+        self.clear == letters(status)
     }
 
     /// Whether it is only the name of this status.
@@ -267,8 +263,9 @@ impl Reader {
             } else if std::mem::take(&mut is_next) {
                 found.push(self.quote(line, 0, 0));
             } else if let Some((start, value)) = self.find(&Line::new(line), is_first) {
-                is_next = !line[value..].contains(char::is_alphanumeric);
-                found.extend((!is_next).then(|| self.quote(line, start, value)));
+                let own = self.quote(line, start, value);
+                is_next = own.value.is_empty();
+                found.push(own);
             } else {
                 let is_label = |own: &str| plain(own).trim().eq_ignore_ascii_case(LABEL);
                 column = cells().position(is_label);
@@ -276,7 +273,7 @@ impl Reader {
             is_first = false;
         }
         let mut seen = HashSet::new();
-        found.retain(|own| own.is_something() && seen.insert(own.words.clone()));
+        found.retain(|own| !own.value.is_empty() && seen.insert(own.words.clone()));
         found
     }
 
@@ -353,9 +350,7 @@ impl Reader {
             Place::FirstText => true,
             // The rest of a sentence starts with a small letter.
             Place::Start => is_name || is_last,
-            Place::Middle => {
-                line.is_separated(at) && (is_name || is_last) && line.ends_before(next)
-            }
+            Place::Middle => line.is_separated(at) && line.ends_before(next),
         };
         let mut own = line.words[status..next].iter();
         let is_capital = own.all(Word::is_capital);
@@ -567,6 +562,7 @@ mod tests {
             "Fixed entries",
             "Fixed (2026)",
             "Fixed [12]",
+            "**Fixed (3)**:",
             "Fixed Bugs (2026-01-07)",
             "Fixed (24 December 2026)",
             "Fixed (Dec 2026)",
@@ -689,6 +685,8 @@ mod tests {
                 "Date: 2026-01-01 Status: x",
             ),
             ("Its status is now open", "Its status is now open"),
+            ("Status: open. Fixed in 1.2", "Status: open. Fixed in 1.2"),
+            ("Status: ❓\n\nText", "Status: ❓"),
             // A label and what it is about need not be on one line.
             ("#### Status\n\nShipped", "Shipped"),
             ("**Status:**\n- Shipped", "Shipped"),
@@ -696,12 +694,19 @@ mod tests {
             ("| **Status:** | shipped |", "Status: | shipped"),
             ("| Status: open | x |", "Status: open | x"),
             ("| Date | Status |\n| - | - |\n| x | Shipped |", "Shipped"),
+            (
+                "| A | Status |\n| - | - |\n| 1 | |\n\nx\n\n| A | B |\n| - | - |\n| x | y |\n| x | Open |",
+                "x | Open",
+            ),
             ("| Date | Now |\n| - | - |\n| x | Open |", "x | Open"),
             // Without a label.
             ("**SUPERSEDED** by D-002", "SUPERSEDED by D-002"),
             ("Superseded by: D-027", "Superseded by: D-027"),
             ("wontfix: no", "wontfix: no"),
             ("open", "open"),
+            ("- [x] Fixed it", "[x] Fixed it"),
+            // The same is said once.
+            ("Fixed it.\nFixed it.", "Fixed it"),
             ("Not fixed yet", "Not fixed yet"),
             ("In progress. We will see.", "In progress"),
             ("2026-01-01: Fixed in part", "2026-01-01: Fixed in part"),
@@ -716,6 +721,11 @@ mod tests {
         assert_eq!(words("A", "open for now"), ["open for now"]);
         assert_eq!(words("A", "Some are\nopen for now"), [""; 0]);
         assert_eq!(words("A", "Text.\n\nOpen for now"), ["Open for now"]);
+        assert_eq!(words("A", "Text.\nfixed"), ["fixed"]);
+        for own in SEPARATORS {
+            let text = format!("Text{own}Fixed");
+            assert_eq!(words("A", &text), [text]);
+        }
         let long = format!("{} and Status: open", "word ".repeat(20));
         assert_eq!(words("A", &long), ["Status: open"]);
         let long = format!("Status: {}", "word ".repeat(20));
@@ -735,11 +745,15 @@ mod tests {
             "It returns status 500, and the page stays empty.",
             "The `status` field holds `open`.",
             "A status page.",
+            "Status quo is fine.",
+            "The status of what the parser reads is most often open.",
+            "Note: Open files leak",
             "We leave the files open.",
             "Two states: open and closed.",
             "It was rejected by the server.",
             "`Closed += handler` in the constructor.",
             "**Decided by**: us, 2026-01-01",
+            "Decided on: 2026-01-01",
             "Openings are closed-source",
             "| ID | Owner |\n| - | - |\n| 1 | Ann |",
         ] {
@@ -760,6 +774,7 @@ mod tests {
             ("A - Fixed 2026-01-01", &["Fixed 2026-01-01"]),
             ("Draft: A", &["Draft"]),
             ("[open] A [closed]", &["open", "closed"]),
+            ("A (fixed, not open)", &["fixed, not open"]),
             ("WON'T FIX: a", &["WON'T FIX"]),
             ("**A** (**fixed**)", &["fixed"]),
             // These are about something else, or in code.
@@ -767,6 +782,7 @@ mod tests {
             ("Parser: open files leak", &[]),
             ("Use `OPEN` and [Nell]", &[]),
             ("Opened (or not)", &[]),
+            ("How it was fixed", &[]),
         ] {
             assert_eq!(words(title, ""), expected, "{title}");
         }
@@ -787,6 +803,7 @@ mod tests {
             "Fixed: 2026-01-01",
             "| Status | `fixed` |",
             "Fixed in 1.2. It was a wrong index.",
+            "Status: fixed – it stays “fixed”…",
         ] {
             assert!(agrees(text), "{text}");
         }
@@ -803,6 +820,9 @@ mod tests {
             "Fixed: no",
         ] {
             assert!(!agrees(text), "{text}");
+        }
+        for word in BEFORE {
+            assert!(!agrees(&format!("Status: {word} fixed")), "{word}");
         }
     }
 }

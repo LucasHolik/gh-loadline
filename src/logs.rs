@@ -131,13 +131,12 @@ impl Source {
         types: &[RecordType],
         is_missing: impl Fn(&str) -> bool,
     ) -> Option<Self> {
-        let mut entries = HashMap::new();
         let all = Split::new(text, types).entries.into_iter();
-        for own in all.filter(|own| is_missing(&own.id)) {
-            let length: usize = own.body.iter().map(|part| part.range.len()).sum();
-            let known = entries.entry(own.id).or_default();
-            *known = length.max(*known);
-        }
+        let entries = all.filter(|own| is_missing(&own.id)).map(|own| {
+            let length = own.body.iter().map(|part| part.range.len()).sum();
+            (own.id, length)
+        });
+        let entries: HashMap<String, usize> = entries.collect();
         (!entries.is_empty()).then_some(Self { path, entries })
     }
 
