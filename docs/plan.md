@@ -74,7 +74,7 @@ Four diffs, each with its own review. What parts 1 to 3 found and nobody needs f
 
 ### Part 4a: IDs in code that are only examples
 
-**Status**: in review, attempt 2. The first review found one fault, in `context` for a symlink to a file that Git ignores.
+**Status**: done. The second attempt was approved. The first had one fault, in `context` for a symlink to a file that Git ignores.
 
 **Goal**: an ID that is only an example in code misleads nobody (E-124, E-079). IDs like that cause 135 warnings here, 21 of them about superseded records, whose advice to cite the new record would break a test. They make `new bug` skip three numbers, and make `context src/records.rs` list D-028 instead of printing it, because citations come before `paths`.
 
@@ -115,13 +115,26 @@ Four diffs, each with its own review. What parts 1 to 3 found and nobody needs f
 
 ### Part 4c: small faults
 
-**Status**: todo
+**Status**: in review, attempt 2. The first review found that HTML in the log can take the name of a heading, and a test that was missing.
 
 **Goal**: B-011 is fixed, and `check` notices conflict markers.
 
-**Changes**: a link to a heading in the same entry stays as it is on import. A merge with conflict markers in `docs/plan.md` was committed in part 3, and `check` said nothing. Markers in an entry file, a record or a document with a limit become an error, but not those in code.
+**Changes** (D-050)
 
-**Tests**: one for each. **Acceptance criteria**: both tests fail without the fix. **Existing tests affected**: none expected.
+- A link such as `[own](#context)` to a heading in the same entry leads to that heading in the record after `import`. Headings are numbered as GitHub does it: with two `Context` in a log, `#context-1` is the second. If it is in the same entry, the link becomes `#context`. A link to a heading of another entry leads to the log and is listed, as now.
+- A merge with conflict markers in `docs/plan.md` was committed in part 3, and `check` said nothing. Markers in an entry file, a record or a document with a limit are now an error, one for each file, with the line of the first. It needs no `loadline.toml`. Markers between fences in Markdown do not count, and neither does a line of `=======` alone, which underlines a heading.
+
+**Tests**: one for each.
+
+**Acceptance criteria**
+
+- Both tests fail without the fix.
+- `check` fails on a file as Git leaves it after a real conflict, with the default style and with `diff3` and `zdiff3`, also with CRLF.
+- If the markers are in the frontmatter of a record, the error says that it is a conflict.
+- What the message says to do leads to a passing `check`.
+- `docs/json.md` has the new kind.
+
+**Existing tests affected**: `a_file_with_a_merge_conflict_is_listed_once` (D-050).
 
 ### Part 4d: tests of permissions in cloud sessions
 

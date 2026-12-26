@@ -483,11 +483,14 @@ impl Log {
         };
         if !self.imported.is_empty() && !self.drafts.is_empty() {
             found.push(format!(
-                "{} already, with the same text, and stay as they are: {}.",
-                if self.imported.len() == 1 {
-                    "1 entry is a record".to_owned()
-                } else {
-                    format!("{} are records", entries(self.imported.len()))
+                "{}: {}.",
+                match self.imported.len() {
+                    1 => "1 entry is a record already, with the same text, and stays as it is"
+                        .to_owned(),
+                    number => format!(
+                        "{} are records already, with the same text, and stay as they are",
+                        entries(number)
+                    ),
                 },
                 list_at_most(MOST_NAMED, &self.imported, |own| excerpt(own))
             ));

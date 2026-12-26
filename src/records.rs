@@ -6,6 +6,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use crate::config::{Config, Group, IgnoredIds, Limit, RecordType};
+use crate::conflicts;
 use crate::findings::{Finding, Kind};
 use crate::frontmatter::{self, Document, Field, Mistake, Node, Text, Value};
 use crate::patterns;
@@ -49,6 +50,7 @@ pub struct Records {
     limit: Option<usize>,
     ignored: Rc<IgnoredIds>,
     findings: Vec<Finding>,
+    conflicts: Vec<(FilePath, usize)>,
 }
 
 /// The tokens in the file of a record.
@@ -190,6 +192,7 @@ impl Records {
         let mut sources = Vec::new();
         let mut problems = HashMap::new();
         let mut claimed = HashMap::new();
+        let mut conflicts = Vec::new();
         for (path, folder_type) in candidates(repo, &types) {
             let name_id = types.id_at_start(&file_name(path)).map(str::to_owned);
             let contents = match repo.read(path) {
@@ -217,6 +220,7 @@ impl Records {
                 name_id,
                 findings: &mut findings,
                 claimed: &mut claimed,
+                conflicts: &mut conflicts,
             };
             let is_binary = tokens::is_binary(&contents);
             match reader.read(contents) {
@@ -294,6 +298,7 @@ impl Records {
             limit,
             ignored: Rc::clone(config.ignored_ids()),
             findings,
+            conflicts,
         }
     }
 
@@ -424,6 +429,13 @@ impl Records {
     /// that goes for every file with a limit.
     pub fn findings(&self) -> &[Finding] {
         &self.findings
+    }
+
+    /// The records with a merge conflict, each with the line of the first, whether or not
+    /// records are checked. One that starts with it is not here, because nothing says that
+    /// it is a record: see `findings` and `unreadable`.
+    pub fn conflicts(&self) -> &[(FilePath, usize)] {
+        &self.conflicts
     }
 
     /// The limit for a file if it is a record and records are checked. Any limit
@@ -790,6 +802,7 @@ struct Reader<'a, 'r> {
     name_id: Option<String>,
     findings: &'a mut Vec<Finding>,
     claimed: &'a mut Claimed<'r>,
+    conflicts: &'a mut Vec<(FilePath, usize)>,
 }
 
 impl Reader<'_, '_> {
@@ -805,7 +818,7 @@ impl Reader<'_, '_> {
             let Some(id) = self.name_id.clone() else {
                 return Found::Other;
             };
-            let is_conflict = frontmatter::is_conflict(text.lines().next().unwrap_or_default());
+            let is_conflict = conflicts::is_mark(text.lines().next().unwrap_or_default());
             self.explain_no_frontmatter(&text, &id, first_invalid);
             return Found::NoFrontmatter { id, is_conflict };
         };
@@ -813,6 +826,9 @@ impl Reader<'_, '_> {
             return Found::Other;
         }
 
+        let conflict = conflicts::first_in(self.path, &text);
+        self.conflicts
+            .extend(conflict.map(|line| (self.path.clone(), line)));
         let body_start = text.len() - document.body().len();
         // The text is the same up to the first invalid byte. In the body, that is
         // no worse than in any other document.
@@ -876,14 +892,12 @@ impl Reader<'_, '_> {
 
     fn explain_no_frontmatter(&mut self, text: &str, id: &str, first_invalid: Option<usize>) {
         let first = text.lines().next().unwrap_or_default();
-        if frontmatter::is_conflict(first) {
+        if conflicts::is_mark(first) {
             let mistake = Mistake {
                 line: 1,
                 problem: "a merge conflict starts here, so the frontmatter cannot be read."
                     .to_owned(),
-                next_step: "Keep the right version, and remove the lines that start with \
-                            `<<<<<<<`, `=======` and `>>>>>>>`."
-                    .to_owned(),
+                next_step: conflicts::NEXT_STEP.to_owned(),
             };
             return self.add_mistake(Kind::RecordInvalidFrontmatter, mistake);
         }

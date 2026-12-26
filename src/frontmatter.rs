@@ -5,6 +5,7 @@ use std::ops::Range;
 
 use saphyr_parser::{Event, Parser, ScalarStyle, ScanError};
 
+use crate::conflicts;
 use crate::text::excerpt;
 
 /// The line before and after the frontmatter.
@@ -100,13 +101,6 @@ pub fn split(text: &str) -> Option<Document<'_>> {
         yaml: start..end,
         body: None,
     })
-}
-
-/// Whether Git wrote this line to mark a conflict that a merge left behind.
-pub fn is_conflict(line: &str) -> bool {
-    ["<<<<<<< ", ">>>>>>> "]
-        .iter()
-        .any(|mark| line.starts_with(mark))
 }
 
 impl Node {
@@ -344,13 +338,11 @@ impl<'a> Document<'a> {
     /// Reads every field in the order of the file, or explains the first mistake.
     pub fn fields(&self) -> Result<Vec<Field>, Mistake> {
         for (index, line) in self.yaml().lines().enumerate() {
-            if is_conflict(line) {
+            if conflicts::is_mark(line) {
                 return Err(Mistake {
                     line: index + 2,
                     problem: "the frontmatter has a merge conflict.".to_owned(),
-                    next_step: "Keep the right lines, and remove those that start with \
-                                `<<<<<<<`, `=======` and `>>>>>>>`."
-                        .to_owned(),
+                    next_step: conflicts::NEXT_STEP.to_owned(),
                 });
             }
         }

@@ -176,8 +176,17 @@ pub fn steps(now: &View, unknown: &Unknown) -> Result<Vec<String>, String> {
     let config = now.load_config()?.with_records_checked();
     let later = View::with_config(now.repo.clone(), config);
     let mut errors = Findings::default();
+    // Without the table, a conflict in the frontmatter of a record has an error of another
+    // kind, which an earlier step names.
+    let place = |own: &Finding| (own.path().map(str::to_owned), own.line());
+    let known = now.report.findings();
+    let known = known.filter(|own| own.kind() == Kind::MergeConflict);
+    let known: HashSet<_> = known.map(place).collect();
+    let is_known =
+        |own: &Finding| own.kind() == Kind::RecordInvalidFrontmatter && known.contains(&place(own));
     let new = later.report.since(&now.report, None).into_iter();
-    new.filter(is_error).for_each(|own| errors.add(own.clone()));
+    let new = new.filter(|own| is_error(own) && !is_known(own));
+    new.for_each(|own| errors.add(own.clone()));
     let errors = errors.to_string();
     if !errors.is_empty() {
         steps.push(format!(

@@ -361,13 +361,14 @@ fn is_text_of(repo: &Repo, file: &FilePath, entry: &Entry, mover: &Mover) -> boo
         // A carriage return alone at the end got a new line after it.
         text.trim_matches(['\n', '\r']).to_owned()
     };
-    let text = plain(&mover.move_to(entry, file).text);
+    let text = plain(document.body());
+    let is_same = plain(&mover.move_to(entry, file).text) == text;
     let has_title = || {
         let fields = document.fields().unwrap_or_default();
         let mut titles = fields.iter().filter(|own| own.name == "title");
         titles.any(|own| own.node.texts().eq([entry.title.text.as_str()]))
     };
-    plain(document.body()) == text && (!text.is_empty() || has_title())
+    is_same && (!text.is_empty() || has_title())
 }
 
 /// Finds out why there can be no new file at a path.

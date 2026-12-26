@@ -67,6 +67,7 @@ pub enum Kind {
     BaselineNotNeeded,
     BaselineFileGone,
     BaselineIgnored,
+    MergeConflict,
     IgnoreMatchesNothing,
 }
 
@@ -163,6 +164,7 @@ impl Kind {
             Self::BaselineNotNeeded => (Warning, "baseline-not-needed"),
             Self::BaselineFileGone => (Warning, "baseline-file-gone"),
             Self::BaselineIgnored => (Warning, "baseline-ignored"),
+            Self::MergeConflict => (Error, "merge-conflict"),
             Self::IgnoreMatchesNothing => (Warning, "ignore-matches-nothing"),
         }
     }
@@ -469,6 +471,7 @@ mod tests {
             Warning BaselineNotNeeded "baseline-not-needed",
             Warning BaselineFileGone "baseline-file-gone",
             Warning BaselineIgnored "baseline-ignored",
+            Error MergeConflict "merge-conflict",
             Warning IgnoreMatchesNothing "ignore-matches-nothing",
         }
         let names = Severity::ALL.map(Severity::name);

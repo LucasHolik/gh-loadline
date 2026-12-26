@@ -1,6 +1,8 @@
 //! Finds the links in a Markdown file, the parts of it that are code, and where its
 //! headings and list items are. Reads Markdown as GitHub does.
 
+mod anchors;
+
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -10,6 +12,7 @@ use pulldown_cmark::{
 };
 
 use crate::frontmatter;
+use anchors::Anchors;
 
 /// The parts of a Markdown file that matter here. Every place counts bytes from
 /// the start of the file.
@@ -140,6 +143,10 @@ pub struct Links {
     pub footnote_places: HashMap<String, usize>,
     /// Pieces of HTML, in which a link is not Markdown.
     pub html: Vec<Range<usize>>,
+    /// Where each heading starts, in order, with the name that links to it have on GitHub,
+    /// such as `context-1`. Without headings in HTML, and without those whose name cannot be
+    /// told, or may lead to something else that comes first.
+    pub headings: Vec<(usize, String)>,
 }
 
 /// A link or an image.
@@ -232,6 +239,11 @@ impl Links {
         // The position of each link that is open, unless it is a bare address, and where
         // the last thing in it ends.
         let mut open: Vec<(Option<usize>, usize)> = Vec::new();
+        let mut anchors = Anchors::default();
+        // The text of the heading that is being read, and how many images it is in, whose
+        // text does not count.
+        let mut heading: Option<String> = None;
+        let mut images = 0;
         while let Some((event, range)) = events.next() {
             let range = start + range.start..start + range.end;
             if let Event::End(TagEnd::Link | TagEnd::Image) = &event {
@@ -246,6 +258,19 @@ impl Links {
                 *end = range.end.max(*end);
             }
             let is_image = matches!(event, Event::Start(Tag::Image { .. }));
+            match &event {
+                Event::Start(Tag::Heading { .. }) => heading = Some(String::new()),
+                Event::End(TagEnd::Heading(_)) => {
+                    let name = anchors.name(&heading.take().unwrap_or_default());
+                    found.headings.push((range.start, name));
+                }
+                Event::Start(Tag::Image { .. }) => images += 1,
+                Event::End(TagEnd::Image) => images -= 1,
+                Event::Text(own) | Event::Code(own) if images == 0 => {
+                    heading.iter_mut().for_each(|text| text.push_str(own));
+                }
+                _ => {}
+            }
             match event {
                 Event::Html(_) | Event::InlineHtml(_) => found.html.push(range),
                 Event::FootnoteReference(label) => {
@@ -293,6 +318,9 @@ impl Links {
                 _ => {}
             }
         }
+        let html = found.html.iter().map(|own| &text[own.clone()]);
+        anchors.read_html(&html.collect::<String>());
+        found.headings.retain(|(_, name)| anchors.is_certain(name));
         let definitions = events.reference_definitions().iter();
         found.definitions = definitions
             .map(|(label, own)| {
@@ -386,6 +414,32 @@ fn destination_at(text: &str, range: Range<usize>) -> Option<Range<usize>> {
         end => end.unwrap_or(own.len() - start),
     };
     Some(range.start + start..range.start + start + end)
+}
+
+/// The values of the attributes with these names in a piece of HTML, such as `a.png` for
+/// `src="a.png"` and `src=a.png`. Also those whose names only end like these.
+pub fn values_in_html<'h>(html: &'h str, names: &[&str]) -> impl Iterator<Item = &'h str> {
+    let mut parts = html.split('=').peekable();
+    std::iter::from_fn(move || {
+        loop {
+            let before = parts.next()?.trim_ascii_end().as_bytes();
+            let after = parts.peek()?.trim_ascii_start();
+            let is_meant = names.iter().any(|name| {
+                let start = before.len().saturating_sub(name.len());
+                before[start..].eq_ignore_ascii_case(name.as_bytes())
+            });
+            if is_meant {
+                // It may go on after another `=`, but that is enough to name it.
+                let own = match after.chars().next() {
+                    Some(quote @ ('"' | '\'')) => after[1..].split(quote).next(),
+                    _ => after
+                        .split(|own: char| own == '>' || own.is_whitespace())
+                        .next(),
+                };
+                return Some(own.unwrap_or_default());
+            }
+        }
+    })
 }
 
 /// Where something starts before this place that goes on after it, such as a code block or

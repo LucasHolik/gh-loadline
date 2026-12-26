@@ -577,8 +577,13 @@ fn a_file_with_a_merge_conflict_is_listed_once() {
     assert_eq!(stages.lines().count(), 3);
 
     let run = check(&sandbox, &repo);
-    assert_eq!(run.stdout.matches("AGENTS.md").count(), 1, "{run:?}");
-    assert_eq!(run.code, Some(0));
+    let lines: Vec<_> = run.stdout.lines().collect();
+    let [error, last] = lines[..] else {
+        panic!("{run:?}");
+    };
+    assert!(error.starts_with("error: AGENTS.md:1: "), "{run:?}");
+    assert_eq!(last.matches("AGENTS.md").count(), 1, "{run:?}");
+    assert_eq!(run.code, Some(1));
 }
 
 /// E-018. Both settings are shell commands, which Git runs even on Windows,

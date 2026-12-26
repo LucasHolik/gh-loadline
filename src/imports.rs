@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
+use crate::conflicts;
 use crate::repo::{FilePath, ReadError, Repo};
 use crate::tokens;
 
@@ -43,6 +44,9 @@ pub struct Load {
     /// Imported text files that are too large to read. If there are any, the
     /// entry file is far larger than `tokens` says.
     pub too_large: Vec<FilePath>,
+    /// Files with a merge conflict, each with the line of the first. A record is not here,
+    /// unless an entry file imports it: see `Records::conflicts`.
+    pub conflicts: Vec<(FilePath, usize)>,
 }
 
 pub struct NotCounted {
@@ -93,6 +97,8 @@ struct File {
 struct Contents {
     tokens: usize,
     is_binary: bool,
+    /// The line of the first merge conflict.
+    conflict: Option<usize>,
     /// The imports that lead to a file, one for each file.
     imports: Vec<Import>,
     /// Those that lead to none, before anyone has looked up why.
@@ -149,6 +155,7 @@ impl<'r> Imports<'r> {
             files: vec![(entry.clone(), self.contents(first).tokens)],
             not_counted,
             too_large: Vec::new(),
+            conflicts: Vec::from_iter(self.conflict_in(first)),
         };
         // By position, because a set would be slow where many files import many.
         let mut seen = vec![false; self.files.len()];
@@ -294,7 +301,13 @@ impl<'r> Imports<'r> {
             return Some(Reason::Binary);
         }
         load.files.push((path, contents.tokens));
+        load.conflicts.extend(self.conflict_in(target));
         None
+    }
+
+    fn conflict_in(&self, position: usize) -> Option<(FilePath, usize)> {
+        let line = self.contents(position).conflict?;
+        Some((self.files[position].path.clone(), line))
     }
 
     /// The position of a file that `Repo::locate` found.
@@ -322,10 +335,13 @@ impl<'r> Imports<'r> {
         let file = self.files[position].path.clone();
         let bytes = self.repo.read(&file)?;
         let is_binary = tokens::is_binary(&bytes);
+        let mut conflict = None;
         let (imports, not_counted, mentioned) = if is_binary {
             (Vec::new(), Vec::new(), Vec::new())
         } else {
-            self.look_up_imports(&file, &String::from_utf8_lossy(&bytes))
+            let text = String::from_utf8_lossy(&bytes);
+            conflict = conflicts::first_in(&file, &text);
+            self.look_up_imports(&file, &text)
         };
         let absent = not_counted.iter().filter_map(|own| match &own.reason {
             Reason::Missing(path) => Some(Absent::Missing(path.clone())),
@@ -337,6 +353,7 @@ impl<'r> Imports<'r> {
         self.files[position].contents = Some(Contents {
             tokens: tokens::estimate(&bytes),
             is_binary,
+            conflict,
             unresolved,
             absent: OnceCell::new(),
             imports,
