@@ -31,18 +31,18 @@ fn is(line: &str, mark: &str) -> bool {
     rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
 }
 
-/// The line of the first mark in a document, counting from 1. In Markdown, code does not
-/// count. There, `=======` underlines a heading, and `>>>>>>>` is a quote unless it comes
-/// after such a line.
+/// The line of the first mark in a document, counting from 1. In Markdown, code between
+/// fences does not count, but any other code does. There, `=======` underlines a heading,
+/// and `>>>>>>>` is a quote unless it comes after such a line.
 pub fn first_in(path: &FilePath, text: &str) -> Option<usize> {
     let outline = OnceCell::new();
-    let is_code = |place: usize| {
+    let is_in_fences = |place: usize| {
         path.is_markdown()
             && outline
                 .get_or_init(|| Outline::parse(text))
                 .is_in_fences(place)
     };
-    // Those that nobody has looked at, because finding code takes longer than the rest.
+    // Those that nobody has looked at, because finding fences takes longer than the rest.
     let mut middles = Vec::new();
     let mut is_after_middle = false;
     let mut place = 0;
@@ -52,9 +52,9 @@ pub fn first_in(path: &FilePath, text: &str) -> Option<usize> {
         }
         let is_end = is(line, END);
         if is_end {
-            is_after_middle |= middles.drain(..).any(|own| !is_code(own));
+            is_after_middle |= middles.drain(..).any(|own| !is_in_fences(own));
         }
-        if (is(line, START) || is_end && is_after_middle) && !is_code(place) {
+        if (is(line, START) || is_end && is_after_middle) && !is_in_fences(place) {
             return Some(index + 1);
         }
         place += line.len();

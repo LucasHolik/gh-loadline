@@ -237,6 +237,30 @@ fn a_file_with_two_names_has_one_error() {
     assert_eq!(errors(&sandbox, &repo), expected);
 }
 
+/// The same for a record that is a link to a file which an entry file imports.
+#[cfg(unix)] // Windows needs a permission to create symlinks.
+#[test]
+fn a_record_that_links_to_an_imported_file_has_one_error() {
+    let imported = record("accepted", CONFLICT);
+    let broken = imported.replace("title", "<<<<<<< HEAD\ntitle");
+    for (text, kind, path, line) in [
+        (&imported, "merge-conflict", "docs/a.md", 8),
+        (&broken, "record-invalid-frontmatter", RECORD, 3),
+    ] {
+        let sandbox = Sandbox::new();
+        let files = [
+            ("AGENTS.md", "@docs/a.md\n"),
+            ("loadline.toml", TABLE),
+            ("docs/a.md", text),
+            ("docs/decisions/_template.md", "a"),
+        ];
+        let repo = repo_with(&sandbox, &files);
+        std::os::unix::fs::symlink("../a.md", repo.join(RECORD)).unwrap();
+        let expected = [(kind.to_owned(), path.to_owned(), line)];
+        assert_eq!(errors(&sandbox, &repo), expected);
+    }
+}
+
 #[test]
 fn only_the_marks_of_git_count() {
     for (text, line) in [
