@@ -6,6 +6,11 @@
 # the output of whatever fails. Exits with 0 only if every one of them ran and
 # passed. The ignored tests are not run.
 #
+# Permissions do not stop root, so tests of them skip themselves as root. As
+# root, the tests therefore run without the capabilities behind that, if
+# `setpriv` can drop them. Tests that skip themselves anyway are listed, with
+# the reason they print, and are not a failure.
+#
 # Where `flock` exists, runs in other checkouts wait for each other, because
 # tests with a time bound fail when many things run at once.
 set -u
@@ -20,7 +25,10 @@ out="$(mktemp -d)" || exit 2
 export out
 trap 'rm -rf "$out"' EXIT
 if command -v flock > /dev/null; then
-  exec 9> "${TMPDIR:-/tmp}/loadline-verify.lock"
+  # Opened for reading, because another user may have created it.
+  lock="${TMPDIR:-/tmp}/loadline-verify.lock"
+  [ -e "$lock" ] || : > "$lock"
+  exec 9< "$lock"
   if ! flock -n 9; then
     echo "waiting for a run in another checkout"
     flock 9
@@ -48,6 +56,19 @@ if [ "${#binaries[@]}" -ne $((${#files[@]} + 1)) ]; then
   exit 1
 fi
 
+# What runs a test binary: nothing, or a command that drops the capabilities.
+# Without them, root cannot use a checkout or temporary folder that is below a
+# closed folder of another user, so `ls` tries both.
+export drop=""
+if [ "$(id -u)" -eq 0 ]; then
+  capabilities="-dac_override,-dac_read_search"
+  drop="setpriv --bounding-set=$capabilities --inh-caps=$capabilities"
+  if ! reason="$($drop ls "$PWD" "$out" 2>&1 > /dev/null)"; then
+    echo "the tests keep all permissions of root: $reason"
+    drop=""
+  fi
+fi
+
 # Arguments: a name, then a command. Leaves a file only if the command passes.
 run() {
   local name="$1" start="$SECONDS"
@@ -57,14 +78,16 @@ run() {
     echo "ok    $name, $((SECONDS - start)) s$(sed -n 's/^test result: ok\. \([0-9]* passed\).* \([0-9]* ignored\).*/, \1, \2/p' "$out/$name.log")"
   else
     echo "FAIL  $name"
-    grep -v '\.\.\. ok$' "$out/$name.log" | tail -n 60
+    # Without the output of the tests that passed.
+    sed -e '/\.\.\. ok$/d' -e '/^successes:$/,/^failures:$/d' "$out/$name.log" | tail -n 60
   fi
 }
 check() {
+  # shellcheck disable=SC2086 # $drop is several words, or none.
   case "$1" in
     clippy) run clippy cargo clippy --locked --all-targets -- -D warnings ;;
     fmt) run fmt cargo fmt --check ;;
-    *) run "$(basename "$1")" "$1" ;;
+    *) run "$(basename "$1")" $drop "$1" --show-output ;;
   esac
 }
 export -f run check
@@ -73,6 +96,17 @@ all=(clippy fmt "${binaries[@]}")
 # shellcheck disable=SC2016 # The inner shell expands it.
 printf '%s\0' "${all[@]}" | xargs -0 -P 3 -n 1 bash -c 'check "$1"' _
 status=$?
+# A test that skips itself prints why, below a line with its name.
+awk '
+  FNR == 1 { file = FILENAME; sub(/.*\//, "", file); sub(/-[0-9a-f]+\.log$/, "", file); test = "" }
+  /^---- .* stdout ----$/ { test = $2 }
+  test != "" && /^skipped(,| in part,) because / {
+    print "skip  " file ", " test ": " $0
+    test = ""
+    count++
+  }
+  END { print (count + 0) (count == 1 ? " test skipped itself" : " tests skipped themselves") }
+' "$out"/*.log
 passed=("$out"/*.passed)
 [ -e "${passed[0]}" ] || passed=()
 if [ "$status" -ne 0 ] || [ "${#passed[@]}" -ne "${#all[@]}" ]; then

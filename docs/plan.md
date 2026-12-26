@@ -147,15 +147,15 @@ Four diffs, each with its own review. What parts 1 to 3 found and nobody needs f
 
 ### Part 4d: tests of permissions in cloud sessions
 
-**Status**: todo
+**Status**: in review. The script uses `setpriv`, which comes with util-linux, and drops the capabilities only for the test binaries. Where it cannot, it lists the tests that skipped themselves. That led to B-013.
 
 **Goal**: `scripts/verify.sh` runs them as root too, so that a fault does not show only in CI.
 
-**Changes**: as root, those tests skip themselves. With `capsh --drop=cap_dac_override,cap_dac_read_search` the whole suite passes and nothing is skipped. Skip messages show only with `--show-output`, which the script needs to report them.
+**Changes**: as root, those tests skip themselves. Without the capabilities `dac_override` and `dac_read_search` the whole suite passes and nothing is skipped. Skip messages show only with `--show-output`, which the script needs to report them.
 
-**Tests**: run it as root and as a user. **Acceptance criteria**: the script says how many tests skipped themselves, which is none here. **Existing tests affected**: none.
+**Tests**: run it as root and as a user. **Acceptance criteria**: the script says how many tests skipped themselves, which is none here. **Existing tests affected**: `an_extension_that_cannot_run_stops_the_commit_too` and `a_commit_goes_through_exactly_when_the_check_passes` skip more of themselves, only where Loadline is installed for everybody (B-013).
 
-E-112, fields that Loadline does not know, was not missed so far: a bug says its severity in its text. Decide it at the end of part 4, which is done when there is no open bug of medium severity or higher.
+E-112, fields that Loadline does not know, is now `accepted`: nobody missed them. No bug is open.
 
 ## Part 5: a README for strangers
 

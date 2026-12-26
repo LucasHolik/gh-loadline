@@ -266,7 +266,12 @@ fn a_commit_goes_through_exactly_when_the_check_passes() {
     let repo = repo_with_hook(&sandbox);
     let agents = fs::read_to_string(repo.join("AGENTS.md")).unwrap();
     let config = fs::read_to_string(repo.join("loadline.toml")).unwrap();
+    let is_for_everybody = is_installed_for_everybody();
     for installed in [Installed::Loadline, Installed::Extension] {
+        // The hook would find that one before the extension.
+        if is_for_everybody && matches!(installed, Installed::Extension) {
+            continue;
+        }
         stage(&sandbox, &repo, "src/a.rs", &format!("{installed:?}\n"));
         assert_through(&commit_with(&sandbox, &repo, installed, &[]));
 
@@ -283,7 +288,7 @@ fn a_commit_goes_through_exactly_when_the_check_passes() {
         assert_has(&stopped.stderr, &["error: loadline.toml"]);
         stage(&sandbox, &repo, "loadline.toml", &config);
     }
-    if is_installed_for_everybody() {
+    if is_for_everybody {
         return;
     }
     stage(&sandbox, &repo, "AGENTS.md", &too_long());
@@ -319,6 +324,9 @@ fn a_loadline_that_cannot_run_stops_the_commit_and_says_so() {
 fn an_extension_that_cannot_run_stops_the_commit_too() {
     let sandbox = Sandbox::new();
     let repo = repo_with_hook(&sandbox);
+    if is_installed_for_everybody() {
+        return;
+    }
     // The real gh gives 255 for one that crashes, and 1 for one that cannot start.
     for code in [1, 101, 127, 255] {
         let script = format!("{LIST}exit {code}\n");
@@ -328,9 +336,6 @@ fn an_extension_that_cannot_run_stops_the_commit_too() {
         assert_lacks(&stopped.stderr, &[NOTICE]);
     }
     assert_through(&commit_with_script(&sandbox, &repo, "gh", LIST));
-    if is_installed_for_everybody() {
-        return;
-    }
     // No extension at all, and one with a name that only starts the same.
     let other = LIST.replace("loadline", "loadline-of-others");
     for list in ["", &other] {
