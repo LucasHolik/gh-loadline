@@ -348,9 +348,9 @@ None.
 ### D-045. What `import` and `init` say about logs as people really keep them
 
 - **Context**: a trial on 61 public repositories, 32 of them with logs. No text was lost, but `--status` could hide what an entry says about itself, and most logs have other prefixes than `D` and `B`, which `init` did not mention and `import` explained wrongly.
-- **An entry's own status**: a line of its own such as `Status: Superseded` counts before headings and `--status`, under the rules for a date (D-039), with nothing but the value and at most ✅ or ✔. A value that is no status of the type gives none. `Closed` is named but not read, because it says different things of a bug and a decision.
-- **Few forms are read, and what looks like another status is quoted.** The first attempt had a reader for each of a line, a title and a mention, and reviews found dozens of forms that they missed. More forms would not end that, so the rule is short, and the output promises no more than it does. Quoted is what does not agree with the status that the entry gets, outside code:
-  - a title that has a word for a status anywhere, and what stands beside the title of a list item, if it begins with one, or with a bracket or "·"
+- **An entry's own status**: a line of its own such as `Status: Superseded` counts before headings and `--status`, under the rules for a date (D-039), with nothing but the value and at most ✅ or ✔, and brackets with only a number or a date. A value that is no status of the type gives none. `Closed` is named but not read, because it says different things of a bug and a decision.
+- **Few forms are read, and what looks like another status is quoted.** The first attempt had a reader for each of a line, a title and a mention, and reviews found dozens of forms that they missed. More forms would not end that, so the rule is short, and the output promises no more than it does. Quoted is what does not agree with the status that the entry gets, outside code and comments:
+  - a title that has a word for a status anywhere, and what stands beside the title of a list item, if it begins with one, or with a bracket
   - a line that begins with such a word, also after "not", "still" or "partly", if it has a capital, is the first text or is the whole line. "Decided by" and "Decided on" are no status
   - "status" with such a word near it. After the label `Status:`, a value agrees only if nothing but a date, a number, brackets or "by" follows, whatever the brackets say
   - "superseded", or such a word in capitals, anywhere

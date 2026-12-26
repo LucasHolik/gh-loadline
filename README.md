@@ -44,11 +44,11 @@ loadline init --dry-run  # says what it would write
 loadline init
 ```
 
-It writes four files, or as many of them as are missing, and then `loadline check` passes, unless something other than length was wrong before:
+It adds a block to `AGENTS.md`, and creates the other three files if they are missing. After the first run `loadline check` passes, unless something other than length was wrong before:
 
 - `loadline.toml`, for [limits](#limits) and [records](#records). The `[records]` table is left out if `check` would fail with it, and the output says what to do first.
-- One block of about ten lines in `AGENTS.md`, which tells agents when to use Loadline. Only the text between its two marks is ever replaced.
-- `CLAUDE.md` with the line `@AGENTS.md`, if there is none. If that would stop Claude Code reading an `AGENTS.md` in a subfolder, it is left out.
+- One block of about ten lines in `AGENTS.md`, which is created if there is none. It tells agents when to use Loadline. Only the text between its two marks is ever replaced.
+- `CLAUDE.md` with the line `@AGENTS.md`, if there is none. If that would stop Claude Code reading an `AGENTS.md` in a subfolder, it is left out. If you have one that does not import `AGENTS.md`, Claude Code does not see the block until you add that line, and the output says how.
 - `loadline-baseline.toml`, the [baseline](#files-that-are-too-long-already), with every file that is too long already.
 
 It is safe to run again, for example after an upgrade. `loadline init --hook` also runs the check [before each commit](#before-each-commit).
@@ -112,6 +112,8 @@ version = 1
 [files]
 "AGENTS.md" = 6400
 ```
+
+`loadline import --write` adds the long records that it creates, if there is a baseline.
 
 Such a file may stay so, but not grow. The last line of `check` counts them, so that nobody forgets them. After you shorten one, run `loadline baseline`, which lowers its number, or removes the entry once the file is within its limit. No command raises a number, except that `init` makes room for the text that it writes itself, and says so. To raise one, edit the file by hand, which shows in review.
 
@@ -196,13 +198,13 @@ Neither overwrites a file, writes through a symlink or out of the repository, st
 
 An entry is a heading that starts with an ID, such as `### D-012. Title`, with everything below it, or a list item such as `- **E-073. Title.** Text`. A line such as `Status: accepted` gives its status, or else the nearest heading above that is one, such as `## Open` or `## Fixed bugs`. `--status handled` is for entries that have neither. What looks like another status than an entry gets is listed, as far as Loadline can tell, so read that before you write.
 
-If your IDs have other prefixes, such as `BUG-012`, the output has the lines for `loadline.toml` that make it work. `loadline init` names logs that it recognises, whatever their prefix.
+If your IDs have other prefixes, such as `BUG-012`, the output has the lines for `loadline.toml` that make it work. `loadline init` names the logs that it is sure of, also with common prefixes such as `BUG` or `ADR`. It misses some, so try `import` on yours in any case.
 
 Each record keeps the ID and the text of its entry. Relative links are corrected so that they lead where they led before. Every line that no record would have is listed, and the log itself is never changed, so you decide when to delete it. An entry that is a record already, with the same text, is skipped.
 
 ### Before each commit
 
-`loadline init --hook` does what `init` does, and installs a Git hook, so that `git commit` runs `loadline check` first in this clone. If there is a hook already, or a hook manager such as Husky, pre-commit or Lefthook, it changes nothing, and prints what to add.
+`loadline init --hook` does what `init` does, and installs a Git hook, so that `git commit` runs `loadline check` first in this clone. If there is a hook already, or a hook manager such as Husky, pre-commit or Lefthook, it installs no hook, and prints what to add to yours.
 
 The hook checks the files on disk, not what is staged. It lets the commit through, with a notice, where Loadline is not installed. Git does not run it for a rebase, or for a merge, cherry-pick or revert without conflicts, and a hook is never cloned with a repository. So let CI run `loadline check` too.
 
@@ -242,7 +244,7 @@ The exit code is 0 whether or not a record applies, and 2 as for `check`.
 
 ### Errors, warnings and notes
 
-- `error:` fails the check. A file is over its limit, or cannot be measured. If a file is over its limit only because it is a link to, or imports, another file that has an error, that error names it instead.
+- `error:` fails the check. A file is over its limit, and longer than the [baseline](#files-that-are-too-long-already) allows if it is listed there, or cannot be measured. If a file is over its limit only because it is a link to, or imports, another file that has an error, that error names it instead.
 - `warning:` is probably a mistake that somebody can fix. It fails the check only with `--strict`, which suits CI.
 - `note:` is only information, such as Markdown files over 25,000 tokens that have no limit, except changelogs and release notes. It never fails the check.
 
