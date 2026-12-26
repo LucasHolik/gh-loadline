@@ -102,16 +102,25 @@ Four diffs, each with its own review. What parts 1 to 3 found and nobody needs f
 
 ### Part 4b: what a stranger meets first
 
-**Status**: todo
+**Status**: in progress, attempt 1.
 
 **Goal**: `init` and `import` lead to right records without a script.
 
-**Changes**
+**Changes** (D-049)
 
-- `import --status handled` took 178 edge cases, 74 of which were not. The entries said "Not handled, low priority", and only 2 of them were quoted. At least quote them all, or read them. An import with a status for each entry is the larger answer: do it only if quoting is not enough.
-- `new decision` starts as `open`, and the block does not say that one already made needs `--status accepted`. Changing the block changes AGENTS.md, which must stay below 3,163 tokens.
+- `import --status handled` took 178 edge cases, 74 of which were not. The entries said "Not handled, low priority" in the middle of a line, and only 2 of them were quoted. A sentence that begins with "Not" and a word for a status is now quoted wherever it stands in the text, and no such entry hides behind "and 5 more".
+- The block says how to record a decision that is already made. AGENTS.md here gets the new block from `init`, and the overseer makes room for it.
 
-**Tests**: one for each. **Acceptance criteria**: importing the old log of edge cases (`git show 2472db0:docs/edge_cases.md`) names every entry that says "Not handled" and gets `handled`. The block says how to record a decision already made, and AGENTS.md stays below 3,163 tokens. **Existing tests affected**: to be listed.
+**Tests**: one for each.
+
+**Acceptance criteria**
+
+- `loadline import <the old log> --status handled`, with the log from `git show 2472db0:docs/edge_cases.md`, names every entry that has "Not handled" outside code and gets `handled`.
+- The output for that log can still be read: what says the same is on one line.
+- The command for a decision in the block works when it is pasted, in a repository with the built-in types.
+- The block is not longer than before by more than 60 characters, and AGENTS.md stays below 3,163 tokens.
+
+**Existing tests affected**: those that quote the block or count what is listed.
 
 ### Part 4c: small faults
 
