@@ -37,7 +37,7 @@ Tests with a time bound must leave room for the Intel macOS runner (B-002).
 
 ## Part 4b: `init`
 
-**Status**: in progress on `phase-3-part4b-init`, which has part 4a merged in: attempt 3 of 3. The first review found new errors from files that `init` creates, CLAUDE.local.md that was not looked at, and an order of `import` and `init` that mattered, all fixed. The second found printed steps that go wrong when followed literally: a log that is not named if its IDs are cited elsewhere first, the line for a CLAUDE.md that is a symlink into another folder, a table that both commands have people add, and files to shorten that `init` accepts. It departs from the text below in one point: no CLAUDE.md where Claude Code would then stop reading another AGENTS.md (D-043)
+**Status**: in progress on `phase-3-part4b-init`, which has part 4a merged in: attempt 3 of 3, in review. The first two reviews found new errors from files that `init` creates, CLAUDE.local.md that was not looked at, and printed steps of `init` and `import` that contradicted each other. All are fixed. It departs from the text below in one point: no CLAUDE.md where Claude Code would then stop reading another AGENTS.md (D-043)
 
 **Goal**: one command from nothing to a passing `check`.
 
