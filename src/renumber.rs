@@ -95,7 +95,7 @@ pub fn renumber(
         .collect();
     notes.extend(next.notes);
     notes.extend(mentions.explain_unsearched());
-    notes.extend(found);
+    notes.extend(found.notes);
     Ok(Written {
         output: mentions.describe(id, &next.id, old_path, &new_path),
         notes,

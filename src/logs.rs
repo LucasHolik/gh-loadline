@@ -23,6 +23,7 @@ use crate::repo::{FilePath, ReadError, Repo};
 use crate::text::{excerpt, list_at_most};
 use crate::tokens;
 
+pub use foreign::{Foreign, find as find_foreign};
 use label::with_digits;
 use moved::{Moved, Mover};
 use preview::how_to_give_a_status;
@@ -85,6 +86,10 @@ enum Clash {
     Taken(FilePath),
     /// Its file cannot be created, because of this about its path.
     Blocked(String),
+    /// Its file is there, but is no record.
+    Exists,
+    /// Its file is there, but Git ignores it, so it is no record.
+    Unseen,
     /// Nothing can be created in its folder. This continues a sentence that starts with
     /// the path, and ends with what to do.
     BlockedFolder(String),
@@ -215,7 +220,14 @@ fn work_out(
     let paths: Vec<_> = drafts.iter().map(|own| own.path.as_ref()).collect();
     let ignored = repo.are_ignored(&paths).into_iter().zip(&drafts);
     let ignored = ignored.filter(|(is_ignored, _)| *is_ignored);
-    let ignored = ignored.map(|(_, own)| own.path.clone()).collect();
+    let ignored: Vec<_> = ignored.map(|(_, own)| own.path.clone()).collect();
+    let is_ignored: HashSet<_> = ignored.iter().collect();
+    for own in &mut drafts {
+        // An import wrote it before, or somebody else did.
+        if matches!(own.clash, Some(Clash::Exists)) && is_ignored.contains(&own.path) {
+            own.clash = Some(Clash::Unseen);
+        }
+    }
     split.strays.retain(|own| !taken.contains_key(&*own.id));
     let left_out = records.explain_left_out();
     let gaps = left_out
@@ -313,7 +325,7 @@ fn explain_blocked(repo: &Repo, path: &FilePath) -> Option<Clash> {
     match repo.locate(path) {
         Err(ReadError::Missing) => None,
         Err(error) => Some(Clash::Blocked(error.explain().0)),
-        Ok(_) => Some(Clash::Blocked("it exists already".to_owned())),
+        Ok(_) => Some(Clash::Exists),
     }
 }
 
@@ -412,6 +424,32 @@ fn without_status<'t, 'e>(
     let types = types.iter().zip(lacks);
     let types = types.filter_map(|(own, lacks)| lacks.then_some(own));
     (types.collect(), level)
+}
+
+/// Every listed Markdown file that can be a log, with its text.
+fn documents(repo: &Repo, records: &Records) -> impl Iterator<Item = (FilePath, String)> {
+    let all = repo.files().iter().filter(|own| own.is_markdown());
+    let all = all.filter(|own| !records.is_set_apart(own) && records.ids_in(own).is_none());
+    all.filter_map(|path| {
+        let (real, contents) = repo.locate_and_read(path).ok()?;
+        // One with two names is read once.
+        let is_text = real == *path && !tokens::is_binary(&contents);
+        let text = String::from_utf8(contents).ok().filter(|_| is_text)?;
+        Some((real, text))
+    })
+}
+
+/// The command for a log, which people paste into a shell.
+pub fn import_command(path: &FilePath) -> String {
+    let path = path.to_string();
+    let is_plain = |letter: char| letter.is_alphanumeric() || "-_./".contains(letter);
+    if path.chars().all(is_plain) && !path.starts_with('-') {
+        format!("loadline import {path}")
+    } else if !path.contains(['"', '$', '`', '\\', '!', '%']) && !path.starts_with('-') {
+        format!("loadline import \"{path}\"")
+    } else {
+        format!("loadline import, with the path of {path}")
+    }
 }
 
 /// The files with each ID, whether or not they can be read as records.

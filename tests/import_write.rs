@@ -115,7 +115,9 @@ What to do next:
                     from then on. `git grep --untracked -nF log.md` finds what mentions it, and \
                     `loadline check` names those in records, entry files and Markdown files with \
                     a limit.
-2. Run `loadline check`, and commit the new files.
+2. Run `loadline check`, and commit the new files. They have no `paths`, so `loadline context` \
+                    finds each only for files that cite its ID. For others, add some to its \
+                    frontmatter.
 ";
     assert_eq!(written(&sandbox, &repo, &[]), expected);
     assert_eq!(
@@ -1485,4 +1487,169 @@ fn a_thousand_records_are_no_problem() {
     assert!(text.len() < 5_000, "{text}");
     assert_has(&written(&sandbox, &repo, &[]), &["All 1,000 entries"]);
     assert!(started.elapsed() < Duration::from_secs(60));
+}
+
+/// What an import says about other logs, other prefixes and files that nobody sees.
+mod ways_out {
+    use super::*;
+
+    const CONFIG: &str = "loadline.toml";
+    /// Shaped like the log of a real project.
+    const LOG_OF_BUGS: &str = "# Bug tracker\n\n## Resolved\n\n### BUG-001: Crash at start\n\n\
+                               It crashed.\n\n### BUG-002: Slow list\n\nLike BUG-001.\n\n\
+                               ## Open issues\n\n### BUG-003: Window hangs\n\nIt hangs.\n";
+
+    /// The lines for the config in this message.
+    #[track_caller]
+    fn lines_in(message: &str) -> String {
+        let (_, lines) = message.split_once("run this again:\n\n").unwrap();
+        let lines = lines.trim_end().lines();
+        lines
+            .map(|own| own.trim_start().to_owned() + "\n")
+            .collect()
+    }
+
+    /// Does what the refusal says, and then what everything after it says.
+    #[test]
+    fn the_lines_for_another_prefix_lead_to_a_check_that_passes() {
+        let sandbox = Sandbox::new();
+        let decisions = "# Decisions\n\n## ADR-001: Use Git\n\n**Status**: Accepted\n\nWhy.\n\n\
+                         ## ADR-002: Use make\n\n**Status**: Proposed\n\nWhy.\n";
+        for (log, statuses) in [
+            (LOG_OF_BUGS, ["status: resolved", "status: open"]),
+            (decisions, ["status: accepted", "status: proposed"]),
+        ] {
+            for config in [None, Some("version = 1\n"), Some(TABLE)] {
+                let more = config.map(|own| (CONFIG, own));
+                let more: Vec<_> = more.into_iter().collect();
+                let repo = repo_with(&sandbox, log, &more);
+                let run = import(&sandbox, &repo, &[]);
+                assert_eq!(run.code, Some(2), "{run:?}");
+                let lines = lines_in(&run.stderr);
+                // Without a config, it is the whole file.
+                assert_eq!(lines.starts_with("version = 1\n"), config.is_none());
+                write(
+                    &repo,
+                    CONFIG,
+                    config.unwrap_or_default().to_owned() + &lines,
+                );
+
+                assert_lacks(&import(&sandbox, &repo, &[]).stdout, &["To settle"]);
+                let text = written(&sandbox, &repo, &[]);
+                assert_has(&text, &["1. Look at the records, then delete docs/log.md."]);
+                assert_lacks(&text, &["loadline init"]);
+                let all = snapshot(&repo.join("docs"));
+                for status in statuses {
+                    let has = |own: &Vec<u8>| String::from_utf8_lossy(own).contains(status);
+                    assert!(all.values().any(has), "{status}");
+                }
+                fs::remove_file(repo.join(LOG)).unwrap();
+                let run = check(&sandbox, &repo);
+                assert_eq!((run.code, &*run.stderr), (Some(0), ""), "{run:?}");
+                fs::remove_dir_all(repo).unwrap();
+            }
+        }
+    }
+
+    /// Nothing is wrong with the IDs, so nobody should correct them.
+    #[test]
+    fn the_other_log_with_the_missing_ids_is_named() {
+        let sandbox = Sandbox::new();
+        let log = "## Closed\n\n### D-003. C\n\nReplaces nothing. See D-001 and D-002.\n";
+        let other = "## Closed\n\n### D-001. A\n\nWhy.\n\n### D-002. B\n\nAs in D-001.\n";
+        let more = [
+            (CONFIG, TABLE),
+            ("docs/old log.md", other),
+            // This one only mentions them.
+            ("docs/notes.md", "D-001 is old.\n"),
+        ];
+        let repo = repo_with(&sandbox, log, &more);
+        let run = import(&sandbox, &repo, &["--write"]);
+        assert_eq!((run.code, run.stderr.as_str()), (Some(0), ""), "{run:?}");
+        let expected = "\
+1. Import this log too, which has 2 cited IDs, such as D-001. `loadline check` misses them until \
+                        then. Without `--write`, it only shows what would become of it:\n\n     \
+                        loadline import \"docs/old log.md\"\n\n2. Look at the records";
+        assert_has(&run.stdout, &[expected]);
+        assert_lacks(&run.stdout, &["Correct"]);
+        fs::remove_file(repo.join(LOG)).unwrap();
+        let args = ["import", "docs/old log.md", "--write"];
+        let run = common::run(&mut sandbox.loadline(&repo, &args));
+        assert_eq!((run.code, run.stderr.as_str()), (Some(0), ""), "{run:?}");
+        assert_lacks(&run.stdout, &["Import this log"]);
+        fs::remove_file(repo.join("docs/old log.md")).unwrap();
+        assert_eq!(check(&sandbox, &repo).code, Some(0));
+    }
+
+    /// An ID that no log has is still one to correct.
+    #[test]
+    fn an_id_that_no_log_has_is_one_to_correct() {
+        let sandbox = Sandbox::new();
+        let log = "## Closed\n\n### D-003. C\n\nSee D-404.\n";
+        let more = [(CONFIG, TABLE), ("docs/notes.md", "D-404 is gone.\n")];
+        let repo = repo_with(&sandbox, log, &more);
+        let run = import(&sandbox, &repo, &["--write"]);
+        assert_eq!(run.code, Some(0), "{run:?}");
+        assert_has(&run.stderr, &["D-404"]);
+        assert_lacks(&run.stdout, &["Import this log"]);
+    }
+
+    /// Otherwise the last step would fail.
+    #[test]
+    fn an_error_is_a_step_too() {
+        let sandbox = Sandbox::new();
+        let old = "Correct this, on which `loadline check` failed before already:\n\n     \
+                   error: AGENTS.md:1: the link to gone.md is broken";
+        let both = "Correct each error in the warning, and this, on which `loadline check` failed \
+                    before already:\n\n     error: AGENTS.md:1: the link";
+        for (agents, expected) in [
+            ("See [x](gone.md).\n", old),
+            ("See D-404.\n", "Correct each error in the warning.\n"),
+            ("See [x](gone.md) and D-404.\n", both),
+        ] {
+            let more = [(CONFIG, TABLE), ("AGENTS.md", agents)];
+            let repo = repo_with(&sandbox, "## Closed\n\n### D-003. C\n", &more);
+            let run = import(&sandbox, &repo, &["--write"]);
+            assert_eq!(run.code, Some(0), "{run:?}");
+            assert_eq!(run.stderr.contains("D-404"), agents.contains("D-404"));
+            let expected = format!("\n2. {expected}");
+            assert_has(&run.stdout, &[&expected, "\n3. Run `loadline check`"]);
+            write(&repo, "AGENTS.md", "See D-003.\n");
+            fs::remove_file(repo.join(LOG)).unwrap();
+            assert_eq!(check(&sandbox, &repo).code, Some(0));
+            fs::remove_dir_all(repo).unwrap();
+        }
+    }
+
+    /// The records are there, and only Git hides them. To move them would lead nowhere.
+    #[test]
+    fn a_second_import_of_records_that_git_ignores_says_so() {
+        let sandbox = Sandbox::new();
+        let log = "## Closed\n\n### D-001. A\n\nWhy.\n\n### D-002. B\n\nWhy.\n";
+        let more = [(CONFIG, TABLE), (".gitignore", "docs/decisions\n")];
+        let repo = repo_with(&sandbox, log, &more);
+        let run = import(&sandbox, &repo, &["--write"]);
+        assert_eq!(run.code, Some(0), "{run:?}");
+        assert_has(
+            &run.stdout,
+            &["1. Correct the .gitignore, as the warning says."],
+        );
+
+        let expected = "2 files such as docs/decisions/D-001-a.md are there already, perhaps from \
+                        an earlier import, but Git ignores them.";
+        assert_refused(&sandbox, &repo, &[], &[expected, "Correct the .gitignore"]);
+        for args in [&[][..], &["--write"]] {
+            let run = import(&sandbox, &repo, args);
+            let all = run.stdout + &run.stderr;
+            assert_has(&all, &[expected]);
+            assert_lacks(&all, &["Move"]);
+        }
+        fs::remove_file(repo.join(".gitignore")).unwrap();
+        let run = import(&sandbox, &repo, &["--write"]);
+        assert_has(
+            &run.stdout,
+            &["All 2 entries of docs/log.md are records already"],
+        );
+        assert_eq!(check(&sandbox, &repo).code, Some(0));
+    }
 }

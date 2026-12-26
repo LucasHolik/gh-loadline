@@ -10,7 +10,7 @@ use crate::check::Report;
 use crate::citations::{Citations, ids_in};
 use crate::config::{BASELINE_FILE, Config, FILE as CONFIG_FILE};
 use crate::findings::{Finding, Findings, Kind, Severity};
-use crate::logs;
+use crate::logs::{self, Foreign};
 use crate::records::Records;
 use crate::repo::{FilePath, Repo};
 use crate::text::{count, excerpt, list_at_most, thousands};
@@ -226,11 +226,11 @@ fn explain_logs(logs: &[(&FilePath, Vec<String>)]) -> String {
     };
     let mut text = format!("{start}, and writes nothing without `--write`:\n");
     for (path, ids) in logs.iter().take(MOST_LOGS) {
-        let entries = match ids.len() {
-            1 => "1 entry".to_owned(),
-            number => format!("{} entries", thousands(number)),
-        };
-        text.push_str(&format!("\n     {} ({entries})", import_command(path)));
+        let entries = name_entries(ids.len());
+        text.push_str(&format!(
+            "\n     {} ({entries})",
+            logs::import_command(path)
+        ));
     }
     if logs.len() > MOST_LOGS {
         text.push_str(&format!("\n     and {} more", logs.len() - MOST_LOGS));
@@ -241,15 +241,41 @@ fn explain_logs(logs: &[(&FilePath, Vec<String>)]) -> String {
     text
 }
 
-/// The command for a log, which people paste into a shell.
-fn import_command(path: &FilePath) -> String {
-    let path = path.to_string();
-    let is_plain = |letter: char| letter.is_alphanumeric() || "-_./".contains(letter);
-    if path.chars().all(is_plain) && !path.starts_with('-') {
-        format!("loadline import {path}")
-    } else if !path.contains(['"', '$', '`', '\\', '!', '%']) && !path.starts_with('-') {
-        format!("loadline import \"{path}\"")
-    } else {
-        format!("loadline import, with the path of {path}")
+/// How to import logs whose IDs no type has. That is not needed for `check` to pass, and
+/// comes after the steps, because each may depend on those before it.
+pub fn explain_foreign(foreign: &Foreign, has_table: bool) -> String {
+    let named = list_at_most(MOST_LOGS, &foreign.logs, |(path, entries, first)| {
+        format!("{path} ({}, such as {first})", name_entries(*entries))
+    });
+    let (these, them, each) = match foreign.logs.len() {
+        1 => ("This log has", "it", "it"),
+        _ => ("These logs have", "them", "each"),
+    };
+    let start = format!("{these} IDs that no type of record has: {named}. To turn {them} into");
+    if !has_table {
+        return format!(
+            "{start} records too, run `loadline init` again after these steps. It then has the \
+             lines for {CONFIG_FILE}."
+        );
+    }
+    let commands = foreign.logs.iter().take(MOST_LOGS);
+    let commands = commands.map(|(path, ..)| format!("     {}", logs::import_command(path)));
+    let mut commands = commands.collect::<Vec<_>>().join("\n");
+    if foreign.logs.len() > MOST_LOGS {
+        commands.push_str("\n     and so on");
+    }
+    let lines = foreign.lines.trim_end().replace('\n', "\n     ");
+    let lines = lines.replace("\n     \n", "\n\n");
+    format!(
+        "{start} records too, add these lines at the end of {CONFIG_FILE}:\n\n     {lines}\n\n\
+         Then look at what would become of {each}, which writes nothing without `--write`:\n\n\
+         {commands}"
+    )
+}
+
+fn name_entries(number: usize) -> String {
+    match number {
+        1 => "1 entry".to_owned(),
+        _ => format!("{} entries", thousands(number)),
     }
 }

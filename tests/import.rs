@@ -151,8 +151,10 @@ fn an_entry_without_a_status_is_listed_until_one_is_given() {
     let expected = [
         "edge-case, no status: 1 in docs/edge-cases\n  E-001-a.md",
         "edge-case, open: 1 in docs/edge-cases\n  E-002-b.md",
-        "To settle before it can be split:\n  1 entry has no status, because the headings above do \
-         not name one. Give all of them one with --status, or add a heading such as `## handled` \
+        "To settle before it can be split:\n  1 entry has no status, because the heading \"## Files\" on \
+         line 1 gives none. A heading gives one if it is a status of the type, alone or before a \
+         word such as `bugs`, with at most a number or a date in brackets after it. Give all of \
+         them one with --status, or add a heading such as `## handled` \
          above those of the type `edge-case`. The type has `open`, `handled`, `accepted`, \
          `withdrawn`.\n",
     ];
@@ -365,7 +367,7 @@ fn what_looks_like_an_entry_comes_before_the_other_lines() {
     let found = preview(log, &[], &[]);
     let expected = "
 Like entries, but not split:
-  lines 6-8: `D-12` is not an ID, which is `D-` and 3 or more digits: ### D-12. Short
+  lines 6-8: `D-12` is not an ID, which is `D-` and 3 or more digits, such as `D-012`: ### D-12. Short
 
 IDs that have no entry in this log. If one should, start a heading with it, or an item outside other entries:
   line 13: D-002, in the text of D-001
@@ -480,8 +482,10 @@ The headings of the log and its sections, and what separates entries, are in no 
                 (lines 1, 3).
 ";
     // The heading above no longer counts, so this may be why there is no status.
-    let hint = "2 entries have no status, because the headings above do not name one. The text on \
-                lines 7-8 counts as a heading above D-002, because of line 9. If it is none, a blank \
+    let hint = "2 entries have no status, because these headings give none: \"# make install\" on \
+                line 14, \"## Storage\" on line 16. A heading gives one if it is a status of the \
+                type, alone or before a word such as `bugs`, with at most a number or a date in \
+                brackets after it. The text on lines 7-8 counts as a heading above D-002, because of line 9. If it is none, a blank \
                 line above line 9 makes it text again. Give all of them one";
     for eol in ["\n", "\r\n"] {
         let found = preview(&log.replace('\n', eol), &[], &[]);
@@ -525,7 +529,14 @@ fn an_underlined_heading_of_the_log_is_no_text() {
     // It is not to blame for an entry that is not below it.
     let log = "We chose\nthis.\n===\n\n## Open\n\n### D-001. A\n\n# More\n\n### D-002. B\n";
     let found = preview(log, &[], &[]);
-    assert_has(&found, &["1 entry has no status", "do not name one. Give"]);
+    assert_has(
+        &found,
+        &[
+            "1 entry has no status",
+            "\"# More\" on line 9 gives none",
+            "after it. Give",
+        ],
+    );
     assert_lacks(&found, &["counts as a heading"]);
 }
 
@@ -848,4 +859,165 @@ fn the_help_shows_what_an_entry_is_and_how_to_write() {
         "Exit codes: 0",
     ];
     assert_has(&run.stdout, &expected);
+}
+
+/// What an entry says about its own status, which may contradict everything else.
+mod own_status {
+    use super::*;
+
+    #[test]
+    fn a_line_of_the_entry_decides_before_headings_and_the_option() {
+        for line in [
+            "Status: Superseded",
+            "**Status**: superseded",
+            "- **Status:** Superseded.",
+            "**Status: superseded**",
+        ] {
+            for eol in ["\n", "\r\n"] {
+                let log = format!(
+                    "## Closed\n\n### D-001. A\n\n{line}\n\nWhy.\n\n### D-002. B\n\nWhy.\n\n\
+                     ## Notes\n\n### D-003. C\n\n{line}\n"
+                );
+                let found = preview(&log.replace('\n', eol), &[], &["--status", "withdrawn"]);
+                let expected = [
+                    "decision, accepted: 1 in docs/decisions\n  D-002-b.md: B (",
+                    "decision, superseded: 2 in docs/decisions\n  D-001-a.md: A (",
+                    "\n  D-003-c.md: C (",
+                ];
+                assert_has(&found, &expected);
+                assert_lacks(&found, &["says", "withdrawn: "]);
+            }
+        }
+    }
+
+    /// Each of these counts only where a date would, and a status that is not certain is worse
+    /// than none. So nothing decides, but everything is named.
+    #[test]
+    fn what_does_not_decide_is_named() {
+        for (title, text, says) in [
+            ("A", "Status: Tentative", "says \"Tentative\""),
+            (
+                "A",
+                "Status: superseded by D-002",
+                "says \"superseded by D-002\"",
+            ),
+            ("A", "- x\n  - Status: open", "says \"open\""),
+            ("A", "Status: open\n\nStatus: withdrawn", "says \"open\""),
+            ("A", "| Status | open |\n| --- | --- |", "says \"open\""),
+            ("A [proposed]", "x", "says \"proposed\""),
+            ("A is still OPEN", "x", "says \"OPEN\""),
+        ] {
+            for (heading, args) in [
+                ("## Accepted", &[][..]),
+                ("## Notes", &["--status", "accepted"][..]),
+            ] {
+                let log = format!("{heading}\n\n### D-001. {title}\n\n{text}\n");
+                let found = preview(&log, &[], args);
+                let more = "These say something else about their own status.";
+                assert_has(&found, &["decision, accepted: 1 in", says, more]);
+            }
+            let log = format!("## Notes\n\n### D-001. {title}\n\n{text}\n");
+            let found = preview(&log, &[], &[]);
+            assert_has(&found, &["decision, no status: 1 in", says]);
+        }
+    }
+
+    #[test]
+    fn what_agrees_or_is_an_example_is_not_named() {
+        for (title, text) in [
+            ("A [accepted]", "Status: Accepted"),
+            ("A", "```\nStatus: open\n```"),
+            ("A", "<!-- Status: open -->"),
+            ("Keep `OPEN` as it is", "Files stay open."),
+        ] {
+            let log = format!("## Accepted\n\n### D-001. {title}\n\n{text}\n");
+            let found = preview(&log, &[], &[]);
+            assert_has(&found, &["decision, accepted: 1 in"]);
+            assert_lacks(&found, &["says", "something else"]);
+        }
+    }
+
+    /// Nothing may be left out, or somebody would take the list for all there is.
+    #[test]
+    fn many_that_say_the_same_are_all_named() {
+        let mut log = "## Notes\n".to_owned();
+        for index in 1..=60 {
+            let _ = write!(log, "\n### D-{index:03}. A\n\nStatus: Tentative\n");
+        }
+        let found = preview(&log, &[], &["--status", "accepted"]);
+        for index in 1..=60 {
+            let id = format!("D-{index:03}");
+            assert!(found.matches(&id).count() > 1, "{id} is not in {found}");
+        }
+    }
+
+    #[test]
+    fn a_heading_may_have_a_noun_a_number_or_a_date() {
+        for (heading, status) in [
+            ("Fixed bugs", "fixed"),
+            ("Open issues", "open"),
+            ("Fixed (2026)", "fixed"),
+            ("Fixed bugs (2026-01-07)", "fixed"),
+            ("OPEN (3)", "open"),
+        ] {
+            let found = preview(&format!("## {heading}\n### B-001. A\n"), &[], &[]);
+            assert_has(&found, &[&format!("bug, {status}: 1 in docs/bugs")]);
+            assert_lacks(&found, &["To settle"]);
+        }
+    }
+
+    /// The nearest heading may take back what one above it says.
+    #[test]
+    fn any_other_heading_gives_none_and_is_quoted() {
+        for heading in [
+            "Fixed in part",
+            "Fixed (mostly)",
+            "Not fixed",
+            "Fixed bugs and ideas",
+            "Fixed bug reports",
+            "Bugs",
+        ] {
+            let found = preview(&format!("# Log\n\n## {heading}\n### B-001. A\n"), &[], &[]);
+            let expected = format!(
+                "1 entry has no status, because the heading \"## {heading}\" on line 3 gives none. \
+                 A heading gives one if it is a status of the type, alone or before a word such as \
+                 `bugs`"
+            );
+            assert_has(&found, &["bug, no status: 1 in", &expected]);
+        }
+    }
+}
+
+/// An ID needs three digits, so nothing in the config helps with these.
+#[test]
+fn an_id_with_too_few_digits_has_a_way_out() {
+    let sandbox = Sandbox::new();
+    let log = "# Known issues\n\n## Open\n\n### KI-1: Crash\n\n### KI-2: Hang\n";
+    let repo = repo_with(&sandbox, log, &[]);
+    let expected = [
+        "Line 5 starts with KI-1, but an ID has 3 or more digits.",
+        "write them as `KI-001` in the log and wherever something cites them",
+    ];
+    assert_failure(&import(&sandbox, &repo, &["log.md"]), &expected);
+    // Then it is like any other.
+    write(&repo, "log.md", log.replace("KI-", "KI-00"));
+    let run = import(&sandbox, &repo, &["log.md"]);
+    assert_failure(&run, &["prefix = \"KI\"\n"]);
+}
+
+/// Neither a standard nor a ticket is an entry of anybody.
+#[test]
+fn no_type_is_offered_for_what_only_looks_like_an_id() {
+    let sandbox = Sandbox::new();
+    let repo = repo_with(&sandbox, "", &[]);
+    for log in [
+        "We do JIRA-123 first, as in RFC-2119.\n",
+        "### CVE-2026-1234 is fixed\n",
+        "### UTF-8 everywhere\n",
+    ] {
+        write(&repo, "log.md", log);
+        let run = import(&sandbox, &repo, &["log.md"]);
+        assert_eq!(run.code, Some(2), "{run:?}");
+        assert_lacks(&run.stderr, &["prefix = "]);
+    }
 }

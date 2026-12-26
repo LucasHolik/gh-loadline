@@ -4,14 +4,15 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write;
 
+use super::documents;
 use super::split::Split;
 use super::status::{self, WORDS};
+use crate::check::is_changelog;
 use crate::citations::ids_in;
 use crate::config::{Config, FILE as CONFIG_FILE, Group, RecordType, default_types};
 use crate::findings::{Finding, Severity};
 use crate::records::{FEWEST_DIGITS, Records};
 use crate::repo::{FilePath, Repo};
-use crate::tokens;
 
 /// The fewest entries that make a document a log of its own.
 const FEWEST_ENTRIES: usize = 3;
@@ -20,6 +21,9 @@ const FEWEST_ENTRIES: usize = 3;
 const MOST_NUMBERS: usize = 10;
 /// The lowest number of a log is at most this.
 const HIGHEST_START: usize = 10;
+/// How many prefixes are tried at once, because each takes a look at every record. Once the
+/// first ones have a type, the next run finds the others.
+const MOST_PREFIXES: usize = 10;
 /// How many names for a type are tried.
 const MOST_NAMES: usize = 5;
 
@@ -44,71 +48,119 @@ struct Source<'t> {
     text: &'t str,
 }
 
+/// A document that may be a log.
+struct Candidate {
+    path: FilePath,
+    text: String,
+    /// The IDs that its headings start with, by prefix.
+    ids: BTreeMap<String, Ids>,
+}
+
+/// IDs with one prefix.
+#[derive(Default)]
+struct Ids {
+    first: String,
+    numbers: BTreeSet<usize>,
+}
+
 /// Finds logs with IDs of their own in all documents. Only those are named that are clearly
-/// logs of decisions, bugs and the like: several headings with numbers from the start on,
-/// and a prefix or a file name that says what they are. IDs that mean something else in
-/// another log are left out, because a citation could mean either.
+/// logs of decisions, bugs and the like: they are mostly entries with a heading, with
+/// numbers from the start on, and a prefix or a file name that says what they are. A log is
+/// left out if any of its IDs means something else in another one, because a citation could
+/// mean either.
 pub fn find(repo: &Repo, config: &Config, records: &Records) -> Option<Foreign> {
-    let known: HashSet<&str> = config
-        .record_types()
-        .iter()
-        .map(|own| own.prefix.as_str())
-        .collect();
-    // The text and the numbers of each log, by prefix.
-    let mut found: BTreeMap<String, Vec<(FilePath, String, BTreeSet<usize>)>> = BTreeMap::new();
+    let types = config.record_types().iter();
+    let known: HashSet<&str> = types.map(|own| own.prefix.as_str()).collect();
+    let mut logs: Vec<Candidate> = Vec::new();
     for (path, text) in documents(repo, records) {
-        for (prefix, numbers) in headings(&text) {
-            let is_log = numbers.len() >= FEWEST_ENTRIES && !known.contains(prefix);
-            if is_log && is_known_kind(prefix, &path) {
-                let own = found.entry(prefix.to_owned()).or_default();
-                own.push((path.clone(), text.clone(), numbers));
-            }
+        let mut ids = headings(&text);
+        ids.retain(|own, ids| ids.numbers.len() >= FEWEST_ENTRIES && !known.contains(&**own));
+        let is_clear = !ids.is_empty() && ids.keys().all(|own| is_known_kind(own, &path));
+        let own = Candidate { path, text, ids };
+        if is_clear && own.is_mostly_entries() {
+            logs.push(own);
         }
     }
-    found.retain(|_, logs| {
-        let all: BTreeSet<usize> = logs.iter().flat_map(|(.., own)| own).copied().collect();
-        let entries: usize = logs.iter().map(|(.., own)| own.len()).sum();
-        let (first, last) = (all.first().copied(), all.last().copied());
-        entries == all.len()
-            && first.is_some_and(|own| own <= HIGHEST_START)
-            && last.is_some_and(|own| own <= entries.saturating_mul(MOST_NUMBERS))
-    });
+    let mut by_prefix: BTreeMap<&str, Vec<&BTreeSet<usize>>> = BTreeMap::new();
+    for (prefix, ids) in logs.iter().flat_map(|own| &own.ids) {
+        by_prefix.entry(prefix).or_default().push(&ids.numbers);
+    }
+    by_prefix.retain(|_, logs| !is_one_series(logs));
+    let unclear: HashSet<String> = by_prefix.into_keys().map(str::to_owned).collect();
+    logs.retain(|own| own.ids.keys().all(|own| !unclear.contains(own)));
 
     let mut types = Types::new(repo, config, records)?;
-    let mut logs = Vec::new();
-    for (prefix, own) in &found {
-        let sources = own.iter().map(|(path, text, _)| Source { path, text });
+    let prefixes: BTreeSet<&String> = logs.iter().flat_map(|own| own.ids.keys()).collect();
+    let mut added = HashSet::new();
+    for prefix in prefixes.into_iter().take(MOST_PREFIXES) {
+        let own: Vec<_> = logs
+            .iter()
+            .filter(|own| own.ids.contains_key(prefix))
+            .collect();
+        let sources = own.iter().map(|own| Source {
+            path: &own.path,
+            text: &own.text,
+        });
         let sources: Vec<_> = sources.collect();
-        let is_accepted = |types: &Types| {
-            own.iter().all(|(path, text, numbers)| {
-                let log = super::work_out(
-                    &types.repo,
-                    &types.config,
-                    &types.records,
-                    path.clone(),
-                    text.clone(),
-                    None,
-                );
-                log.is_ok_and(|log| {
-                    let ids = log.drafts.iter().map(|own| &own.entry.id);
-                    let ids = ids.filter(|own| own.split('-').next() == Some(prefix));
-                    let is_clear = log.drafts.iter().all(|own| own.clash.is_none());
-                    is_clear && log.split.underlined.is_empty() && ids.count() == numbers.len()
-                })
-            })
-        };
+        let is_accepted = |types: &Types| own.iter().all(|own| own.is_accepted(prefix, types));
         if types.add(prefix, &sources, is_accepted) {
-            for (path, text, numbers) in own {
-                let ids = ids_in(text, &HashSet::from([prefix.clone()])).next();
-                let first = ids.map_or(String::new(), |(_, own)| own.to_owned());
-                logs.push((path.clone(), numbers.len(), first));
-            }
+            added.insert(prefix);
         }
     }
+    let logs = logs
+        .iter()
+        .filter(|own| own.ids.keys().all(|own| added.contains(own)));
+    let logs = logs.filter_map(|own| {
+        let most = own.ids.values().max_by_key(|own| own.numbers.len())?;
+        let number = own.ids.values().map(|own| own.numbers.len()).sum();
+        Some((own.path.clone(), number, most.first.clone()))
+    });
+    let logs: Vec<_> = logs.collect();
     (!logs.is_empty()).then_some(Foreign {
         lines: types.lines,
         logs,
     })
+}
+
+/// Whether the numbers in some logs are all different, start low and leave no large gaps.
+fn is_one_series(logs: &[&BTreeSet<usize>]) -> bool {
+    let all: BTreeSet<usize> = logs.iter().flat_map(|own| own.iter().copied()).collect();
+    let entries: usize = logs.iter().map(|own| own.len()).sum();
+    entries == all.len()
+        && all.first().is_some_and(|own| *own <= HIGHEST_START)
+        && all.last().is_some_and(|own| *own <= entries * MOST_NUMBERS)
+}
+
+impl Candidate {
+    /// Whether at least half of it is in entries. Otherwise it is a document that has some.
+    fn is_mostly_entries(&self) -> bool {
+        let types: Vec<_> = self.ids.keys().map(|own| without_statuses(own)).collect();
+        let entries = Split::new(&self.text, &types).entries;
+        let size: usize = entries.iter().map(|own| own.range.len()).sum();
+        size * 2 >= self.text.len()
+    }
+
+    /// Whether `import` takes every entry with this prefix, if it gets a status.
+    fn is_accepted(&self, prefix: &str, types: &Types) -> bool {
+        let (path, text) = (self.path.clone(), self.text.clone());
+        let log = super::work_out(&types.repo, &types.config, &types.records, path, text, None);
+        log.is_ok_and(|log| {
+            let ids = log.drafts.iter().map(|own| own.entry.id.split('-').next());
+            let number = ids.filter(|own| *own == Some(prefix)).count();
+            let is_free = log.drafts.iter().all(|own| own.clash.is_none());
+            is_free && log.split.underlined.is_empty() && number == self.ids[prefix].numbers.len()
+        })
+    }
+}
+
+/// A type that has no status, so that nothing gives any entry one.
+fn without_statuses(prefix: &str) -> RecordType {
+    RecordType {
+        name: prefix.to_owned(),
+        prefix: prefix.to_owned(),
+        folder: String::new(),
+        statuses: Vec::new(),
+    }
 }
 
 /// The lines to add to the config for the entries of one log with these prefixes. None if
@@ -235,13 +287,7 @@ impl Types {
         pattern: &Pattern,
         logs: &[Source],
     ) -> Vec<(Group, String)> {
-        // One that has no status, so that nothing gives any entry one.
-        let own_type = RecordType {
-            name: prefix.to_owned(),
-            prefix: prefix.to_owned(),
-            folder: String::new(),
-            statuses: Vec::new(),
-        };
+        let own_type = without_statuses(prefix);
         let mut types = default_types();
         types.push(own_type.clone());
         let nouns = status::nouns(&types);
@@ -346,13 +392,8 @@ fn kind_of_file(path: &FilePath) -> Option<&'static str> {
 }
 
 fn is_known_kind(prefix: &str, path: &FilePath) -> bool {
-    let name = path.as_ref().file_stem().unwrap_or_default();
-    let name = name.to_string_lossy().to_lowercase();
-    // These list what was done, by the IDs of something else.
-    let is_history = ["changelog", "changes", "history", "release", "news"]
-        .iter()
-        .any(|own| name.contains(own));
-    !is_history && (kind_of(prefix).is_some() || kind_of_file(path).is_some())
+    // A changelog lists what was done, by the IDs of something else.
+    !is_changelog(path) && (kind_of(prefix).is_some() || kind_of_file(path).is_some())
 }
 
 /// Adds the lists of statuses that a type needs: all of them, or only those that are not
@@ -381,23 +422,10 @@ fn errors(records: &Records) -> usize {
     records.findings().iter().filter(is_error).count()
 }
 
-/// Every listed Markdown file that can be a log, with its text.
-fn documents(repo: &Repo, records: &Records) -> impl Iterator<Item = (FilePath, String)> {
-    let all = repo.files().iter().filter(|own| own.is_markdown());
-    let all = all.filter(|own| !records.is_set_apart(own) && records.ids_in(own).is_none());
-    all.filter_map(|path| {
-        let (real, contents) = repo.locate_and_read(path).ok()?;
-        // One with two names is read once.
-        let is_text = real == *path && !tokens::is_binary(&contents);
-        let text = String::from_utf8(contents).ok().filter(|_| is_text)?;
-        Some((real, text))
-    })
-}
-
-/// The numbers of the IDs that headings start with, by their prefixes. This is quick, and
-/// may find some in code.
-fn headings(text: &str) -> BTreeMap<&str, BTreeSet<usize>> {
-    let mut found: BTreeMap<&str, BTreeSet<usize>> = BTreeMap::new();
+/// The IDs that headings start with, by their prefixes. This is quick, and may find some in
+/// code.
+fn headings(text: &str) -> BTreeMap<String, Ids> {
+    let mut found: BTreeMap<String, Ids> = BTreeMap::new();
     for line in text.lines().filter(|own| own.starts_with('#')) {
         let own = line.trim_start_matches(|own: char| own.is_ascii_punctuation() || own == ' ');
         let Some((prefix, after)) = own.split_once('-') else {
@@ -405,15 +433,18 @@ fn headings(text: &str) -> BTreeMap<&str, BTreeSet<usize>> {
         };
         let end = after.find(|own: char| !own.is_ascii_digit());
         let digits = &after[..end.unwrap_or(after.len())];
+        let is_letter = |own: u8| own.is_ascii_uppercase() || own.is_ascii_digit();
         let is_prefix = prefix.starts_with(|own: char| own.is_ascii_uppercase())
-            && prefix
-                .bytes()
-                .all(|own| own.is_ascii_uppercase() || own.is_ascii_digit());
+            && prefix.bytes().all(is_letter);
         if is_prefix
             && digits.len() >= FEWEST_DIGITS
             && let Ok(number) = digits.parse()
         {
-            found.entry(prefix).or_default().insert(number);
+            let ids = found.entry(prefix.to_owned()).or_default();
+            if ids.numbers.is_empty() {
+                ids.first = format!("{prefix}-{digits}");
+            }
+            ids.numbers.insert(number);
         }
     }
     found

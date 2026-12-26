@@ -98,7 +98,9 @@ pub fn nouns(types: &[RecordType]) -> Vec<String> {
 /// is `wontfix`, and `✅ Fixed` is `fixed`. With a question mark or anything else that may
 /// change what it says, they are not.
 pub fn is_same(status: &str, words: &str) -> bool {
-    words.trim().to_lowercase() == status.to_lowercase()
+    let words = words.trim();
+    let words = words.strip_suffix('.').unwrap_or(words);
+    words.to_lowercase() == status.to_lowercase()
         || letters(words).is_some_and(|own| letters(status).is_some_and(|status| own == status))
 }
 

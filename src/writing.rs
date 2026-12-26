@@ -23,6 +23,14 @@ pub struct Written {
     pub is_changed: bool,
 }
 
+/// What there is to say once records are written.
+pub struct Outcome {
+    /// Lines for stderr that are safe to print.
+    pub notes: Vec<String>,
+    /// What `check` finds now, unless nobody can look.
+    pub after: Option<Report>,
+}
+
 /// A record as it will be once it is written.
 pub struct Target<'a> {
     pub id: &'a str,
@@ -46,7 +54,7 @@ pub fn read(repo: &Repo, path: &FilePath) -> Result<Vec<u8>, String> {
     })
 }
 
-/// Makes all of these changes or none, and returns notes about what is wrong now
+/// Makes all of these changes or none, with notes about what is wrong now
 /// that was not before: anything new that `check` finds, records that Git ignores,
 /// and other files with the same IDs, which somebody else may have written at the
 /// same moment. The error is safe to print.
@@ -60,7 +68,7 @@ pub fn write(
     targets: &[Target],
     changes: &[Change],
     is_known: impl Fn(&Finding) -> bool,
-) -> Result<Vec<String>, String> {
+) -> Result<Outcome, String> {
     repo.write(changes)?;
 
     // The records are written, so from here on nothing may be an error.
@@ -71,7 +79,10 @@ pub fn write(
                 [only] => format!("{} was", only.path),
                 _ => format!("{} were", count(targets.len(), "record")),
             };
-            return Ok(vec![cannot_look_again(written, &error)]);
+            return Ok(Outcome {
+                notes: vec![cannot_look_again(written, &error)],
+                after: None,
+            });
         }
     };
     let records = Records::load(&repo, &config);
@@ -97,7 +108,10 @@ pub fn write(
     if !is_empty {
         notes.push(explain_new(&found));
     }
-    Ok(notes)
+    Ok(Outcome {
+        notes,
+        after: Some(after),
+    })
 }
 
 /// Looks at the repository again after a file that is no record was written, and

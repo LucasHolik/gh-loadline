@@ -15,6 +15,7 @@ use std::path::Path;
 use crate::check::{self, Report};
 use crate::config::{self, BASELINE_FILE, Baseline, Config, FILE as CONFIG_FILE, Growth};
 use crate::findings::{Finding, Findings, Kind, Severity};
+use crate::logs;
 use crate::measure::{self, Measured};
 use crate::records::Records;
 use crate::repo::{Change, FilePath, ReadError, Repo};
@@ -64,6 +65,8 @@ struct Notes {
     edited: Vec<FilePath>,
     /// Whether steps have them edit others too, whichever they are.
     has_corrections: bool,
+    /// Logs that could become records too, and how.
+    foreign: Option<String>,
 }
 
 /// Works out what `init` does here, and writes nothing. The error is safe to print, and is
@@ -144,6 +147,9 @@ pub fn plan(repo: &Repo, config: &Config, records: &Records) -> Result<Setup, St
         notes.steps.extend(table::steps(&after, &unknown)?);
     }
     notes.has_corrections = notes.steps.len() > steps;
+    let foreign = logs::find_foreign(&after.repo, &after.config, &after.records);
+    let has_table = after.config.record_limit().is_some();
+    notes.foreign = foreign.map(|own| table::explain_foreign(&own, has_table));
     let output = describe(repo, &files, notes);
     Ok(Setup {
         files,
@@ -553,7 +559,9 @@ fn describe(repo: &Repo, files: &[NewFile], notes: Notes) -> String {
         mut steps,
         edited,
         has_corrections,
+        foreign,
     } = notes;
+    let foreign = foreign.map_or(String::new(), |own| format!("\n\n{own}"));
     let mut text = if files.is_empty() {
         "Loadline is set up here already, and there was nothing to write.".to_owned()
     } else {
@@ -563,7 +571,7 @@ fn describe(repo: &Repo, files: &[NewFile], notes: Notes) -> String {
         let _ = write!(text, "\n- {own}");
     }
     if files.is_empty() && steps.is_empty() {
-        return text;
+        return text + &foreign;
     }
     let to_commit = name_files(files.iter().map(|own| &own.path).chain(&edited));
     steps.push(match (to_commit.as_str(), has_corrections) {
@@ -582,6 +590,7 @@ fn describe(repo: &Repo, files: &[NewFile], notes: Notes) -> String {
     for (index, step) in steps.iter().enumerate() {
         let _ = write!(text, "\n{}. {step}", index + 1);
     }
+    text.push_str(&foreign);
     if !files.is_empty() {
         text.push_str(
             "\n\nIf you use Loadline as an extension of gh, this makes `git loadline` a shorter \

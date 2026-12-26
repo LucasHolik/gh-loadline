@@ -1866,10 +1866,13 @@ mod links {
     }
 }
 
-/// Two runs at the same moment leave what one alone does.
+/// Several runs at the same moment leave what one alone does.
 #[test]
 fn runs_at_the_same_moment_do_no_harm() {
     let sandbox = Sandbox::new();
+    let alone = sandbox.repo("alone");
+    write(&alone, AGENTS, "Ours.\n");
+    set_up(&sandbox, &alone);
     let repo = repo_with(&sandbox, &[(AGENTS, "Ours.\n")]);
     std::thread::scope(|scope| {
         let runs: Vec<_> = (0..4)
@@ -1878,8 +1881,11 @@ fn runs_at_the_same_moment_do_no_harm() {
         let runs: Vec<_> = runs.into_iter().map(|own| own.join().unwrap()).collect();
         assert!(runs.iter().any(|own| own.code == Some(0)), "{runs:?}");
         for own in runs.iter().filter(|own| own.code != Some(0)) {
-            // Its files have fixed names, and no titles.
-            assert_failure(own, &["ry again"]);
+            // Most are told to try again. But one may read a file that another has created
+            // and not filled yet (E-153), and then it says what an empty file lacks. Either
+            // way it stops before it writes, which the comparison below shows.
+            assert_failure(own, &[]);
+            // The files have fixed names, and no titles.
             assert_lacks(&own.stderr, &["title"]);
         }
     });
@@ -1887,7 +1893,127 @@ fn runs_at_the_same_moment_do_no_harm() {
     assert_eq!(agents.matches(END).count(), 1);
     init(&sandbox, &repo, &[]);
     assert_eq!(read(&repo, AGENTS), agents);
-    assert_eq!(snapshot(&repo).len(), 4);
+    let files = |repo: &Path| -> Vec<_> {
+        let all = snapshot(repo).into_iter();
+        all.map(|(path, own)| (path.strip_prefix(repo).unwrap().to_owned(), own))
+            .collect()
+    };
+    assert_eq!(files(&repo), files(&alone));
     assert_ok(&init(&sandbox, &repo, &[]), NOTHING);
     assert_passes(&sandbox, &repo);
+}
+
+/// Logs with IDs that no type of record has.
+mod foreign_logs {
+    use super::*;
+
+    const NAMED: &str = "IDs that no type of record has";
+
+    /// Entries with these numbers, each with a heading.
+    fn log(prefix: &str, numbers: &[usize]) -> String {
+        let entry = |own: &usize| format!("### {prefix}-{own:03}: Title\n\nSome text.\n\n");
+        let entries: String = numbers.iter().map(entry).collect();
+        format!("# Log\n\n## Open\n\n{entries}")
+    }
+
+    /// What `init` says about such logs, if it says anything.
+    fn named(sandbox: &Sandbox, files: &[(&str, &str)]) -> Option<String> {
+        let repo = repo_with(sandbox, files);
+        let run = init(sandbox, &repo, &["--dry-run"]);
+        assert_eq!((run.code, run.stderr.as_str()), (Some(0), ""), "{run:?}");
+        fs::remove_dir_all(repo).unwrap();
+        let start = run.stdout.find(NAMED)?;
+        Some(run.stdout[start..].to_owned())
+    }
+
+    /// The lines and the commands do what they are for, in any order that people do it, and
+    /// a second run says the same.
+    #[test]
+    fn they_are_named_with_a_way_to_import_them() {
+        let sandbox = Sandbox::new();
+        let bugs = log("BUG", &[1, 2, 3]);
+        let old_bugs = log("BUG", &[6, 5, 4]);
+        let choices = log("ADR", &[1, 2, 3, 5]).replace("## Open", "## Accepted");
+        let files = [
+            ("docs/bugs.md", bugs.as_str()),
+            ("docs/old bugs.md", old_bugs.as_str()),
+            ("DECISIONS.md", choices.as_str()),
+        ];
+        let repo = repo_with(&sandbox, &files);
+        let text = set_up(&sandbox, &repo);
+        let expected = "These logs have IDs that no type of record has: DECISIONS.md (4 entries, \
+                        such as ADR-001), docs/bugs.md (3 entries, such as BUG-001), docs/old \
+                        bugs.md (3 entries, such as BUG-006).";
+        let commands = "without `--write`:\n\n     loadline import DECISIONS.md\n     loadline \
+                        import docs/bugs.md\n     loadline import \"docs/old bugs.md\"\n";
+        assert_has(&text, &[expected, commands]);
+        let again = set_up(&sandbox, &repo);
+        assert_has(&again, &[NOTHING, expected]);
+        assert_passes(&sandbox, &repo);
+
+        let (_, lines) = text.split_once("at the end of loadline.toml:\n\n").unwrap();
+        let (lines, _) = lines.split_once("\n\nThen look").unwrap();
+        let lines = lines.lines().map(|own| own.trim_start().to_owned() + "\n");
+        let lines: String = lines.collect();
+        write(&repo, CONFIG, read(&repo, CONFIG) + "\n" + &lines);
+        assert_passes(&sandbox, &repo);
+        for (name, _) in files {
+            let run = run(&mut sandbox.loadline(&repo, &["import", name, "--write"]));
+            assert_eq!((run.code, run.stderr.as_str()), (Some(0), ""), "{run:?}");
+            fs::remove_file(repo.join(name)).unwrap();
+        }
+        assert_passes(&sandbox, &repo);
+        assert_eq!(set_up(&sandbox, &repo), format!("{NOTHING}\n"));
+    }
+
+    /// A type for them would turn on `check` for records before that can pass.
+    #[test]
+    fn they_wait_until_check_looks_at_records() {
+        let sandbox = Sandbox::new();
+        let bugs = log("BUG", &[1, 2, 3]);
+        let files = [
+            (AGENTS, "See D-001.\n"),
+            ("docs/decisions.md", "## Closed\n### D-001. A\n"),
+            ("docs/bugs.md", bugs.as_str()),
+        ];
+        let text = named(&sandbox, &files).unwrap();
+        assert_has(&text, &["run `loadline init` again after these steps"]);
+        assert_lacks(&text, &["prefix = "]);
+    }
+
+    /// To name what is no log would be worse than to leave one out.
+    #[test]
+    fn what_is_no_clear_log_is_not_named() {
+        let sandbox = Sandbox::new();
+        let bugs = log("BUG", &[1, 2, 3]);
+        let long = format!("{bugs}\n## Notes\n\n{}", "Other text. ".repeat(100));
+        let text = "# Notes\n\nDo JIRA-123, JIRA-124 and JIRA-125, as in RFC-2119 and UTF-8.\n";
+        let short = bugs.replace("-00", "-");
+        for (name, text) in [
+            ("docs/notes.md", text.to_owned()),
+            ("CHANGELOG.md", bugs.clone()),
+            ("docs/releases/v1.md", bugs.clone()),
+            ("docs/work.md", log("JIRA", &[1, 2, 3])),
+            ("docs/standards.md", log("RFC", &[2119, 8174, 9110])),
+            ("docs/encodings.md", log("UTF", &[8, 16, 32])),
+            ("docs/requirements.md", log("FR", &[1, 2, 3])),
+            // Too few, too far apart, not from the start, and with too few digits.
+            ("docs/bugs.md", log("BUG", &[1, 2])),
+            ("docs/bugs.md", log("BUG", &[1, 200, 900])),
+            ("docs/bugs.md", log("BUG", &[1201, 1202, 1203])),
+            ("docs/bugs.md", short),
+            // An ID twice, a document that has some entries, and examples.
+            ("docs/bugs.md", log("BUG", &[1, 2, 3, 3])),
+            ("docs/bugs.md", long),
+            ("docs/bugs.md", format!("```\n{bugs}```\n")),
+        ] {
+            let found = named(&sandbox, &[(name, &text)]);
+            assert_eq!(found, None, "{name}: {text}");
+        }
+        // The same IDs for different things in two files.
+        let other = log("BUG", &[3, 4, 5]);
+        let files = [("a/bugs.md", bugs.as_str()), ("b/bugs.md", &other)];
+        assert_eq!(named(&sandbox, &files), None);
+        assert!(named(&sandbox, &files[..1]).is_some());
+    }
 }

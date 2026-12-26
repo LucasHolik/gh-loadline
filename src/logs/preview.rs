@@ -1,6 +1,6 @@
 //! Describes to a person which records a log would become, and what would be left.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 use super::label::TitleKind;
@@ -22,8 +22,8 @@ const MOST_CORRECTIONS: usize = 30;
 const MOST_HEADINGS: usize = 5;
 /// The most different things that entries say about their status that are shown, and the
 /// most IDs for each. Nothing else names them once the records are written.
-const MOST_SAID: usize = 30;
-const MOST_SAYING: usize = 100;
+const MOST_SAID: usize = 100;
+const MOST_SAYING: usize = 200;
 
 /// Says how all entries without a status can get one, given their types and the deepest
 /// level at which a heading can do that for all of them.
@@ -210,6 +210,7 @@ impl Log {
         }
         // One thing that is wrong with a folder keeps all records out of it.
         let mut folders: Vec<(&str, Vec<&Draft>)> = Vec::new();
+        let mut unseen = Vec::new();
         for draft in &self.drafts {
             let Some(clash) = &draft.clash else {
                 continue;
@@ -235,6 +236,15 @@ impl Log {
                      first.",
                     draft.path
                 ),
+                Clash::Exists => format!(
+                    "{id} on line {line} would become {}, but it exists already. Move or correct \
+                     that first.",
+                    draft.path
+                ),
+                Clash::Unseen => {
+                    unseen.push(draft);
+                    continue;
+                }
                 Clash::BlockedFolder(reason) => {
                     match folders.iter_mut().find(|(own, _)| own == reason) {
                         Some((_, drafts)) => drafts.push(draft),
@@ -244,6 +254,7 @@ impl Log {
                 }
             });
         }
+        found.extend(explain_unseen(&unseen));
         found.extend(folders.into_iter().map(|(reason, drafts)| {
             format!(
                 "{} cannot be written. {} {reason}",
@@ -442,12 +453,16 @@ impl Log {
     }
 
     fn explain_ignored(&self) -> Option<String> {
-        let paths = &self.ignored;
+        let unseen = self.drafts.iter();
+        let unseen = unseen.filter(|own| matches!(own.clash, Some(Clash::Unseen)));
+        let unseen: HashSet<_> = unseen.map(|own| &own.path).collect();
+        let paths = self.ignored.iter().filter(|own| !unseen.contains(own));
+        let paths: Vec<_> = paths.cloned().collect();
         (!paths.is_empty()).then(|| {
             format!(
                 "Git ignores {}, so nobody else would get what is written there. Correct the \
                  .gitignore first.",
-                list_in_words(paths, FilePath::to_string)
+                list_in_words(&paths, FilePath::to_string)
             )
         })
     }
@@ -672,6 +687,31 @@ impl Log {
         let own = own.trim_start_matches('\u{feff}');
         excerpt(own.lines().next().unwrap_or_default().trim_end())
     }
+}
+
+/// Says why these files are there, but are no records.
+fn explain_unseen(drafts: &[&Draft]) -> Option<String> {
+    let first = drafts.first()?;
+    let path = first.path.to_string();
+    let is_plain = |own: char| own.is_alphanumeric() || "-_./".contains(own);
+    let rule = if path.chars().all(is_plain) {
+        format!("`git check-ignore -v {path}` names the line that does it.")
+    } else {
+        String::new()
+    };
+    let (files, them, are) = match drafts.len() {
+        1 => (format!("{path} is"), "it", "it is"),
+        number => (
+            format!("{} files such as {path} are", thousands(number)),
+            "them",
+            "they are",
+        ),
+    };
+    Some(format!(
+        "{files} there already, perhaps from an earlier import, but Git ignores {them}. So {are} no \
+         record for Loadline, and nobody else gets {them}. Correct the .gitignore, and run this \
+         again. {rule}"
+    ))
 }
 
 impl Draft {
