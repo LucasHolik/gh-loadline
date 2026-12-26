@@ -68,6 +68,7 @@ pub enum Kind {
     BaselineFileGone,
     BaselineIgnored,
     MergeConflict,
+    IgnoreMatchesNothing,
 }
 
 /// One thing that was found, and what to do about it.
@@ -164,6 +165,7 @@ impl Kind {
             Self::BaselineFileGone => (Warning, "baseline-file-gone"),
             Self::BaselineIgnored => (Warning, "baseline-ignored"),
             Self::MergeConflict => (Error, "merge-conflict"),
+            Self::IgnoreMatchesNothing => (Warning, "ignore-matches-nothing"),
         }
     }
 }
@@ -470,6 +472,7 @@ mod tests {
             Warning BaselineFileGone "baseline-file-gone",
             Warning BaselineIgnored "baseline-ignored",
             Error MergeConflict "merge-conflict",
+            Warning IgnoreMatchesNothing "ignore-matches-nothing",
         }
         let names = Severity::ALL.map(Severity::name);
         assert_eq!(names, ["error", "warning", "note"]);

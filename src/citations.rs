@@ -1,4 +1,4 @@
-//! Finds the IDs of records in text, such as `// See D-012`.
+//! Finds the IDs of records in text, such as `// See ADR-012`.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -56,9 +56,7 @@ impl<'r> Citations<'r> {
     /// Reads one file, and finds the IDs that it cites. A binary file has none.
     pub fn in_file(&self, repo: &Repo, path: &FilePath) -> Result<Vec<Citation>, ReadError> {
         let (real, contents) = repo.locate_and_read(path)?;
-        // Git may list only a symlink to it.
-        let is_record = self.records.ids_in(&real).is_some();
-        let path = if is_record { &real } else { path };
+        let path = repo.own_path(path, &real);
         Ok(if tokens::is_binary(&contents) {
             Vec::new()
         } else {
@@ -69,6 +67,8 @@ impl<'r> Citations<'r> {
     /// Finds the IDs that the text of a file cites, each once, in the order of
     /// their first lines. Code in Markdown cites nothing, and neither do the
     /// frontmatter of a record, its own ID and the names of records in the baseline.
+    /// Nothing does in a file whose IDs the config says are only examples, for any
+    /// method here, so give the path of the file itself if Git lists that.
     ///
     /// An ID without a record does not count if it says where a link leads, or is
     /// in a bare URL or the text of a link to the same ID. Then it means something
@@ -95,7 +95,8 @@ impl<'r> Citations<'r> {
     }
 
     /// Every place in the text of a file that cites this ID, in order. Unlike for
-    /// `in_text`, the frontmatter of a record counts, because `supersedes` is there.
+    /// `in_text`, the frontmatter of a record counts, because `supersedes` is there and is
+    /// never an example.
     ///
     /// A record does not cite its own ID, unless `counts_own` says that the ID is no
     /// longer its own.
@@ -115,19 +116,28 @@ impl<'r> Citations<'r> {
     /// Every ID that a text uses in any way, so that none of them is given to a new
     /// record. Unlike for `in_text`, this includes the frontmatter
     /// and own ID of a record, links to files, and code in a heading, which a log may
-    /// have for each entry. Other code and web addresses do not count.
+    /// have for each entry. Other code and web addresses do not count. Where IDs are only
+    /// examples, just the frontmatter of a record counts.
     pub fn in_use<'t>(&self, path: &FilePath, text: &'t str) -> Vec<Use<'t>> {
         let mut ids = self.ids(text, 0).peekable();
-        let is_markdown = path.is_markdown() && ids.peek().is_some();
+        if ids.peek().is_none() {
+            return Vec::new();
+        }
+        let start = body_start(text);
+        let end = match self.records.ids_in(path) {
+            _ if !self.records.ignores_ids_in(path) => text.len(),
+            Some(_) => start,
+            None => 0,
+        };
+        let is_markdown = path.is_markdown() && end > 0;
         let markdown = is_markdown.then(|| Markdown::parse(text));
         let links = markdown.as_ref().map_or(&[][..], |own| &own.links);
         let linked = self.in_links(links, |link, _| link.destination.contains("://"));
-        let start = body_start(text);
         let mut words = Words::new(text);
         let mut urls = Urls::new(text);
         let mut lines = Lines::new(text);
         let mut found = Vec::new();
-        for (place, id) in ids {
+        for (place, id) in ids.take_while(|&(place, _)| place < end) {
             let can_be_code = markdown.as_ref().is_some_and(|markdown| {
                 place >= start && !markdown.is_heading(place) && !markdown.is_destination(place)
             });
@@ -153,8 +163,11 @@ impl<'r> Citations<'r> {
         let own_ids = self.records.ids_in(path);
         let start = own_ids.map_or(0, |_| body_start(text));
         let mut ids = self.ids(text, start).peekable();
-        // Reading Markdown is slow, and most files cite nothing.
-        let is_markdown = path.is_markdown() && ids.peek().is_some();
+        // The rest is slow, and most files cite nothing.
+        if ids.peek().is_none() || self.records.ignores_ids_in(path) {
+            return Vec::new();
+        }
+        let is_markdown = path.is_markdown();
         let markdown = is_markdown.then(|| Markdown::parse(text));
         let links = markdown.as_ref().map_or(&[][..], |own| &own.links);
         let linked = self.in_links(links, |_, id| !self.records.exists(id));
@@ -331,7 +344,7 @@ fn url_length(text: &str) -> usize {
     end.unwrap_or(text.len())
 }
 
-/// Whether an ID can end before this text. It can in `D-012-keep-sessions.md`, but
+/// Whether an ID can end before this text. It can in `ADR-012-keep-sessions.md`, but
 /// not in `B-737-800`.
 fn ends_word(after: &str) -> bool {
     let mut after = after.chars();

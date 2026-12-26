@@ -442,8 +442,8 @@ fn supersede<'r>(
     })
 }
 
-/// Whether somebody may have meant this ID by another text, such as `d-12` for
-/// `D-012`.
+/// Whether somebody may have meant this ID by another text, such as `adr-12` for
+/// `ADR-012`.
 fn is_same_number(id: &str, typed: &str) -> bool {
     let (Some((prefix, number)), Some((other, typed))) =
         (id.split_once('-'), typed.split_once('-'))

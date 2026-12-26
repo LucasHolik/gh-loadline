@@ -3,8 +3,9 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
+use std::rc::Rc;
 
-use crate::config::{Config, Group, Limit, RecordType};
+use crate::config::{Config, Group, IgnoredIds, Limit, RecordType};
 use crate::conflicts;
 use crate::findings::{Finding, Kind};
 use crate::frontmatter::{self, Document, Field, Mistake, Node, Text, Value};
@@ -47,6 +48,7 @@ pub struct Records {
     sizes: HashMap<FilePath, Option<Size>>,
     /// The limit in tokens, if records are checked.
     limit: Option<usize>,
+    ignored: Rc<IgnoredIds>,
     findings: Vec<Finding>,
     conflicts: Vec<(FilePath, usize)>,
 }
@@ -294,6 +296,7 @@ impl Records {
             by_id,
             sizes,
             limit,
+            ignored: Rc::clone(config.ignored_ids()),
             findings,
             conflicts,
         }
@@ -354,6 +357,12 @@ impl Records {
     /// with `_`. What a template mentions is only an example.
     pub fn is_set_apart(&self, path: &FilePath) -> bool {
         self.ids.set_apart.contains(path)
+    }
+
+    /// Whether the config says that text like an ID in a file is only an example, given
+    /// the path of the file itself if Git lists that. The fields of a record still count.
+    pub fn ignores_ids_in(&self, path: &FilePath) -> bool {
+        self.ignored.has(path)
     }
 
     /// The prefixes that at least one record has.

@@ -379,6 +379,31 @@ fn a_key_that_matches_no_file_is_a_warning() {
     }
 }
 
+/// Other machines have these files, so removing the line would harm them.
+#[test]
+fn a_key_for_what_a_sparse_checkout_left_out_is_no_warning() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("repo");
+    write(&repo, "src/AGENTS.md", "x");
+    write(&repo, "docs/plan.md", "x");
+    limits(
+        &repo,
+        "\"docs/plan.md\" = 9\n\"docs/**\" = 9\n\"docs/plna.md\" = 9",
+    );
+    sandbox.commit(&repo);
+    sandbox.git(&repo, &["sparse-checkout", "set", "--cone", "src"]);
+    assert!(!repo.join("docs").exists());
+    let run = check(&sandbox, &repo);
+    let lines: Vec<_> = run.stdout.lines().collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    // Nobody has this one.
+    assert!(lines[0].starts_with("warning: loadline.toml:6: \"docs/plna.md\" matches no file. "));
+    assert_eq!(
+        lines[1],
+        "ok: src/AGENTS.md 1 token (limit 4,000, estimated)"
+    );
+}
+
 /// Asserts that a key names a folder where `/**` would not help either.
 #[track_caller]
 fn assert_folder_without_files(sandbox: &Sandbox, repo: &Path, key: &str) {

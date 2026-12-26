@@ -16,14 +16,14 @@ Fields that do not apply are left out. A `path` is the real one, except that byt
 
 | Field | Meaning |
 | --- | --- |
-| `findings` | Each has a `severity`, a `kind`, a `message` and a `next_step`. Most have the `path` of the file to change. Those about a record or its folder, a link, a citation or a merge conflict have the `line`, unless it is about something that is not there. Those about an import have the `import`, without the `@` or the punctuation after it, and those about a limit in `loadline.toml` or an entry of `loadline-baseline.toml` have the `line`. One about a file over its limit may have `also_loaded_by`, the paths of the other files that it names. |
+| `findings` | Each has a `severity`, a `kind`, a `message` and a `next_step`. Most have the `path` of the file to change. Those about a record or its folder, a link, a citation or a merge conflict have the `line`, unless it is about something that is not there. Those about an import have the `import`, without the `@` or the punctuation after it, and those about a limit or an entry of `ignore_ids_in` in `loadline.toml`, or an entry of `loadline-baseline.toml`, have the `line`. One about a file over its limit may have `also_loaded_by`, the paths of the other files that it names. |
 | `files` | The `path`, `tokens`, `limit` and `import_count` of each file measured. `tokens` includes the imports. A file is left out if its size is unknown, because it cannot be read or something it imports is too large to read. `import_count` counts each file once, with those that imports lead to. `baseline` is the size that `loadline-baseline.toml` lets the file keep, only if it is over its limit and the entry is above that limit. `counted_tokens` is the size that is compared with `baseline`, only for a record with a `baseline`, and only if it is not `tokens`: up to 250 tokens of the frontmatter of a record do not count. Such a file is an error if `counted_tokens`, or `tokens` if that is not there, is more than `baseline`. |
 | `binary_files_skipped` | How many binary files only a key with a wildcard matched. |
 
 | Severity | Kinds |
 | --- | --- |
 | `error` | `file-over-limit`, `file-over-baseline`, `file-too-large-to-read`, `file-unreadable`, `import-too-large-to-read`, `record-no-frontmatter`, `record-invalid-frontmatter`, `record-missing-field`, `record-invalid-field`, `record-wrong-name`, `record-wrong-folder`, `record-duplicate-id`, `record-supersedes-missing`, `record-supersedes-loop`, `record-not-superseded`, `record-superseded-by-none`, `pattern-matches-nothing`, `link-broken`, `citation-missing-in-document`, `merge-conflict` |
-| `warning` | `import-missing`, `import-broken-link`, `import-backslash`, `import-too-deep`, `import-not-a-file`, `import-unreadable`, `limit-matches-nothing`, `limit-on-folder`, `config-ignored`, `baseline-not-needed`, `baseline-file-gone`, `baseline-ignored`, `record-title-cut`, `citation-missing-elsewhere`, `citation-superseded` |
+| `warning` | `import-missing`, `import-broken-link`, `import-backslash`, `import-too-deep`, `import-not-a-file`, `import-unreadable`, `limit-matches-nothing`, `limit-on-folder`, `config-ignored`, `baseline-not-needed`, `baseline-file-gone`, `baseline-ignored`, `record-title-cut`, `citation-missing-elsewhere`, `citation-superseded`, `ignore-matches-nothing` |
 | `note` | `import-binary`, `import-from-home`, `import-from-outside`, `import-ignored`, `large-file`, `git-warning`, `record-not-checked`, `record-folder-empty`, `citations-not-checked` |
 
 A merge conflict in the frontmatter of a record is `record-invalid-frontmatter` if records are checked, and `merge-conflict` otherwise.
@@ -46,7 +46,7 @@ The `status` is `passed` whenever the command could run.
 | `unreplaced_records` | Superseded records that are cited, but whose replacement is not known, or perhaps not all of it. Each has the `id`, the `path` and `line` that cite it, and if they apply `replaced_id`, the ID cited there, `perhaps_by`, up to three files that may be the replacement, and `also_replaced_by`, the IDs of up to three records that did replace it. `more_replacements` counts the others of these. |
 | `no_records_in` | The folders where Loadline looked, if it found no records at all. |
 | `missing_records` | IDs that are cited but that no record has, each with an `id`, `path` and `line`. |
-| `missing_paths`, `gaps` | Paths that do not exist, and sentences that say what could not be looked at. |
+| `missing_paths`, `gaps` | Paths that do not exist, and sentences that say what could not be looked at, or that the IDs in a file that was named were ignored. |
 | `cut` | For each list above that was cut to stay within the limit, how many entries are missing. |
 
 ## `show`

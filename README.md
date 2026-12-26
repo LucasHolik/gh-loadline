@@ -164,6 +164,7 @@ An edge case that is `accepted` is known, and will stay as it is. Only `loadline
 ```toml
 [records]
 limit = 1500  # tokens for each record, unless a key in [limits] matches it. This is the default
+ignore_ids_in = ["tests/**"]  # files where an ID is only an example. The default is none
 
 [records.adr]  # a type of your own
 prefix = "ADR"
@@ -173,6 +174,8 @@ active = ["accepted"]
 retired = ["superseded"]
 ```
 
+`ignore_ids_in` lists files where text such as `D-001` means no record, such as tests with examples, generated files and vendored code. Paths and patterns follow the rules of [limits](#limits), and one that matches no file gets a warning. An ID in such a file counts for no command. So a real citation there is lost too, and a record that applies to such a file needs `paths`. If you ask `loadline context` about one by name, it says that its IDs were ignored. The fields of a record, links and sizes are checked as before.
+
 A table such as `[records.bug]` changes a built-in type, and keeps whatever it does not mention. Open and active records still apply, and retired ones are history.
 
 These are errors: frontmatter that is not valid YAML, a required field that is missing, a field given twice, a status that the type lacks, a date that does not exist, a file name that does not start with the ID, a record in the folder of another type, two records with one ID, and a record over its limit. So is a `supersedes` that names a missing record, forms a loop, or names a record whose status is not `superseded`, and a `superseded` record that nothing supersedes. A title that YAML cuts short at a `#` is a warning. A folder that the table names but that has no files is a note, in case it is mistyped.
@@ -180,7 +183,7 @@ These are errors: frontmatter that is not valid YAML, a required field that is m
 With the table, `check` also finds what leads nowhere:
 
 - **Paths**: a pattern in the `paths` of an open or active record that matches no file is an error. Patterns follow the rules of [limits](#limits).
-- **Citations**: an ID such as `D-012` in any file, as a whole word. One that no record has is an error in a record, an entry file or a Markdown file with a limit. Anywhere else it is a warning, because it may be unrelated text. Only prefixes that some record uses count. Put backticks around an ID in Markdown that is only an example.
+- **Citations**: an ID such as `D-012` in any file, as a whole word. One that no record has is an error in a record, an entry file or a Markdown file with a limit. Anywhere else it is a warning, because it may be unrelated text. Only prefixes that some record uses count. Put backticks around an ID in Markdown that is only an example, and name other files with examples in `ignore_ids_in`.
 - **Superseded records**: a file that is not Markdown, or an entry file, gets a warning if it cites one, with the record that replaced it.
 - **Links**: a relative link to a missing file is an error in a record, an entry file or a Markdown file with a limit. Upper and lower case must match, as they must on GitHub. Web addresses, headings, absolute paths and links out of the repository are not checked.
 
