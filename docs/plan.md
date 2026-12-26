@@ -159,7 +159,7 @@ E-112, fields that Loadline does not know, was not missed so far: a bug says its
 
 ## Part 5: a README for strangers
 
-**Status**: todo
+**Status**: in review (D-051). Agents with only the README reached a passing `check`. The workflow for CI ran on GitHub.
 
 **Goal**: somebody who has never heard of Loadline understands in a minute what it is for and whether it is for them.
 
@@ -169,7 +169,7 @@ E-112, fields that Loadline does not know, was not missed so far: a bug says its
 
 **Acceptance criteria**: that subagent reaches a passing `check` without a guess that matters, and every claim in the README was tried with the binary.
 
-**Existing tests affected**: none expected.
+**Existing tests affected**: none.
 
 ## Part 6: release v0.4.0
 
