@@ -60,6 +60,10 @@ struct Notes {
     done: Vec<String>,
     /// What is left to do, in this order.
     steps: Vec<String>,
+    /// The files that a step has people edit, which belong in the same commit.
+    edited: Vec<FilePath>,
+    /// Whether steps have them edit others too, whichever they are.
+    has_corrections: bool,
 }
 
 /// Works out what `init` does here, and writes nothing. The error is safe to print, and is
@@ -133,11 +137,13 @@ pub fn plan(repo: &Repo, config: &Config, records: &Records) -> Result<Setup, St
 
     let after = View::of(with(repo, &files))?;
     let ignored = explain_ignored(repo, &agents_path, &files, &mut notes);
-    notes.steps.extend(claude::explain(&after.repo)?);
+    claude::explain(&after.repo, &mut notes)?;
+    let steps = notes.steps.len();
     explain_errors(&after.report, &before, &mut notes);
     if after.config.record_limit().is_none() {
         notes.steps.extend(table::steps(&after, &unknown)?);
     }
+    notes.has_corrections = notes.steps.len() > steps;
     let output = describe(repo, &files, notes);
     Ok(Setup {
         files,
@@ -180,7 +186,7 @@ impl Setup {
             );
             self.has_ignored && is_about_ignored
         };
-        let written = name_files(&self.files);
+        let written = name_files(self.files.iter().map(|own| &own.path));
         let was = if self.files.len() == 1 { "was" } else { "were" };
         let written = format!("{written} {was}");
         let surprise = writing::explain_rest_after(&self.expected, written, is_known);
@@ -529,9 +535,10 @@ fn explain_errors(after: &Report, before: &Report, notes: &mut Notes) {
     }
 }
 
-fn name_files(files: &[NewFile]) -> String {
-    let mut names: Vec<_> = files.iter().map(|own| own.path.to_string()).collect();
+fn name_files<'f>(paths: impl Iterator<Item = &'f FilePath>) -> String {
+    let mut names: Vec<_> = paths.map(FilePath::to_string).collect();
     names.sort();
+    names.dedup();
     let last = names.pop().unwrap_or_default();
     if names.is_empty() {
         last
@@ -541,7 +548,12 @@ fn name_files(files: &[NewFile]) -> String {
 }
 
 fn describe(repo: &Repo, files: &[NewFile], notes: Notes) -> String {
-    let Notes { done, mut steps } = notes;
+    let Notes {
+        done,
+        mut steps,
+        edited,
+        has_corrections,
+    } = notes;
     let mut text = if files.is_empty() {
         "Loadline is set up here already, and there was nothing to write.".to_owned()
     } else {
@@ -553,9 +565,14 @@ fn describe(repo: &Repo, files: &[NewFile], notes: Notes) -> String {
     if files.is_empty() && steps.is_empty() {
         return text;
     }
-    steps.push(match files.len() {
-        0 => "Run `loadline check`.".to_owned(),
-        _ => format!("Run `loadline check`, and commit {}.", name_files(files)),
+    let to_commit = name_files(files.iter().map(|own| &own.path).chain(&edited));
+    steps.push(match (to_commit.as_str(), has_corrections) {
+        ("", false) => "Run `loadline check`.".to_owned(),
+        ("", true) => "Run `loadline check`, and commit what you changed.".to_owned(),
+        (names, false) => format!("Run `loadline check`, and commit {names}."),
+        (names, true) => {
+            format!("Run `loadline check`, and commit {names}, and what else you changed.")
+        }
     });
     text.push_str("\n\nWhat to do next");
     if repo.is_seen_from_below() {

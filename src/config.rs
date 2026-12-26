@@ -123,13 +123,13 @@ pub fn new_file(with_records: bool) -> String {
 # Settings of Loadline, which keeps the documents that AI agents rely on small, linked and
 # current. Sizes are in estimated tokens. If a file outgrows its limit, shorten the file
 # rather than raise the limit.
-#
+version = 1
+
 # Every AGENTS.md, CLAUDE.md and GEMINI.md has a limit of {DEFAULT_LIMIT}, with what it imports. To set
 # others, add lines like these:
 #
 # [limits]
 # \"docs/plan.md\" = 5000
-version = 1
 "
     );
     if with_records {
