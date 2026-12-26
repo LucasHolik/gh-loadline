@@ -99,13 +99,19 @@ fn allow_running(path: &Path) {
     let _ = path;
 }
 
-/// Every file, folder and link of a repository, also in `.git`.
+/// Every file, folder and link here. Of what is in `.git`, it has only the config and the
+/// hooks, because recent versions of Git tidy up the rest in the background.
 fn snapshot(repo: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut found = BTreeMap::new();
     let mut folders = vec![repo.to_owned()];
     while let Some(folder) = folders.pop() {
+        let is_git = folder.ends_with(".git");
         for entry in fs::read_dir(folder).unwrap() {
             let entry = entry.unwrap();
+            let name = entry.file_name();
+            if is_git && name != "hooks" && name != "config" {
+                continue;
+            }
             let kind = entry.file_type().unwrap();
             let contents = if kind.is_symlink() {
                 let target = fs::read_link(entry.path()).unwrap();
@@ -126,13 +132,23 @@ fn init_hook(sandbox: &Sandbox, folder: &Path, args: &[&str]) -> Run {
     run(&mut sandbox.loadline(folder, &[&["init", "--hook"], args].concat()))
 }
 
+/// Names only what differs, because all of it is long.
+#[track_caller]
+fn assert_same(now: &BTreeMap<PathBuf, Vec<u8>>, before: &BTreeMap<PathBuf, Vec<u8>>) {
+    let paths = now.keys().chain(before.keys());
+    let changed: Vec<_> = paths
+        .filter(|&own| now.get(own) != before.get(own))
+        .collect();
+    assert!(changed.is_empty(), "{changed:?}");
+}
+
 /// Runs it, first with `--dry-run`, which must say the same and change nothing.
 #[track_caller]
 fn set_up(sandbox: &Sandbox, folder: &Path) -> String {
     let before = snapshot(&sandbox.path(""));
     let dry = init_hook(sandbox, folder, &["--dry-run"]);
     assert_eq!((dry.code, dry.stderr.as_str()), (Some(0), ""), "{dry:?}");
-    assert_eq!(snapshot(&sandbox.path("")), before);
+    assert_same(&snapshot(&sandbox.path("")), &before);
     let run = init_hook(sandbox, folder, &[]);
     assert_eq!((run.code, run.stderr.as_str()), (Some(0), ""), "{run:?}");
     let is_changed = snapshot(&sandbox.path("")) != before;
@@ -167,7 +183,7 @@ fn repo_with_hook(sandbox: &Sandbox) -> PathBuf {
 fn assert_not_installed(sandbox: &Sandbox, repo: &Path, expected: &[&str]) -> String {
     let before = snapshot(&sandbox.path(""));
     let text = set_up(sandbox, repo);
-    assert_eq!(snapshot(&sandbox.path("")), before);
+    assert_same(&snapshot(&sandbox.path("")), &before);
     assert_has(&text, expected);
     assert_lacks(&text, &["pre-commit: created"]);
     text
@@ -611,7 +627,7 @@ fn the_setup_stays_if_the_hook_cannot_be_installed() {
         "\n- AGENTS.md: created, ",
     ];
     assert_failure(&dry, &expected);
-    assert_eq!(snapshot(&repo), before);
+    assert_same(&snapshot(&repo), &before);
     let failed = init_hook(&sandbox, &repo, &[]);
     let expected = [
         reason,
@@ -651,7 +667,7 @@ fn a_folder_that_is_read_only_leaves_nothing_behind() {
         "Everything else is done.",
     ];
     assert_failure(&run, &expected);
-    assert_eq!(snapshot(&repo), before);
+    assert_same(&snapshot(&repo), &before);
     set_mode(".git/hooks", 0o755);
 }
 
@@ -667,7 +683,7 @@ fn no_hook_is_installed_if_the_setup_fails() {
         &["AGENTS.md is not valid UTF-8", "Nothing was changed."],
     );
     assert_lacks(&run.stderr, &["hook"]);
-    assert_eq!(snapshot(&repo), before);
+    assert_same(&snapshot(&repo), &before);
 }
 
 /// The folder is somebody else's, or shared by many repositories.
