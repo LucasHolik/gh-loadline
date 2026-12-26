@@ -20,7 +20,9 @@ const RUNS: &str = "runs `loadline check` already, so no other hook was installe
 const TOO_LONG: usize = 20_000;
 
 /// How a stand-in for `gh` lists its extensions, as the real one does if nobody watches.
+/// Without a token it refuses, like the real one where nobody has signed in.
 const LIST: &str = "if [ \"$1 $2\" = 'extension list' ]; then\n\
+                    [ -n \"$GH_TOKEN\" ] || exit 4\n\
                     printf 'gh loadline\\towner/gh-loadline\\tv1.0.0\\n'; exit 0; fi\n";
 
 /// What a hook finds on the PATH.
@@ -63,6 +65,8 @@ fn git_with(sandbox: &Sandbox, folder: &Path, installed: Installed) -> Command {
     let mut command = sandbox.command("git", folder);
     command
         .env("PATH", path_with(sandbox, installed))
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
         // Where a real gh would look for its extensions.
         .env("XDG_DATA_HOME", sandbox.path("home"));
     for own in ["user.name=Test", "user.email=test@example.com"] {
@@ -307,6 +311,33 @@ fn a_loadline_that_cannot_run_stops_the_commit_and_says_so() {
         let failed = format!("because Loadline itself failed, with exit code {code}.");
         assert_eq!(run.stderr.contains(STOPPED), is_the_check, "{run:?}");
         assert_eq!(run.stderr.contains(&failed), !is_the_check, "{run:?}");
+    }
+}
+
+/// The same for the extension of gh, which must not count as missing then.
+#[test]
+fn an_extension_that_cannot_run_stops_the_commit_too() {
+    let sandbox = Sandbox::new();
+    let repo = repo_with_hook(&sandbox);
+    // The real gh gives 255 for one that crashes, and 1 for one that cannot start.
+    for code in [1, 101, 127, 255] {
+        let script = format!("{LIST}exit {code}\n");
+        let stopped = commit_with_script(&sandbox, &repo, "gh", &script);
+        assert_eq!(stopped.code, Some(1), "{code}: {stopped:?}");
+        assert_has(&stopped.stderr, &["The commit was stopped, because "]);
+        assert_lacks(&stopped.stderr, &[NOTICE]);
+    }
+    assert_through(&commit_with_script(&sandbox, &repo, "gh", LIST));
+    if is_installed_for_everybody() {
+        return;
+    }
+    // No extension at all, and one with a name that only starts the same.
+    let other = LIST.replace("loadline", "loadline-of-others");
+    for list in ["", &other] {
+        let script = format!("{list}exit 1\n");
+        let through = commit_with_script(&sandbox, &repo, "gh", &script);
+        assert_eq!(through.code, Some(0), "{through:?}");
+        assert_has(&through.stderr, &[NOTICE]);
     }
 }
 

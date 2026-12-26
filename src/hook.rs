@@ -14,6 +14,12 @@ use crate::text::list_in_words;
 ///
 /// Git runs it at the top of the working tree, and it must stay there: `GIT_WORK_TREE` may
 /// be a dot (E-035).
+///
+/// It asks whether Loadline is there, not whether it works, so that one that crashes stops
+/// the commit. An extension that cannot start gives the same exit code as none, so only the
+/// list of gh can tell. That refuses to work for whoever has not signed in, unless there is
+/// a token, and any will do. `grep -q` would end before gh has written all of it, which
+/// counts as a failure in a script with `pipefail`, as somebody's own may be.
 const TEXT: &str = r#"#!/bin/sh
 # Installed by `loadline init --hook`. It checks the files on disk, not what is staged.
 
@@ -23,9 +29,10 @@ PATH="$PATH:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin"
 # Only `git --git-dir=<folder>` leads here. Without this, Loadline would not find that folder.
 [ -e .git ] || export GIT_WORK_TREE="${GIT_WORK_TREE:-.}"
 
+# gh lists its extensions only if it has a token, and any will do.
 if command -v loadline >/dev/null 2>&1; then
     loadline check
-elif gh loadline --version >/dev/null 2>&1; then
+elif GH_TOKEN=none gh extension list 2>/dev/null | grep "gh loadline[[:space:]]" >/dev/null; then
     gh loadline check
 else
     echo "Loadline is not installed, so this commit was not checked." >&2
@@ -52,14 +59,9 @@ const MARK: &str = "# Installed by `loadline init --hook`.";
 
 /// The same for a script that somebody has already, which goes on after it. It works in
 /// Husky too, which stops a script at the first command that fails.
-///
-/// It asks whether Loadline is there, not whether it works, so that one that crashes stops
-/// the commit. An extension that cannot start gives the same exit code as none, so only the
-/// list of gh can tell. `grep -q` would end before gh has written all of it, which counts as
-/// a failure in a script with `pipefail`.
 const LINES: &str = r#"if command -v loadline >/dev/null 2>&1; then
     loadline check || exit 1
-elif gh extension list 2>/dev/null | grep "gh loadline[[:space:]]" >/dev/null; then
+elif GH_TOKEN=none gh extension list 2>/dev/null | grep "gh loadline[[:space:]]" >/dev/null; then
     gh loadline check || exit 1
 fi"#;
 
