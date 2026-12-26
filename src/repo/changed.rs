@@ -415,9 +415,6 @@ fn read_config(question: &[&str]) -> Result<Vec<u8>, String> {
     let output = git()
         .arg("config")
         .args(question)
-        // Names a file for this command alone to read, in place of the config
-        // that every other command uses.
-        .env_remove("GIT_CONFIG")
         .output()
         .map_err(|error| error.to_string())?;
     // 1 means that there is none.

@@ -9,6 +9,7 @@ mod context;
 mod entry;
 mod findings;
 mod frontmatter;
+mod hook;
 mod imports;
 mod init;
 mod json;
@@ -82,6 +83,10 @@ enum Command {
         /// Say what would be written, and write nothing
         #[arg(long)]
         dry_run: bool,
+        /// Also install a pre-commit hook that runs `loadline check` in this clone. If there is a
+        /// hook or a hook manager already, print the lines to add instead
+        #[arg(long)]
+        hook: bool,
     },
     /// Print every open and active record that applies to files or folders: decisions, bugs, edge
     /// cases and any other type. Run it before you change them
@@ -189,8 +194,14 @@ It works on the whole repository, wherever you run it, and writes everything or 
   already. Those may stay so, but not grow. If there is one, a run makes room in it only for what
   that run writes, and says so.
 
+With --hook, it then installs a pre-commit hook, for this clone only. The hook checks the files on
+disk, not what is staged, and lets a commit through where Loadline is not installed. Nothing is
+installed where there is a hook, where core.hooksPath is set, or in a repository with files of a tool
+such as Husky, pre-commit or Lefthook. The output then says what to add, and where.
+
 Exit codes: 0 done, or there was nothing to do, perhaps with things left to correct, 2 wrong usage, a
-mistake in loadline.toml or loadline-baseline.toml, or a failure, and then nothing was changed.";
+mistake in loadline.toml or loadline-baseline.toml, or a failure, and then nothing was changed. If
+only the hook could not be installed, the message says that the rest was done.";
 
 /// What `new --help` says after the options.
 const NEW_HELP: &str = "\
@@ -317,11 +328,11 @@ type Outcome = Result<(Option<String>, u8), Failure>;
 fn main() -> ExitCode {
     let (json, outcome) = match Cli::parse().command {
         Command::Check { json, strict } => (json, check(strict, json)),
-        Command::Init { dry_run } => {
+        Command::Init { dry_run, hook } => {
             let set_up = |repo: &_, config: &_, records: &_| {
-                let setup = init::plan(repo, config, records)?;
+                let setup = init::plan(repo, config, records, hook)?;
                 if dry_run {
-                    Ok(setup.preview())
+                    setup.preview()
                 } else {
                     setup.write(repo)
                 }
