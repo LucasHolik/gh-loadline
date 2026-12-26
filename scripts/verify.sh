@@ -28,8 +28,9 @@ if command -v flock > /dev/null; then
   # Opened for reading, because another user may have created it.
   lock="${TMPDIR:-/tmp}/loadline-verify.lock"
   [ -e "$lock" ] || : > "$lock"
-  exec 9< "$lock"
-  if ! flock -n 9; then
+  if ! exec 9< "$lock"; then
+    echo "running without the lock, so do not start a run in another checkout"
+  elif ! flock -n 9; then
     echo "waiting for a run in another checkout"
     flock 9
   fi
@@ -57,13 +58,14 @@ if [ "${#binaries[@]}" -ne $((${#files[@]} + 1)) ]; then
 fi
 
 # What runs a test binary: nothing, or a command that drops the capabilities.
-# Without them, root cannot use a checkout or temporary folder that is below a
-# closed folder of another user, so `ls` tries both.
+# Without them, root cannot use a checkout, temporary folder or Git that is below
+# a closed folder of another user, so `ls` tries all three. The lookup in PATH
+# skips such a Git without a word, so the tests would use the next one.
 export drop=""
 if [ "$(id -u)" -eq 0 ]; then
   capabilities="-dac_override,-dac_read_search"
   drop="setpriv --bounding-set=$capabilities --inh-caps=$capabilities"
-  if ! reason="$($drop ls "$PWD" "$out" 2>&1 > /dev/null)"; then
+  if ! reason="$($drop ls "$PWD" "$out" "$(command -v git)" 2>&1 > /dev/null)"; then
     echo "the tests keep all permissions of root: $reason"
     drop=""
   fi
@@ -91,6 +93,8 @@ check() {
   esac
 }
 export -f run check
+# With it, tests print past what is searched for tests that skipped themselves.
+unset RUST_TEST_NOCAPTURE
 export CARGO_MANIFEST_DIR="$PWD" RUST_TEST_THREADS=2
 all=(clippy fmt "${binaries[@]}")
 # shellcheck disable=SC2016 # The inner shell expands it.
