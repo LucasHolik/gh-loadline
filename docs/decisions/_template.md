@@ -1,0 +1,5 @@
+- **Context**: what made a choice necessary, with the options.
+- **Choice**: what was chosen, and why.
+- **Ruled out**: what else was considered, and why not.
+- **Tests changed**: each existing test whose meaning changed, and why. Remove this line if there is none.
+- **Decided by**: overseer, YYYY-MM-DD.

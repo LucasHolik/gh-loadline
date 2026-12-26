@@ -8,6 +8,8 @@ Most parts of phase 3 needed three attempts. Keep parts small, and write accepta
 
 Parts 1 to 3 are mostly documentation, which the overseer edits, but the tests that read these logs are code and go through the loop in AGENTS.md section 4.
 
+Until part 4, `check` prints warnings about IDs in `src` and `tests` that are examples. Do not correct those.
+
 Before part 1, check that 0.3.0 is on crates.io and the releases page, and that `after-release.yml` was green for it. If not, finish that first.
 
 ## Part 1: the logs become records
@@ -53,7 +55,7 @@ Before part 1, check that 0.3.0 is on crates.io and the releases page, and that 
 
 ## Part 3: shorter rules
 
-**Status**: todo
+**Status**: done. AGENTS.md had 3,163 tokens before the block, 3,383 with it, and 3,351 after part 1. It now has 3,159, so the rules outside the block went from 3,163 to 2,939 (D-047). What a decision, a bug and an edge case should say moved into a `_template.md` in each folder, which `loadline new` uses.
 
 **Goal**: AGENTS.md gets shorter, because the block replaces the rules that it covers.
 
@@ -70,27 +72,56 @@ Before part 1, check that 0.3.0 is on crates.io and the releases page, and that 
 
 ## Part 4: fix what that taught us
 
+Four diffs, each with its own review. What parts 1 to 3 found and nobody needs fixed is E-181 to E-184.
+
+### Part 4a: IDs in code that are only examples
+
 **Status**: todo
 
-**Goal**: the faults found in parts 1 to 3 are fixed, with those edge cases that turned out to matter.
+**Goal**: an ID that is only an example in code misleads nobody (E-124, E-079).
+
+**Changes**: choose how a repository says so, and record the decision. IDs like that cause 135 warnings here, 21 of them about superseded records, whose advice to cite the new record would break a test. They make `new bug` skip `B-008` to `B-010`, and make `context src/records.rs` list D-028 instead of printing it, because citations come before `paths`. Then CI runs `check --strict`, and the line about the warnings at the top of this plan goes.
+
+**Tests**: one for each effect. As an exception to AGENTS.md section 4, the brief does not mention `context`, to see whether the block alone is enough. Note here whether it ran it, and whether it found something that the brief did not name. Part 6 needs this.
+
+**Acceptance criteria**: `check --strict` passes in CI, `context src/records.rs` prints D-028 whole, `new bug` passes over no ID that is only an example, and the message for a superseded record says what to do about an example.
+
+**Existing tests affected**: to be listed.
+
+### Part 4b: what a stranger meets first
+
+**Status**: todo
+
+**Goal**: `init` and `import` lead to right records without a script.
 
 **Changes**
 
-- IDs in code that are only examples (E-124, E-079). They cause 135 warnings here, 21 of them about superseded records, fill `context` for `src/citations.rs` and `src/records.rs`, and make `new bug` skip `B-008` to `B-010`. Then CI runs `check --strict`.
-- `scripts/verify.sh` as root, as in cloud sessions: tests of permissions skip themselves there, so a fault showed only in CI. With `capsh --drop=cap_dac_override,cap_dac_read_search` the whole suite passes and nothing is skipped. Skip messages show only with `--show-output`, which the script needs to report them.
-- Found in part 1: `import --status handled` took 178 edge cases, 74 of which were not. The entries said "Not handled, low priority", but only 2 of them were quoted. A script was needed to correct the statuses.
-- Found in part 2: `context src/records.rs` lists D-028, the decision that matters most there, instead of printing it, because example IDs count as citations and come before `paths`. It is the only file in `src` where this happens. The warning about a superseded record says to cite the new one, which would break a test, and does not say that there is nothing to do for an example.
-- Found in part 2: no command lets a record that exists supersede another. It takes an edit in two files, which `check` then verifies.
-- B-011, a link to a heading in the same entry.
-- The rest is listed after part 3. Candidates: fields that Loadline does not know (E-112), and an import with a status for each entry. Leave out what nobody needed.
+- `import --status handled` took 178 edge cases, 74 of which were not. The entries said "Not handled, low priority", and only 2 of them were quoted. At least quote them all, or read them. An import with a status for each entry is the larger answer: do it only if quoting is not enough.
+- `new decision` starts as `open`, and the block does not say that one already made needs `--status accepted`. Changing the block changes AGENTS.md, which must stay below 3,163 tokens.
 
-Each of these is a diff of its own. Split this part once the list is known.
+**Tests**: one for each. **Acceptance criteria**: importing the old log of edge cases (`git show 2472db0:docs/edge_cases.md`) names every entry that says "Not handled" and gets `handled`. The block says how to record a decision already made, and AGENTS.md stays below 3,163 tokens. **Existing tests affected**: to be listed.
 
-**Tests**: one for each fix, which fails without it. The first fix is built by a subagent that is not reminded of `context`. Note here whether it ran it, and whether it found something that the brief did not name. Part 6 needs this.
+### Part 4c: small faults
 
-**Acceptance criteria**: `check --strict` passes in CI, and there is no open bug of medium severity or higher.
+**Status**: todo
 
-**Existing tests affected**: to be listed.
+**Goal**: B-011 is fixed, and `check` notices conflict markers.
+
+**Changes**: a link to a heading in the same entry stays as it is on import. A merge with conflict markers in `docs/plan.md` was committed in part 3, and `check` said nothing. Markers in an entry file, a record or a document with a limit become an error, but not those in code.
+
+**Tests**: one for each. **Acceptance criteria**: both tests fail without the fix. **Existing tests affected**: none expected.
+
+### Part 4d: tests of permissions in cloud sessions
+
+**Status**: todo
+
+**Goal**: `scripts/verify.sh` runs them as root too, so that a fault does not show only in CI.
+
+**Changes**: as root, those tests skip themselves. With `capsh --drop=cap_dac_override,cap_dac_read_search` the whole suite passes and nothing is skipped. Skip messages show only with `--show-output`, which the script needs to report them.
+
+**Tests**: run it as root and as a user. **Acceptance criteria**: the script says how many tests skipped themselves, which is none here. **Existing tests affected**: none.
+
+E-112, fields that Loadline does not know, was not missed so far: a bug says its severity in its text. Decide it at the end of part 4, which is done when there is no open bug of medium severity or higher.
 
 ## Part 5: a README for strangers
 
