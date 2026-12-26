@@ -55,7 +55,7 @@ It helps if agents do much of the work in a repository, over many sessions, and 
 
 ## Start
 
-You need [Git](https://git-scm.com) and the [GitHub CLI](https://cli.github.com), signed in with `gh auth login`. You can also [install it without the GitHub CLI](#other-ways-to-install). In your repository, run:
+Loadline runs on Linux, macOS and Windows, on both Intel or AMD and ARM processors. You need [Git](https://git-scm.com) and the [GitHub CLI](https://cli.github.com), signed in with `gh auth login`. You can also [install it without the GitHub CLI](#other-ways-to-install). In your repository, run:
 
 ```sh
 gh extension install LucasHolik/gh-loadline
@@ -68,13 +68,15 @@ gh loadline init
 `init` sets up the rest, then says what to do next. Add `--dry-run` to see first what it would write:
 
 - `AGENTS.md`: about ten lines at the end that tell agents when to use Loadline. The file is created if there is none, and what you wrote in it stays as it is.
-- `CLAUDE.md`: created with the line `@AGENTS.md`, if there is none, so that Claude Code reads the same rules. If you have one without that line, the output says what to add.
+- `CLAUDE.md`: created with the line `@AGENTS.md`, so that Claude Code reads the same rules, unless there is one or it would do harm. If you have one without that line, the output says what to add.
 - `loadline.toml`: the settings.
 - `loadline-baseline.toml`: a list of the files that are [too long already](#files-that-are-too-long-already), so that they no longer fail the check.
 
-Commit these files. From here on, this page writes `loadline` for short. With the GitHub CLI, type `gh loadline`.
+Commit these files. This page writes `loadline` for short. With the GitHub CLI, type `gh loadline`.
 
-### Your first record
+### Records
+
+This creates your first one:
 
 ```sh
 loadline new decision "Keep sessions in cookies" --path "src/auth/**" --status accepted
@@ -119,7 +121,7 @@ A check that fails on its first day gets switched off. So `init` lists these fil
 | Command | What it does |
 | --- | --- |
 | `loadline context <path>` | Prints what applies to a file or folder. `--changed` asks about everything changed on this branch. |
-| `loadline check` | Fails if a file is too long. With a `[records]` table in `loadline.toml`, which `init` writes, also if a record is broken, or if a link or an ID in a record or in `AGENTS.md` leads nowhere. |
+| `loadline check` | Fails if a file is too long. With a `[records]` table in `loadline.toml`, which `init` writes once nothing stands in its way, also if a record is broken, or if a link or an ID in a record or in `AGENTS.md` leads nowhere. |
 | `loadline new <type> "<title>"` | Creates a record with the next free ID. |
 | `loadline show D-001` | Prints records by ID. |
 | `loadline status` | Shows open records, and the files nearest to their limits. |
@@ -162,7 +164,7 @@ Anywhere else, install it and run `loadline check`. It exits with 1 if it finds 
 
 ## More
 
-- [Reference](https://github.com/LucasHolik/gh-loadline/blob/main/docs/reference.md): every rule, option and message in detail
+- [Reference](https://github.com/LucasHolik/gh-loadline/blob/main/docs/reference.md): every rule in detail
 - [Release notes](https://github.com/LucasHolik/gh-loadline/releases)
 - [ARCHITECTURE.md](https://github.com/LucasHolik/gh-loadline/blob/main/ARCHITECTURE.md) maps the code, and [AGENTS.md](https://github.com/LucasHolik/gh-loadline/blob/main/AGENTS.md) has the commands to build and test it, and explains how AI agents work on this repository
 

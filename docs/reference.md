@@ -1,6 +1,6 @@
 # Reference
 
-Everything that the [README](../README.md) leaves out. `loadline <command> --help` has the options of each command, and [json.md](json.md) describes the JSON.
+Everything that the [README](../README.md) leaves out. `loadline <command> --help` has the options of each command, and [json.md](json.md) describes the JSON. If you installed it with the GitHub CLI, write `gh loadline` in place of `loadline`.
 
 ## Contents
 
