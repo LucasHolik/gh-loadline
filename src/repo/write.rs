@@ -29,6 +29,13 @@ pub enum Change<'a> {
         old: &'a [u8],
         new: &'a [u8],
     },
+    /// The same, but it is as good if another run makes this very change at the same moment.
+    /// Only for a command of which all runs at once do the same.
+    Ensure {
+        path: &'a FilePath,
+        old: &'a [u8],
+        new: &'a [u8],
+    },
     /// Gives a file another name, which must not exist, and new contents. The file
     /// is there under one of its names, or both, at every moment.
     Rename {
@@ -45,6 +52,8 @@ struct Step<'a> {
     path: &'a FilePath,
     before: Option<&'a [u8]>,
     after: Option<&'a [u8]>,
+    /// Whether another run may take it instead. See `Change::Ensure`.
+    is_shared: bool,
     /// Those that the file had under another name. A new one gets the usual ones.
     permissions: Option<Permissions>,
 }
@@ -63,15 +72,29 @@ impl Repo {
     /// or more sentences that are safe to print, and says what state things are in.
     ///
     /// Changes by others at the same moment are noticed as far as the system allows,
-    /// but there is no lock. The files that this `Repo` lists stay as they were.
+    /// but there is no lock. What must happen only once should come first in the list, such
+    /// as the creation of a file, because of two runs that do the same, only one can create
+    /// it. The files that this `Repo` lists stay as they were.
     pub fn write(&self, changes: &[Change]) -> Result<(), String> {
         let steps = self.steps(changes)?;
         let mut made = Made::default();
+        let mut taken = Vec::new();
         for (index, step) in steps.iter().enumerate() {
             let Err(error) = self.take_step(step, &mut made) else {
+                taken.push(step);
                 continue;
             };
-            let kept = self.undo(&steps[..index], made);
+            // Another run has made this change just now, and may rely on those before it, so
+            // they must stay. If a file is still to be created, only one of the runs can go on.
+            let mut rest = steps[index..].iter();
+            if rest.all(|own| own.is_shared)
+                && let Some(new) = step.after
+                && self.holds(step.path.as_ref(), new).unwrap_or(false)
+            {
+                let _ = remove_files(&mut made.files);
+                continue;
+            }
+            let kept = self.undo(&taken, made);
             let mut message = format!(
                 "{} could not be {}: {}.",
                 step.path,
@@ -112,17 +135,21 @@ impl Repo {
                 Change::Rename { from, .. } => permissions_of(&self.root.join(from)).ok(),
                 _ => None,
             };
+            let is_shared = matches!(change, Change::Ensure { .. });
             let mut add = |path, before, after| {
                 steps.push(Step {
                     path,
                     before,
                     after,
+                    is_shared,
                     permissions: permissions.clone(),
                 });
             };
             match *change {
                 Change::Create { path, new } => add(path, None, Some(new)),
-                Change::Replace { path, old, new } => add(path, Some(old), Some(new)),
+                Change::Replace { path, old, new } | Change::Ensure { path, old, new } => {
+                    add(path, Some(old), Some(new));
+                }
                 Change::Rename { from, to, old, new } => {
                     add(to, None, Some(new));
                     add(from, Some(old), None);
@@ -344,7 +371,7 @@ impl Repo {
 
     /// Undoes steps that were taken, the last one first, and removes what was made on
     /// the way. Returns what is left, safe to print.
-    fn undo(&self, steps: &[Step], mut made: Made) -> Vec<String> {
+    fn undo(&self, steps: &[&Step], mut made: Made) -> Vec<String> {
         // This comes first, because the disk may be full.
         let _ = remove_files(&mut made.files);
         let mut left = Vec::new();
@@ -353,6 +380,7 @@ impl Repo {
                 path: step.path,
                 before: step.after,
                 after: step.before,
+                is_shared: false,
                 permissions: step.permissions.clone(),
             };
             if let Err(error) = self.take_step(&back, &mut made) {
@@ -685,6 +713,35 @@ mod tests {
         );
     }
 
+    /// B-007. The first change stands in for that of another run at the same moment, which
+    /// the checks before cannot see coming either.
+    #[test]
+    fn a_change_that_another_run_has_made_is_no_failure() {
+        let (_folder, repo) = sandbox();
+        let (a, b) = (path("docs/a.md"), path("docs/b.md"));
+        let (old, new) = (&b"old"[..], &b"new"[..]);
+        let ensure = |new| Change::Ensure { path: &a, old, new };
+        let replace = || Change::Replace { path: &a, old, new };
+        let create = || Change::Create { path: &b, new };
+        let before = state(&repo);
+        for changes in [
+            [ensure(new), ensure(new), ensure(b"other")],
+            [ensure(new), ensure(new), create()],
+            // Another run may have created a file with the same ID, and then this one must go.
+            [replace(), create(), replace()],
+        ] {
+            let error = repo.write(&changes).unwrap_err();
+            // This would say so if it had tried to undo the second one too.
+            assert!(error.contains("Nothing was changed."), "{error}");
+            assert_eq!(state(&repo), before);
+        }
+        // Another run may rely on what this one has created.
+        repo.write(&[create(), ensure(new), ensure(new)]).unwrap();
+        assert_eq!(state(&repo).len(), before.len() + 1);
+        let a = fs::read_to_string(repo.root.join("docs/a.md")).unwrap();
+        assert_eq!(a, "new");
+    }
+
     /// If it cannot undo something, it must not claim that nothing was changed.
     #[test]
     fn what_cannot_be_undone_is_said() {
@@ -694,11 +751,12 @@ mod tests {
             path,
             before: None,
             after: Some(b"new"),
+            is_shared: false,
             permissions: None,
         };
         // Somebody has changed the one, and removed the other.
         assert_eq!(
-            repo.undo(&[created(&a), created(&b)], Made::default()),
+            repo.undo(&[&created(&a), &created(&b)], Made::default()),
             [
                 "docs/b.md was created (something else changed it just now)",
                 "docs/a.md was created (something else changed it just now)",
@@ -754,6 +812,7 @@ mod tests {
             path: &a,
             before: Some(before),
             after: Some(b"new"),
+            is_shared: false,
             permissions: None,
         };
         let mut made = Made::default();

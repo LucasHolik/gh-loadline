@@ -434,7 +434,7 @@ fn large_size(repo: &Repo, path: &FilePath) -> Option<(u64, String)> {
 /// Whether a file is a record of changes, by its own name or that of a folder it
 /// is in. Those are meant to grow, and agents search them rather than read them
 /// (D-024).
-fn is_changelog(path: impl AsRef<Path>) -> bool {
+pub fn is_changelog(path: impl AsRef<Path>) -> bool {
     let is_record =
         |name: &str| name.starts_with("changelog") || ["releases", "release-notes"].contains(&name);
     let lower = |name: &OsStr| name.to_string_lossy().to_ascii_lowercase();

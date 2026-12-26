@@ -754,6 +754,44 @@ mod baseline {
         assert_eq!(entries(&repo), []);
     }
 
+    #[cfg(unix)]
+    #[track_caller]
+    fn kill_at_the_first_long_file(sandbox: &Sandbox, repo: &Path) {
+        let mut command = sandbox.command("sh", repo);
+        // A file may have 4 KiB, or 8 in some shells. One that is longer ends the process.
+        command.args(["-c", "ulimit -c 0; ulimit -f 8; exec \"$@\"", "sh"]);
+        let killed = run(command.args([env!("CARGO_BIN_EXE_loadline"), "init"]));
+        assert_eq!(killed.code, None, "{killed:?}");
+    }
+
+    /// B-007. Of two runs at the same moment, only one can create a file. The other must stop
+    /// there, before it changes a file that it would then undo for both.
+    #[cfg(unix)]
+    #[test]
+    fn new_files_come_before_one_that_is_changed() {
+        let sandbox = Sandbox::new();
+        let agents = text_of(3_950);
+        let repo = repo_with(&sandbox, &[(AGENTS, &agents)]);
+        kill_at_the_first_long_file(&sandbox, &repo);
+        assert_eq!(read(&repo, AGENTS), agents);
+        assert_has(&read(&repo, CONFIG), &["[records]"]);
+        assert_has(&read(&repo, BASELINE), &[AGENTS]);
+        assert_eq!(read(&repo, CLAUDE), "@AGENTS.md\n");
+        set_up_twice(&sandbox, &repo);
+        assert_passes(&sandbox, &repo);
+        // Only the text for AGENTS.md needs room in the baseline, so CLAUDE.md is there first.
+        let sandbox = Sandbox::new();
+        let baseline = format!("version = 1\n# {}\n[files]\n", "x".repeat(20_000));
+        let repo = repo_with(&sandbox, &[(AGENTS, &agents), (BASELINE, &baseline)]);
+        kill_at_the_first_long_file(&sandbox, &repo);
+        assert_eq!(read(&repo, BASELINE), baseline);
+        assert_has(&read(&repo, CONFIG), &["[records]"]);
+        assert_eq!(read(&repo, CLAUDE), "@AGENTS.md\n");
+        assert_eq!(read(&repo, AGENTS), agents);
+        set_up_twice(&sandbox, &repo);
+        assert_passes(&sandbox, &repo);
+    }
+
     /// The baseline is written first (D-043). If it came last, the next run would find an
     /// AGENTS.md that is over its limit, and nothing would show that it is Loadline's text.
     #[cfg(unix)]
@@ -764,11 +802,7 @@ mod baseline {
         // Longer than a file may be here, which AGENTS.md is not.
         let baseline = format!("version = 1\n# {}\n[files]\n", "x".repeat(20_000));
         let repo = repo_with(&sandbox, &[(CONFIG, &config), (BASELINE, &baseline)]);
-        let mut command = sandbox.command("sh", &repo);
-        // A file may have 4 KiB, or 8 in some shells. One that is longer ends the process.
-        command.args(["-c", "ulimit -c 0; ulimit -f 8; exec \"$@\"", "sh"]);
-        let killed = run(command.args([env!("CARGO_BIN_EXE_loadline"), "init"]));
-        assert_eq!(killed.code, None, "{killed:?}");
+        kill_at_the_first_long_file(&sandbox, &repo);
         assert_eq!(read(&repo, BASELINE), baseline);
         assert!(!repo.join(AGENTS).exists());
         set_up_twice(&sandbox, &repo);
@@ -797,6 +831,29 @@ mod baseline {
 
 mod records_table {
     use super::*;
+
+    /// An index would become records without text, and `check` would pass.
+    #[test]
+    fn a_log_comes_before_a_list_of_its_entries() {
+        let sandbox = Sandbox::new();
+        let index = "# Mine\n\n- D-001: A\n- D-002: B\n- D-003: C\n- D-004: D\n";
+        let old = "## Closed\n\n### D-001. A\n\nWhy.\n\n### D-002. B\n\nWhy.\n";
+        let new = "## Closed\n\n### D-003. C\n\nLike D-001.\n";
+        let files = [(AGENTS, index), ("docs/new.md", new), ("docs/old.md", old)];
+        let repo = repo_with(&sandbox, &files);
+        let expected = "     loadline import docs/old.md (2 entries)\n     loadline import \
+                        docs/new.md (1 entry)\n     loadline import AGENTS.md (4 entries)\n";
+        assert_has(&set_up(&sandbox, &repo), &[expected]);
+        // Nothing but an index has D-004. Without it, nobody needs one.
+        write(
+            &repo,
+            AGENTS,
+            read(&repo, AGENTS).replace("- D-004: D\n", ""),
+        );
+        let text = set_up(&sandbox, &repo);
+        assert_has(&text, &["import docs/old.md", "import docs/new.md"]);
+        assert_lacks(&text, &["import AGENTS.md"]);
+    }
 
     /// Follows the steps that are the same each time, and returns the text of the config.
     fn add_table(repo: &Path, text: &str) {
@@ -1898,4 +1955,173 @@ fn runs_at_the_same_moment_do_no_harm() {
     assert_eq!(files(&repo), files(&alone));
     assert_ok(&init(&sandbox, &repo, &[]), NOTHING);
     assert_passes(&sandbox, &repo);
+}
+
+/// Logs with IDs that no type of record has.
+mod foreign_logs {
+    use super::*;
+
+    const NAMED: &str = "IDs that no type of record has";
+
+    /// Entries with these numbers, each with a heading.
+    fn log(prefix: &str, numbers: &[usize]) -> String {
+        let entry = |own: &usize| format!("### {prefix}-{own:03}: Title\n\nSome text.\n\n");
+        let entries: String = numbers.iter().map(entry).collect();
+        format!("# Log\n\n## Open\n\n{entries}")
+    }
+
+    /// What `init` says about such logs, if it says anything.
+    fn named(sandbox: &Sandbox, files: &[(&str, &str)]) -> Option<String> {
+        let repo = repo_with(sandbox, files);
+        let run = init(sandbox, &repo, &["--dry-run"]);
+        assert_eq!((run.code, run.stderr.as_str()), (Some(0), ""), "{run:?}");
+        fs::remove_dir_all(repo).unwrap();
+        let start = run.stdout.find(NAMED)?;
+        Some(run.stdout[start..].to_owned())
+    }
+
+    /// The lines and the commands do what they are for, in any order that people do it, and
+    /// a second run says the same.
+    #[test]
+    fn they_are_named_with_a_way_to_import_them() {
+        let sandbox = Sandbox::new();
+        let bugs = log("BUG", &[1, 2, 3]);
+        let old_bugs = log("BUG", &[6, 5, 4]);
+        let choices = log("ADR", &[1, 2, 3, 5]).replace("## Open", "## Accepted");
+        let files = [
+            ("docs/bugs.md", bugs.as_str()),
+            ("docs/old bugs.md", old_bugs.as_str()),
+            ("DECISIONS.md", choices.as_str()),
+        ];
+        let repo = repo_with(&sandbox, &files);
+        let text = set_up(&sandbox, &repo);
+        let expected = "These logs have IDs that no type of record has: DECISIONS.md (4 entries, \
+                        such as ADR-001), docs/bugs.md (3 entries, such as BUG-001), docs/old \
+                        bugs.md (3 entries, such as BUG-006).";
+        let commands = "without `--write`:\n\n     loadline import DECISIONS.md\n     loadline \
+                        import docs/bugs.md\n     loadline import \"docs/old bugs.md\"\n";
+        assert_has(&text, &[expected, commands]);
+        let again = set_up(&sandbox, &repo);
+        assert_has(&again, &[NOTHING, expected]);
+        assert_passes(&sandbox, &repo);
+
+        let (_, lines) = text.split_once("at the end of loadline.toml:\n\n").unwrap();
+        let (lines, _) = lines.split_once("\n\nThen look").unwrap();
+        let lines = lines.lines().map(|own| own.trim_start().to_owned() + "\n");
+        let lines: String = lines.collect();
+        write(&repo, CONFIG, read(&repo, CONFIG) + "\n" + &lines);
+        assert_passes(&sandbox, &repo);
+        for (name, _) in files {
+            let run = run(&mut sandbox.loadline(&repo, &["import", name, "--write"]));
+            assert_eq!((run.code, run.stderr.as_str()), (Some(0), ""), "{run:?}");
+            fs::remove_file(repo.join(name)).unwrap();
+        }
+        assert_passes(&sandbox, &repo);
+        assert_eq!(set_up(&sandbox, &repo), format!("{NOTHING}\n"));
+    }
+
+    /// A type for them would turn on `check` for records before that can pass.
+    #[test]
+    fn they_wait_until_check_looks_at_records() {
+        let sandbox = Sandbox::new();
+        let bugs = log("BUG", &[1, 2, 3]);
+        let files = [
+            (AGENTS, "See D-001.\n"),
+            ("docs/decisions.md", "## Closed\n### D-001. A\n"),
+            ("docs/bugs.md", bugs.as_str()),
+        ];
+        let text = named(&sandbox, &files).unwrap();
+        assert_has(&text, &["run `loadline init` again after these steps"]);
+        assert_lacks(&text, &["prefix = "]);
+    }
+
+    /// The built-in type for bugs would write to a folder that cannot be there.
+    #[test]
+    fn a_type_is_named_only_if_it_can_be_written() {
+        let sandbox = Sandbox::new();
+        let bugs = log("BUG", &[1, 2, 3]);
+        let files = [("docs/known bugs.md", bugs.as_str()), ("docs/bugs", "x")];
+        let text = named(&sandbox, &files).unwrap();
+        let expected = "[records.bug-2]\n     prefix = \"BUG\"\n     folder = \"docs/bug-2\"\n";
+        assert_has(&text, &[expected]);
+        // Neither can this one.
+        let more = [("docs/bug-2", "x"), ("docs/bug-3", "x")];
+        assert_eq!(named(&sandbox, &[&files[..], &more].concat()), None);
+    }
+
+    /// Each prefix takes a while, so the rest has to wait for the next run.
+    #[test]
+    fn many_prefixes_are_named_a_few_at_a_time() {
+        let sandbox = Sandbox::new();
+        let logs = ('A'..='L').map(|own| {
+            let prefix = format!("P{own}");
+            (format!("docs/{prefix}/bugs.md"), log(&prefix, &[1, 2, 3]))
+        });
+        let logs: Vec<_> = logs.collect();
+        let files: Vec<_> = logs.iter().map(|(path, own)| (&**path, &**own)).collect();
+        let repo = repo_with(&sandbox, &files);
+        let mut found = Vec::new();
+        for _ in 0..3 {
+            let text = set_up(&sandbox, &repo);
+            found.push(text.matches("prefix = ").count());
+            if let Some((_, lines)) = text.split_once("at the end of loadline.toml:\n\n") {
+                let (lines, _) = lines.split_once("\n\nThen look").unwrap();
+                write(&repo, CONFIG, format!("{}\n{lines}\n", read(&repo, CONFIG)));
+            }
+        }
+        assert_eq!(found, [10, 2, 0]);
+    }
+
+    /// To name what is no log would be worse than to leave one out.
+    #[test]
+    fn what_is_no_clear_log_is_not_named() {
+        let sandbox = Sandbox::new();
+        let bugs = log("BUG", &[1, 2, 3]);
+        let long = format!("{bugs}\n## Notes\n\n{}", "Other text. ".repeat(100));
+        let text = "# Notes\n\nDo JIRA-123, JIRA-124 and JIRA-125, as in RFC-2119 and UTF-8.\n";
+        let short = bugs.replace("-00", "-");
+        for (name, text) in [
+            ("docs/notes.md", text.to_owned()),
+            ("CHANGELOG.md", bugs.clone()),
+            ("docs/releases/v1.md", bugs.clone()),
+            ("docs/work.md", log("JIRA", &[1, 2, 3])),
+            ("docs/standards.md", log("RFC", &[2119, 8174, 9110])),
+            ("docs/encodings.md", log("UTF", &[8, 16, 32])),
+            ("docs/requirements.md", log("FR", &[1, 2, 3])),
+            // Not this repository's own.
+            ("tests/fixtures/bugs.md", bugs.clone()),
+            ("docs/Examples/one/bugs.md", bugs.clone()),
+            // Too few, too far apart, not from the start, and with too few digits.
+            ("docs/bugs.md", log("BUG", &[1, 2])),
+            ("docs/bugs.md", log("BUG", &[1, 200, 900])),
+            ("docs/bugs.md", log("BUG", &[1201, 1202, 1203])),
+            ("docs/bugs.md", short),
+            // An ID twice, a document that has some entries, and examples.
+            ("docs/bugs.md", log("BUG", &[1, 2, 3, 3])),
+            ("docs/bugs.md", long),
+            ("docs/bugs.md", format!("```\n{bugs}```\n")),
+        ] {
+            let found = named(&sandbox, &[(name, &text)]);
+            assert_eq!(found, None, "{name}: {text}");
+        }
+        // Each of these is just clear enough.
+        let part = format!("{bugs}\n## Notes\n\n{}", "x".repeat(bugs.len() / 2));
+        let less = format!("{bugs}\n## Notes\n\n{}", "x".repeat(bugs.len()));
+        assert_eq!(named(&sandbox, &[("docs/bugs.md", &less)]), None);
+        for text in [part, log("BUG", &[2, 3, 30]), log("BUG", &[10, 11, 12])] {
+            assert!(
+                named(&sandbox, &[("docs/bugs.md", &text)]).is_some(),
+                "{text}"
+            );
+        }
+        for numbers in [[2, 3, 31], [11, 12, 13]] {
+            let text = log("BUG", &numbers);
+            assert_eq!(named(&sandbox, &[("docs/bugs.md", &text)]), None);
+        }
+        // The same IDs for different things in two files.
+        let other = log("BUG", &[3, 4, 5]);
+        let files = [("a/bugs.md", bugs.as_str()), ("b/bugs.md", &other)];
+        assert_eq!(named(&sandbox, &files), None);
+        assert!(named(&sandbox, &files[..1]).is_some());
+    }
 }

@@ -131,8 +131,8 @@ pub fn create(
         ));
     }
     notes.extend(path_notes);
-    let hints = explain_unmatched(repo, config, &paths, &path, &found);
-    notes.extend(found);
+    let hints = explain_unmatched(repo, config, &paths, &path, &found.notes);
+    notes.extend(found.notes);
     notes.extend(hints);
     Ok(Written {
         output: path.to_string(),

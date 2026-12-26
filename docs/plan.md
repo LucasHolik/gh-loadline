@@ -77,18 +77,39 @@ Tests with a time bound must leave room for the Intel macOS runner (B-002).
 
 **Existing tests affected**: none.
 
-## Part 6: try it, document and release v0.3.0
+## Part 6a: what real repositories showed
 
-**Status**: todo
+**Status**: on `phase-3-part6a-trial`, built in three attempts. The third review found one form of a status that D-045 listed and the code missed. No log of the trial has it, so it was removed from both instead of being tried a fourth time. The second review found titles such as `D-001. Draft: use X`, and labels such as `Status: Accepted, then dropped`, that nothing named, and approved the rest in substance. The first review found many ways to state a status that nothing named, a step that led to an index instead of the log, and rules without tests. B-006 and B-007 are fixed here too. See D-045 for what was decided
+
+**Goal**: `import` and `init` serve the logs that people really have.
+
+`init` and `import` were tried on 61 public repositories, 32 of them with logs (2026-12-26). `check` passed after every `init`, and the texts of all 555 entries that were compared were right. This is what was not:
+
+**Changes**
+
+- **`--status` hides what an entry says about itself.** An entry with a line such as `Status: Superseded` gets that status, as a date is read from such a line (D-039). It counts before headings and `--status`. If it is no status of the type, such as `Tentative`, the entry gets none from it, and is named with what it says, also if a heading or `--status` gives one. A title that has another status in brackets or capitals, such as `[proposed]` or `OPEN`, never decides, but is named too.
+- **Headings** such as `## Fixed bugs`, `## Open issues` and `## Fixed (2026)` give a status: a status, then at most one general noun, and brackets that hold only a number or a date. For any other heading above an entry without a status, the message quotes it and says which words are read, instead of saying that there is none.
+- **Other prefixes**, such as `BUG`, `ADR`, `DEC` and `KI`, which most real logs have. The refusal prints lines for a type that fits, as a whole file if there is no `loadline.toml`. `init` names such logs, with the way to import them. An ID with too few digits, such as `KI-1`, gets a way out.
+- **Two logs of one type**: after the first import, the steps name the other log that has the IDs that are missing, instead of telling people to correct them.
+- **A second import when Git ignores the records** says so, instead of telling people to move them.
+- **`paths`**: the steps after an import say that records without them are found only where their ID is cited.
+
+**Tests**: each of these, from shortened copies of the shapes that were found, with made-up text.
+
+**Acceptance criteria**: what looks like another status than an entry gets, in the forms that D-045 lists, is named, and following every printed step ends with a passing `check`.
+
+**Existing tests affected**: those of `import` that quote the changed messages.
+
+## Part 6b: document and release v0.3.0
+
+**Status**: in progress on `phase-3-part6-release`
 
 **Goal**: v0.3.0 is out.
 
 **Changes**
 
-- Try `init` and `import` on public repositories with long agent files and logs, as for D-024, and fix what that shows.
-- Install to first useful output in under a minute, measured.
-- README: `baseline` and `import` with `--write` are built but not in it yet, because it describes the last release. It says that six commands work, that only `new` and `renumber` write files, and that splitting logs is not done yet, and its exit code 2 names mistakes in `loadline.toml`, but not in `loadline-baseline.toml`.
-- ARCHITECTURE.md, `docs/json.md`, `docs/releases/v0.3.0.md`, the summary in `docs/completed_plan.md`, and version 0.3.0.
+- README, ARCHITECTURE.md, `docs/json.md`, `docs/releases/v0.3.0.md`, the summary in `docs/completed_plan.md`, and version 0.3.0.
+- Install to first useful output in under a minute, measured: 0.55 s for the download of the binary and the first `check` (2026-12-26), without finding the page.
 
 **Tests**: the release itself, and `after-release.yml`.
 

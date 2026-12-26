@@ -1,24 +1,28 @@
 //! Writes the records that a log would become, and says what to do next.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fmt::Write;
 use std::path::Path;
+use std::ptr;
 
 use super::preview::{MOST_NAMED, entries};
-use super::{Draft, Log};
-use crate::check;
+use super::{Draft, Log, Source, documents, import_command};
+use crate::check::{self, Report};
 use crate::citations::ids_in;
 use crate::config::{BASELINE_FILE, Config};
 use crate::entry;
-use crate::findings::{Finding, Kind};
+use crate::findings::{Finding, Findings, Kind, Severity};
 use crate::measure::Measured;
 use crate::records::{Records, SUPERSEDED};
 use crate::repo::{Change, FilePath, Repo};
 use crate::text::{count, excerpt, how_to_find, list_and_more, thousands};
-use crate::writing::{self, Target, Written};
+use crate::writing::{self, Outcome, Target, Written};
 
 /// The most things to settle that the error names. The preview has all of them.
 const MOST_BLOCKERS: usize = 20;
+/// The most other logs that are named. An import of one names the rest.
+const MOST_LOGS: usize = 20;
 /// The most records that may have replaced another one that are named.
 const MOST_SUCCESSORS: usize = 3;
 
@@ -101,7 +105,20 @@ impl Log {
         let superseded: HashSet<_> = superseded.map(|own| own.path.exact()).collect();
         let is_long_known = !self.has_baseline;
         let long_paths: HashSet<_> = long.iter().map(|own| own.path.exact()).collect();
+        let others = if self.has_table {
+            self.other_logs(repo, records)
+        } else {
+            Vec::new()
+        };
+        // The IDs that `check` misses, but that entries of these logs have.
+        let missing = RefCell::new(HashSet::new());
         let is_known = |finding: &Finding| {
+            if let Some(id) = finding.record()
+                && others.iter().any(|own| own.entries.contains_key(id))
+            {
+                missing.borrow_mut().insert(id.to_owned());
+                return true;
+            }
             let paths = match finding.kind() {
                 Kind::RecordSupersededByNone => &superseded,
                 Kind::FileOverLimit if is_long_known => &long_paths,
@@ -110,13 +127,45 @@ impl Log {
             finding.path().is_some_and(|own| paths.contains(own))
         };
         let before = check::run(repo, config, records, false);
-        let notes = writing::write(repo, &before, &targets, &changes, is_known)?;
-        Ok(Written {
-            output: self.describe(
-                &long,
-                before.files().iter().any(Measured::is_over),
-                new_entries.len(),
+        let Outcome { notes, after } = writing::write(repo, &before, &targets, &changes, is_known)?;
+        let are_others_long = before.files().iter().any(Measured::is_over);
+        // Until there is a `[records]` table, only `init` can say what comes before it, such as
+        // another log, so nothing here names the table. A baseline that somebody wrote by hand
+        // would keep `init` from accepting the other files that are too long already, so
+        // nothing tells anybody to write one (D-043). If `check` looks at records and nothing
+        // is too long, none is needed.
+        let is_all_short = long.is_empty() && !are_others_long;
+        let needs_init = !self.has_table || !self.has_baseline && !is_all_short;
+        let left = match &after {
+            Some(after) if !needs_init => {
+                let new = after.since(&before, None);
+                self.explain_errors(after, &new, is_known)
+            }
+            _ => None,
+        };
+        let missing = missing.borrow();
+        let steps = [
+            (!self.ignored.is_empty())
+                .then(|| "Correct the .gitignore, as the warning says.".to_owned()),
+            explain_other_logs(&others, &missing),
+            self.explain_successors(),
+            Some(self.explain_log(needs_init)),
+            needs_init.then(|| self.explain_init(&long, are_others_long)),
+            left,
+            Some(
+                "Run `loadline check`, and commit the new files. They have no `paths`, so `loadline \
+                 context` finds each only for files that cite its ID. For others, add some to its \
+                 frontmatter."
+                    .to_owned(),
             ),
+        ];
+        let mut output = self.describe(&long, new_entries.len());
+        output.push_str("\n\nWhat to do next:");
+        for (index, step) in steps.into_iter().flatten().enumerate() {
+            let _ = write!(output, "\n{}. {step}", index + 1);
+        }
+        Ok(Written {
+            output,
             notes,
             is_changed: true,
         })
@@ -150,9 +199,59 @@ impl Log {
         text
     }
 
-    /// Says what was written, and what is left to do. `are_others_long` says whether a file
-    /// that was there before is over its limit.
-    fn describe(&self, long: &[&Draft], are_others_long: bool, new_entries: usize) -> String {
+    /// Other documents with entries that no record has, and with IDs like those that this
+    /// writes.
+    fn other_logs(&self, repo: &Repo, records: &Records) -> Vec<Source> {
+        let written: HashSet<&str> = self
+            .drafts
+            .iter()
+            .map(|own| own.entry.id.as_str())
+            .collect();
+        let prefixes = written.iter().filter_map(|own| own.split('-').next());
+        let prefixes: HashSet<String> = prefixes.map(str::to_owned).collect();
+        // This leaves out the log itself too.
+        let is_missing = |id: &str| !written.contains(id) && !records.exists(id);
+        let all = documents(repo, records);
+        // To split each would take long.
+        let all = all.filter(|(_, text)| ids_in(text, &prefixes).any(|(_, id)| is_missing(id)));
+        all.filter_map(|(path, text)| Source::new(path, &text, &self.types, is_missing))
+            .collect()
+    }
+
+    /// What `check` fails on, but for what is settled in another way. What is new is named
+    /// in a warning.
+    fn explain_errors(
+        &self,
+        after: &Report,
+        new: &[&Finding],
+        is_settled: impl Fn(&Finding) -> bool,
+    ) -> Option<String> {
+        let errors = after.findings();
+        let errors = errors.filter(|own| own.severity() == Severity::Error && !is_settled(own));
+        // A step before this deletes the log.
+        let log = self.path.exact();
+        let errors = errors.filter(|own| self.is_more_than_a_log() || own.path() != Some(&log));
+        let is_new = |own: &&Finding| new.iter().any(|new| ptr::eq(*new, *own));
+        let (new, old): (Vec<_>, Vec<_>) = errors.partition(is_new);
+        let mut text = match (new.is_empty(), old.is_empty()) {
+            (true, true) => return None,
+            (false, true) => return Some("Correct each error in the warning.".to_owned()),
+            (true, false) => "Correct this".to_owned(),
+            (false, false) => "Correct each error in the warning, and this".to_owned(),
+        };
+        let mut found = Findings::default();
+        old.into_iter().for_each(|own| found.add(own.clone()));
+        let found = found.to_string();
+        let found = found.trim_end().replace('\n', "\n     ");
+        let _ = write!(
+            text,
+            ", on which `loadline check` failed before already:\n\n     {found}\n"
+        );
+        Some(text)
+    }
+
+    /// Says what was written.
+    fn describe(&self, long: &[&Draft], new_entries: usize) -> String {
         let mut text = format!(
             "{} from {} written:",
             match self.drafts.len() {
@@ -184,23 +283,6 @@ impl Log {
         }
         remarks.extend(self.explain_outgrown());
         self.add_what_to_know(&mut text, remarks);
-        text.push_str("\n\nWhat to do next:");
-        // Until there is a `[records]` table, only `init` can say what comes before it, such as
-        // another log, so nothing here names the table. A baseline that somebody wrote by hand
-        // would keep `init` from accepting the other files that are too long already, so
-        // nothing tells anybody to write one (D-043). If `check` looks at records and nothing
-        // is too long, none is needed.
-        let is_all_short = long.is_empty() && !are_others_long;
-        let needs_init = !self.has_table || !self.has_baseline && !is_all_short;
-        let steps = [
-            self.explain_successors(),
-            Some(self.explain_log(needs_init)),
-            needs_init.then(|| self.explain_init(long, are_others_long)),
-            Some("Run `loadline check`, and commit the new files.".to_owned()),
-        ];
-        for (index, step) in steps.into_iter().flatten().enumerate() {
-            let _ = write!(text, "\n{}. {step}", index + 1);
-        }
         text
     }
 
@@ -275,10 +357,15 @@ impl Log {
         Some(text)
     }
 
+    /// Whether it has to stay once its entries are records.
+    fn is_more_than_a_log(&self) -> bool {
+        let name = self.path.as_ref().file_name().unwrap_or_default();
+        entry::is_entry(&self.path) || name.eq_ignore_ascii_case("README.md")
+    }
+
     /// What to do with the log.
     fn explain_log(&self, needs_init: bool) -> String {
-        let name = self.path.as_ref().file_name().unwrap_or_default();
-        if entry::is_entry(&self.path) || name.eq_ignore_ascii_case("README.md") {
+        if self.is_more_than_a_log() {
             return format!(
                 "Look at the records, then remove the entries that they came from, and nothing \
                  else, from {}. It has not changed, so their IDs are in two places until then. \
@@ -286,6 +373,7 @@ impl Log {
                 self.path
             );
         }
+        let name = self.path.as_ref().file_name().unwrap_or_default();
         let find = how_to_find(&name.to_string_lossy());
         format!(
             "Look at the records, then delete {}. It has not changed, so its IDs are in two places \
@@ -303,4 +391,28 @@ impl Log {
             }
         )
     }
+}
+
+/// Names the logs that have the IDs which `check` misses.
+fn explain_other_logs(logs: &[Source], missing: &HashSet<String>) -> Option<String> {
+    let missing: HashSet<&str> = missing.iter().map(String::as_str).collect();
+    let first = excerpt(missing.iter().min()?);
+    let logs = Source::choose(logs, &missing);
+    let commands = logs.iter().take(MOST_LOGS);
+    let commands = commands.map(|own| format!("\n     {}", import_command(&own.path)));
+    let mut commands: String = commands.collect();
+    if logs.len() > MOST_LOGS {
+        let _ = write!(commands, "\n     and {} more", logs.len() - MOST_LOGS);
+    }
+    let (log, has) = match logs.len() {
+        1 => ("this log", "has"),
+        _ => ("these logs", "have"),
+    };
+    let number = missing.len();
+    Some(format!(
+        "Import {log} too, which {has} {}, such as {first}. `loadline check` misses {} until \
+         then. Without `--write`, it only shows what would become of it:\n{commands}\n",
+        count(number, "cited ID"),
+        if number == 1 { "it" } else { "them" },
+    ))
 }

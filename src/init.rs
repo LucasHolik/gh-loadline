@@ -1,10 +1,8 @@
 //! The `init` command: sets up Loadline in a repository, so that `check` passes straight
 //! after. It works out everything first, on a view of the repository as it will be, and
-//! then writes all of it or nothing. Its children: `init/block.rs` has the text for agents,
-//! `init/claude.rs` sees to it that Claude Code reads that, and `init/table.rs` decides
-//! about the `[records]` table.
+//! then writes all of it or nothing. Its children: `init/claude.rs` sees to it that Claude
+//! Code reads the block for agents, and `init/table.rs` decides about the `[records]` table.
 
-mod block;
 mod claude;
 mod table;
 
@@ -12,10 +10,12 @@ use std::collections::HashMap;
 use std::fmt::Write;
 use std::path::Path;
 
+use crate::block;
 use crate::check::{self, Report};
 use crate::config::{self, BASELINE_FILE, Baseline, Config, FILE as CONFIG_FILE, Growth};
 use crate::findings::{Finding, Findings, Kind, Severity};
 use crate::hook;
+use crate::logs;
 use crate::measure::{self, Measured};
 use crate::records::Records;
 use crate::repo::{Change, FilePath, ReadError, Repo};
@@ -74,6 +74,8 @@ struct Notes {
     edited: Vec<FilePath>,
     /// Whether steps have them edit others too, whichever they are.
     has_corrections: bool,
+    /// Logs that could become records too, and how.
+    foreign: Option<String>,
 }
 
 /// Works out what `init` does here, and writes nothing. The error is safe to print, and is
@@ -143,9 +145,13 @@ pub fn plan(
         files.push(first_baseline(&sizes_before, &sizes, &mut notes)?);
     }
 
-    // The baseline comes first. If something kills Loadline half way, the next run finds
-    // room for what is not there yet, rather than a file that has grown without any.
-    files.sort_by_key(|own| own.path != at_the_top(BASELINE_FILE));
+    let is_long = |file: &NewFile| {
+        let sizes = sizes(&with(repo, [file])).unwrap_or_default();
+        sizes
+            .iter()
+            .any(|own| own.path == file.path && own.is_over())
+    };
+    files.sort_by_cached_key(|own| place_of(own, is_long));
     let changes: Vec<_> = files.iter().map(NewFile::change).collect();
     repo.check_changes(&changes)?;
     drop(changes);
@@ -159,6 +165,9 @@ pub fn plan(
         notes.steps.extend(table::steps(&after, &unknown)?);
     }
     notes.has_corrections = notes.steps.len() > steps;
+    let foreign = logs::find_foreign(&after.repo, &after.config, &after.records);
+    let has_table = after.config.record_limit().is_some();
+    notes.foreign = foreign.map(|own| table::explain_foreign(&own, has_table));
     let mut output = describe(repo, &files, &notes);
     let hook = with_hook.then(|| {
         let is_new = hook::plan(repo).map(|own| {
@@ -280,7 +289,7 @@ impl NewFile {
     fn change(&self) -> Change<'_> {
         let (path, new) = (&self.path, self.new.as_slice());
         match &self.old {
-            Some(old) => Change::Replace { path, old, new },
+            Some(old) => Change::Ensure { path, old, new },
             None => Change::Create { path, new },
         }
     }
@@ -458,6 +467,22 @@ fn growths(
     grown
 }
 
+/// Where a file comes in the order in which they are written. New ones are first: if two runs
+/// do this at the same moment, only one of them can create a file. The other then stops before
+/// it changes a file that was there, and does not undo what the first one did to it (B-007).
+///
+/// One that is too long as soon as it is there needs room in the baseline before that. If
+/// something kills Loadline half way, the next run would find it without any.
+fn place_of(file: &NewFile, is_long: impl Fn(&NewFile) -> bool) -> usize {
+    let is_baseline = file.path == at_the_top(BASELINE_FILE);
+    match &file.old {
+        None if !is_long(file) => 0,
+        Some(_) if is_baseline => 1,
+        None => 2,
+        Some(_) => 3,
+    }
+}
+
 /// Makes room in the baseline for what this run writes, and for nothing else.
 fn make_room(
     repo: &Repo,
@@ -618,6 +643,8 @@ fn name_files<'f>(paths: impl Iterator<Item = &'f FilePath>) -> String {
 }
 
 fn describe(repo: &Repo, files: &[NewFile], notes: &Notes) -> String {
+    let foreign = notes.foreign.as_ref();
+    let foreign = foreign.map_or(String::new(), |own| format!("\n\n{own}"));
     let mut steps = notes.steps.clone();
     let mut text = if files.is_empty() {
         "Loadline is set up here already, and there was nothing to write.".to_owned()
@@ -628,7 +655,7 @@ fn describe(repo: &Repo, files: &[NewFile], notes: &Notes) -> String {
         let _ = write!(text, "\n- {own}");
     }
     if files.is_empty() && steps.is_empty() {
-        return text;
+        return text + &foreign;
     }
     let to_commit = name_files(files.iter().map(|own| &own.path).chain(&notes.edited));
     steps.push(match (to_commit.as_str(), notes.has_corrections) {
@@ -647,6 +674,7 @@ fn describe(repo: &Repo, files: &[NewFile], notes: &Notes) -> String {
     for (index, step) in steps.iter().enumerate() {
         let _ = write!(text, "\n{}. {step}", index + 1);
     }
+    text.push_str(&foreign);
     if !files.is_empty() {
         text.push_str(
             "\n\nIf you use Loadline as an extension of gh, this makes `git loadline` a shorter \
