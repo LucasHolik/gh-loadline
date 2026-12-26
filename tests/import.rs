@@ -897,6 +897,25 @@ mod own_status {
     }
 
     #[test]
+    fn hostile_logs_that_deny_statuses_are_read_quickly() {
+        let started = Instant::now();
+        let different: String = (0..10_000).map(|own| format!("Not open {own}. ")).collect();
+        for log in [
+            "Not open ".repeat(20_000),
+            "Not ".repeat(20_000),
+            "Not\nopen\n".repeat(10_000),
+            different.replace(". ", ".\n"),
+            different,
+            "`a` <!-- b --> Not open. ".repeat(5_000),
+        ] {
+            let found = preview(&format!("### D-001. a\n\n{log}"), &[], &[]);
+            assert!(found.starts_with(ONE), "{found}");
+            assert!(found.len() < 12_000, "{found}");
+        }
+        assert!(started.elapsed() < Duration::from_secs(60));
+    }
+
+    #[test]
     fn a_line_of_the_entry_decides_before_headings_and_the_option() {
         for line in [
             "Status: Superseded",
@@ -1072,6 +1091,154 @@ mod own_status {
         let found = preview(&log, &[], &[]);
         let expected = "\"Status: open since 100\": D-100\n    and 3 more: D-101, D-102, D-103\n";
         assert_has(&found, &[expected]);
+    }
+
+    const GIVEN: [&str; 2] = ["--status", "handled"];
+    const LIST: &str = "Only English words are known:\n";
+
+    /// Whoever gives all entries one status has to see each that denies it, wherever it does.
+    #[test]
+    fn a_sentence_that_denies_a_status_is_quoted_wherever_it_is() {
+        const LOW: &str = "Not handled, low priority";
+        for (text, says) in [
+            ("Text. Not handled, low priority.", LOW),
+            ("Text. Not handled, low priority. More.", LOW),
+            // What comes before it does not matter.
+            ("As in (D-033). Not handled, low priority.", LOW),
+            ("**It is `x`.** Not handled, low priority.", LOW),
+            ("Text. **Not handled**, low priority.", LOW),
+            ("Text (Not handled, low priority). More.", LOW),
+            ("Text \u{2014} Not handled, low priority", LOW),
+            ("| a | Not handled, low priority |", LOW),
+            ("See <!-- x --> Not handled, low priority.", LOW),
+            ("<!-- x --> Not handled, low priority.", LOW),
+            ("See [Not handled, low priority](spec.md).", LOW),
+            ("It is NOT handled, on purpose.", "NOT handled, on purpose"),
+            // Nor does another status before it.
+            ("Handled by hand. Not handled, low priority.", LOW),
+            ("The status is open. Not handled, low priority.", LOW),
+            // Lines may end anywhere, also in code.
+            ("Text goes\non. Not handled, low priority.", LOW),
+            ("Text goes on.\r\nNot handled, low priority.\r\nMore.", LOW),
+            ("Text goes on. Not\nhandled, low priority.", LOW),
+            ("Text goes on. Not\r\nhandled, low priority.", LOW),
+            ("> Text goes on. Not\n> handled, low priority.", LOW),
+            ("- Text goes on. Not\n  handled, low priority.\n- More", LOW),
+            ("Then `git\ncommit` fails. Not handled, low priority.", LOW),
+            ("Such as `` ` ``. Not handled, low priority.", LOW),
+        ] {
+            let found = preview(&format!("### E-001. A\n\n{text}\n"), &[], &GIVEN);
+            assert_has(&found, &[&format!("{LIST}    \"{says}\": E-001\n")]);
+            assert_has(&found, &["edge-case, handled: 1 in", ", says \""]);
+            // An item of a list has its text beside the title.
+            if !text.starts_with(['|', '>', '-', '<']) {
+                let text = text.replace('\n', "\n  ");
+                let found = preview(&format!("- **E-001. A.** {text}\n"), &[], &GIVEN);
+                assert_has(&found, &[&format!("    \"{says}\": E-001\n")]);
+            }
+        }
+        // However long the line is.
+        let log = format!("### E-001. A\n\n{}Not handled.\n", "Text. ".repeat(1_000));
+        let expected = format!("{LIST}    \"Not handled\": E-001\n");
+        assert_has(&preview(&log, &[], &GIVEN), &[&expected]);
+        // Nor does the end of the title matter, if it is a part of the text.
+        let log = "- E-001: An open file. Not handled, low priority.\n";
+        assert_has(&preview(log, &[], &GIVEN), &[LOW]);
+    }
+
+    #[test]
+    fn what_only_looks_as_if_it_denies_a_status_is_not_quoted() {
+        for text in [
+            "It is not handled on Windows.",
+            "It prints `Not handled` then.",
+            "It prints `error: Not\nhandled` then.",
+            "It prints ``a ` Not handled`` then.",
+            "Text.\n\n```\nText. Not handled.\n```",
+            "> ```\n> Text. Not handled.\n> ```",
+            "Text. <!-- Not handled. --> More.",
+            "Text. <!-- a\nb. Not handled. --> More.",
+            "Not easy, but handled.",
+            "Did it? Not\n\nhandled by us.",
+            "Does it stay? Not. Handled by hand.",
+            "Nothing handled it. Note handled files.",
+        ] {
+            let found = preview(&format!("### E-001. A\n\n{text}\n"), &[], &GIVEN);
+            assert_has(&found, &["edge-case, handled: 1 in"]);
+            assert_lacks(&found, &["says", "another status"]);
+        }
+    }
+
+    /// It never says which status it is instead, so somebody has to look.
+    #[test]
+    fn a_sentence_that_denies_any_status_is_quoted_once_for_each_entry() {
+        let log = "## Withdrawn\n\n### D-001. A\n\nText. Not accepted, too slow.\n\n## Accepted\n\n\
+                   ### D-002. B\n\n2026-01-01: Not superseded yet. Text. Not decided by us. Not \
+                   decided by us.\n\n### D-003. Not open to all. More\n\nStatus: Not accepted, too \
+                   slow. Why.\n";
+        let expected = "\n    \"Not accepted, too slow\": D-001\n    \"Not decided by us\": \
+                        D-002\n    \"2026-01-01: Not superseded yet\": D-002\n    \"Not open to all. \
+                        More\": D-003\n    \"Status: Not accepted, too slow. Why\": D-003\n";
+        assert_has(&preview(log, &[], &[]), &[expected]);
+        let log = "### E-001. A\n\nStatus: Not handled, low priority\n";
+        let expected = format!("{LIST}    \"Status: Not handled, low priority\": E-001\n\n");
+        assert_has(&preview(log, &[], &GIVEN), &[&expected]);
+    }
+
+    /// A type may have a status that starts with "Not" itself, and any other word for one.
+    #[test]
+    fn a_sentence_that_denies_a_status_may_name_one_of_the_type() {
+        let config = "version = 1\n[records.edge-case]\nprefix = \"E\"\nopen = [\"open\"]\n\
+                      active = [\"not-planned\", \"live\"]\nretired = [\"gone\"]\n";
+        let log = "### E-001. A\n\nText. Not live.\n\n### E-002. B\n\nText. Not planned.\n\n\
+                   ### E-003. C (Not planned)\n\nText.\n";
+        for (status, expected) in [
+            (
+                "live",
+                "    \"Not live\": E-001\n    \"Not planned\": E-002, E-003\n\n",
+            ),
+            ("not-planned", "    \"Not live\": E-001\n\n"),
+        ] {
+            let config = [("loadline.toml", config)];
+            let found = preview(log, &config, &["--status", status]);
+            assert_has(&found, &[&format!("{LIST}{expected}")]);
+        }
+    }
+
+    /// With thousands of them, somebody needs all the names, and only once.
+    #[test]
+    fn every_entry_that_denies_its_status_is_named() {
+        let mut log = String::new();
+        for index in 1..=3_000 {
+            let _ = write!(
+                log,
+                "### E-{index:04}. A\n\nText. Not handled, no plan to.\n\n"
+            );
+        }
+        // Too many that are all different to show each, and others that are less sure.
+        for index in 3_001..=3_120 {
+            let _ = write!(
+                log,
+                "### E-{index}. A\n\nStatus: since {index}\n\nText. Not handled in {index}. Not \
+                 fixed in {index}.\n\n"
+            );
+        }
+        let found = preview(&log, &[], &GIVEN);
+        let list = found.split_once(LIST).unwrap().1;
+        let list = list.split_once("\n\n").unwrap().0;
+        assert_eq!(list.lines().count(), 101, "{list}");
+        let first = list.lines().next().unwrap();
+        assert!(first.starts_with("    \"Not handled, no plan to\": E-0001, E-0002,"));
+        assert!(first.ends_with(", E-3000"), "{first}");
+        let last = list.lines().last().unwrap();
+        assert!(
+            last.starts_with("    and 261 more: E-3050, E-3051,"),
+            "{last}"
+        );
+        for index in 3_050..=3_120 {
+            assert_eq!(last.matches(&format!("E-{index}")).count(), 1, "{last}");
+        }
+        let is_shown = |own: &str| own.starts_with("    \"Not ");
+        assert_eq!(list.lines().filter(|own| is_shown(own)).count(), 100);
     }
 
     #[test]

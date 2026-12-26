@@ -602,6 +602,9 @@ impl<'t> Splitter<'t> {
     /// Whatever in an entry looks like its status, in its title and in its lines after that.
     /// What is in code or in a comment is about something else.
     fn said(&self, title: Range<usize>, lines: Range<usize>) -> Vec<Said> {
+        let start = title.start;
+        let is_meant = |at| !self.outline.is_unread(start + at);
+        let mut denied = self.reader.denied(&self.text[start..lines.end], is_meant);
         let mut start = lines.start;
         let lines = self.text[lines].split_inclusive('\n');
         let lines = lines.filter(|line| {
@@ -614,7 +617,12 @@ impl<'t> Splitter<'t> {
                     Some("in code" | "in a comment")
                 )
         });
-        self.reader.said(&self.text[title], lines)
+        let found = self.reader.said(&self.text[title], lines);
+        // What comes before it in the line may be quoted too, and once is enough.
+        let quoted: HashSet<&str> = found.iter().filter_map(Said::denial).collect();
+        denied.retain(|own| !quoted.contains(&*own.words));
+        denied.extend(found);
+        denied
     }
 
     /// The headings above an entry without a status, but for those in `misread`.

@@ -20,10 +20,9 @@ pub const MOST_NAMED: usize = 20;
 const MOST_CORRECTIONS: usize = 30;
 /// The most headings that give no status that are named.
 const MOST_HEADINGS: usize = 5;
-/// The most different things that entries say about their status that are shown, and the
-/// most IDs for each, and for the rest. Nothing else names them once the records are written.
+/// The most different things that entries say about their status that are shown. All entries
+/// are named with them and for the rest, because nothing else does once the records are written.
 const MOST_SAID: usize = 100;
-const MOST_SAYING: usize = 200;
 
 /// Says how all entries without a status can get one, given their types and the deepest
 /// level at which a heading can do that for all of them.
@@ -317,6 +316,8 @@ impl Log {
                     .to_owned()
             });
         }
+        // These are the surest ones, so they come before any that are only counted.
+        found.sort_by_key(|(said, _)| said.denial().is_none());
         let start = "These look like another status than the one that the entry gets, so \
                      compare the two. Only a heading above decides, or a line such as `Status: \
                      open` with nothing else on it, if the entry has one such line. Only English \
@@ -327,13 +328,19 @@ impl Log {
                 text,
                 "\n    \"{}\": {}",
                 excerpt(&said.words),
-                list_at_most(MOST_SAYING, ids, |own| excerpt(own))
+                name_all(ids)
             );
         }
         if let Some(left @ [_, ..]) = found.get(MOST_SAID..) {
-            let ids: Vec<_> = left.iter().flat_map(|(_, ids)| ids).collect();
-            let ids = list_at_most(MOST_SAYING, &ids, |own| excerpt(own));
-            let _ = write!(text, "\n    and {} more: {ids}", thousands(left.len()));
+            let ids = left.iter().flat_map(|(_, ids)| ids).copied();
+            let mut seen = HashSet::new();
+            let ids: Vec<_> = ids.filter(|own| seen.insert(*own)).collect();
+            let _ = write!(
+                text,
+                "\n    and {} more: {}",
+                thousands(left.len()),
+                name_all(&ids)
+            );
         }
         Some(text)
     }
@@ -719,6 +726,11 @@ fn explain_unseen(drafts: &[&Draft]) -> Option<String> {
          record for Loadline, and nobody else gets {them}. Correct the .gitignore, and run this \
          again. {rule}"
     ))
+}
+
+fn name_all(ids: &[&str]) -> String {
+    let ids: Vec<_> = ids.iter().map(|own| excerpt(own)).collect();
+    ids.join(", ")
 }
 
 impl Draft {

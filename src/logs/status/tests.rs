@@ -348,3 +348,40 @@ fn every_word_for_a_status_is_known() {
         assert_eq!(words("A", &format!("Text.\n{word}")), [word]);
     }
 }
+
+/// Where each starts does not matter, but it is one sentence, with a capital.
+#[test]
+fn a_sentence_that_denies_a_status_is_found_anywhere() {
+    let reader = Reader::new(&default_types());
+    let denied = |text: &str, from: usize| -> Vec<String> {
+        let found = reader.denied(text, |at| at >= from).into_iter();
+        found.map(|own| own.words).collect()
+    };
+    for (text, expected) in [
+        ("Not fixed", &["Not fixed"][..]),
+        (
+            "a.Not fixed. Not open yet. b",
+            &["Not fixed", "Not open yet"],
+        ),
+        (
+            "Not fixed (as in B-001). Not fixed",
+            &["Not fixed (as in B-001)", "Not fixed"],
+        ),
+        ("(Not fixed.) Not fixed.", &["Not fixed"]),
+        ("_Not_ **in\nprogress** at\nall", &["Not in progress at"]),
+        ("NOT FIXED", &["NOT FIXED"]),
+        ("not fixed. Nota fixed. aNot fixed. Not `fixed`", &[]),
+        ("Not yet. Not, fixed. Not\n- fixed. Not", &[]),
+    ] {
+        assert_eq!(denied(text, 0), expected, "{text}");
+        let text = text.replace('\n', "\r\n");
+        assert_eq!(denied(&text, 0), expected, "{text}");
+    }
+    assert_eq!(denied("Not open. Not fixed.", 1), ["Not fixed"]);
+    let long = format!("Not fixed {}", "ä".repeat(1_000));
+    let words = &denied(&long, 0)[0];
+    assert_eq!(words.chars().count(), LONGEST_WORDS + 1, "{words}");
+    // Whatever the entry gets, it says no more than that it is not this one.
+    let found = reader.denied("Not fixed", |_| true);
+    assert!(!found[0].agrees_with("open") && !found[0].agrees_with("fixed"));
+}
