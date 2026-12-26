@@ -74,7 +74,7 @@ Four diffs, each with its own review. What parts 1 to 3 found and nobody needs f
 
 ### Part 4a: IDs in code that are only examples
 
-**Status**: in review, attempt 1.
+**Status**: in review, attempt 2. The first review found one fault, in `context` for a symlink to a file that Git ignores.
 
 **Goal**: an ID that is only an example in code misleads nobody (E-124, E-079). IDs like that cause 135 warnings here, 21 of them about superseded records, whose advice to cite the new record would break a test. They make `new bug` skip three numbers, and make `context src/records.rs` list D-028 instead of printing it, because citations come before `paths`.
 
