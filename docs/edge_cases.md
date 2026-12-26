@@ -110,7 +110,7 @@ Entries that are not handled say in which phase that is expected, if any.
 - **E-076. Hostile YAML, such as deep nesting, aliases and tags.** An error, quickly and in little memory. Handled: `hostile_yaml_is_read_quickly`.
 - **E-077. Text that looks like an ID, such as `COVID-019` or `RFD-0123`.** Not a citation, because the prefix is part of a longer word. `B-737` in code is why a missing record is only a warning there. Handled: `an_id_is_a_whole_word`.
 - **E-078. IDs in records and documents that are examples, as in this project's own specification.** An ID in a code span or block is not checked in Markdown. Handled: `code_in_markdown_cites_nothing`, `backticks_around_an_id_work_everywhere_in_a_document`.
-- **E-079. Generated and vendored files full of text like IDs, such as `B-737`.** At most a warning, because they are not managed documents, and only if that type has a record. Handled: `text_that_only_looks_like_a_citation_is_left_alone`. Nothing can silence such a warning in code yet, so `--strict` fails for ever on one.
+- **E-079. Generated and vendored files full of text like IDs, such as `B-737`.** At most a warning, because they are not managed documents, and only if that type has a record. Handled: `text_that_only_looks_like_a_citation_is_left_alone`. Nothing can silence such a warning in code yet, so `--strict` fails for ever on one. Not handled, phase 4 (E-124).
 - **E-080. Links with percent-encoding, spaces, brackets or a different letter case.** Read as GitHub does. A link that differs only in case is broken, because it is on GitHub and Linux. Handled: `links_that_lead_to_files_are_fine`, `a_link_in_the_wrong_case_is_broken_everywhere`.
 - **E-081. Links out of the repository.** Not read, and not called broken. Handled: `links_that_are_not_to_files_here_are_left_alone`.
 - **E-082. Records next to a log that has not been imported.** `new` never gives out an ID that the log here uses: `it_is_above_what_a_log_mentions`. With a `[records]` table, managed documents that cite entries of the log get errors, so the table should come after `import`, whose output says so. Handled as far as that goes: `following_every_step_makes_check_pass`.
@@ -149,7 +149,7 @@ Entries that are not handled say in which phase that is expected, if any.
 - **E-112. Fields that Loadline does not know, such as `severity: critical` in a bug.** `show` and `context` do not print them. Not handled, phase 4 will show whether they are missed.
 - **E-113. `show` of an ID that only a symlink's name has.** Says that the file is no record, but not where the link leads. Not handled, low priority.
 - **E-123. An ID with thousands of digits.** Printed whole by `status`, which then no longer fits on one screen. Not handled, low priority.
-- **E-124. IDs in code that are only examples, as in this project's own tests.** They count as citations, so `context` prints records that have nothing to do with the file. Not handled, phase 4.
+- **E-124. IDs in code that are only examples, as in this project's own tests.** They count as citations, so `context` prints records that have nothing to do with the file, `check` warns about those that no record has, and `new` passes over them. Not handled, phase 4.
 
 ## Writing records
 
