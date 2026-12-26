@@ -317,10 +317,15 @@ impl Log {
                     }
                 )
             } else {
-                "`loadline check` fails on those that are too long once it looks at records. If \
-                 they should stay as they are, run `loadline init` afterwards, which has room for \
-                 them."
-                    .to_owned()
+                format!(
+                    "`loadline check` fails on those that are too long{}. If they should stay as \
+                     they are, run `loadline init` afterwards, which has room for them.",
+                    if self.has_table {
+                        ""
+                    } else {
+                        " once it looks at records"
+                    }
+                )
             },
         ];
         remarks.extend(self.explain_outgrown());

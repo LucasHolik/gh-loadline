@@ -893,18 +893,28 @@ mod records_table {
         assert_has(
             &text,
             &[
-                "1. Turn these logs into records first",
-                "docs/log.md (3 entries)\n\n2. Add this",
+                "1. Turn this log into records, because documents cite the IDs of its entries.",
+                "docs/log.md (3 entries)\n\n   Then run it with `--write`, and do what that says.",
+                "\n2. Run `loadline check`",
             ],
         );
+        // Only the last run of `init` says so, or two of them would each have it added.
+        assert_lacks(&text, &["[records]\n"]);
         assert_passes(&sandbox, &repo);
         let text = follow_import(&sandbox, &repo, &text);
-        assert_has(&text, &["loadline-baseline.toml has entries for them now"]);
-        add_table(&repo, &text);
+        assert_has(
+            &text,
+            &[
+                "loadline-baseline.toml has entries for them now",
+                "2. Run `loadline init`, and do what it says. It has the line",
+            ],
+        );
+        assert_lacks(&text, &["[records]\n"]);
         assert_passes(&sandbox, &repo);
         fs::remove_file(repo.join("docs/log.md")).unwrap();
         let own = read(&repo, AGENTS).replace("[log](docs/log.md)", "docs/decisions");
         write(&repo, AGENTS, own);
+        add_table(&repo, &set_up(&sandbox, &repo));
         assert_lacks(&assert_passes(&sandbox, &repo), &["warning", "note"]);
         assert_eq!(set_up(&sandbox, &repo), format!("{NOTHING}\n"));
     }
@@ -952,8 +962,9 @@ mod records_table {
             &text,
             &[
                 "\n     loadline import \"docs/my log.md\" (1 entry)\n",
-                "2. Correct these IDs, which no record has and no entry of these logs, or put \
-                 backticks around those that mean no record: D-001 (a.md:1).",
+                "1. Correct these IDs, which no record has and no entry of the logs below, or put \
+                 backticks around those that mean no record: D-001 (a.md:1), D-001 (docs/my \
+                 log.md:4).\n2. Turn this log into records",
             ],
         );
     }

@@ -899,13 +899,15 @@ mod baseline {
                     }
                 };
                 if is_init_first {
-                    follow(&init(&sandbox, &repo));
+                    let text = init(&sandbox, &repo);
+                    assert!(!text.contains("the end of loadline.toml"), "{text}");
                 }
                 let text = written(&sandbox, &repo, &[]);
-                follow(&text);
                 fs::remove_file(repo.join(LOG)).unwrap();
-                assert_eq!(text.contains("Run `loadline init`"), !is_init_first);
-                if !is_init_first {
+                // With the table and a baseline, nothing is left for `init`.
+                let is_ready = is_init_first && config == Some(TABLE);
+                assert_eq!(text.contains("Run `loadline init`"), !is_ready);
+                if !is_ready {
                     follow(&init(&sandbox, &repo));
                 }
                 let run = check(&sandbox, &repo);
@@ -1026,12 +1028,8 @@ mod next_steps {
         let text = written(&sandbox, &repo, &[]);
         // Before `init`, `check` does not look.
         assert_eq!(check(&sandbox, &repo).code, Some(0));
-        let named = lines_after(&text, "once it looks at records:");
-        assert_has(&named, &["D-002-new.md:7: this cites D-099"]);
-        assert_eq!(named.lines().count(), 1, "{named}");
         let new = "docs/decisions/D-002-new.md";
-        let own = read(&repo, new).replace("D-099", "`D-099`");
-
+        let own = read(&repo, new);
         assert_has(
             &text,
             &["`supersedes: [D-001]`", "D-001: its text names D-002\n"],
@@ -1048,7 +1046,7 @@ mod next_steps {
         assert_has(&sandbox.git(&repo, &arguments), &["CLAUDE.md:1:"]);
         fs::remove_file(repo.join(LOG)).unwrap();
 
-        let expected = "4. Run `loadline init`, and do what it says. ";
+        let expected = "3. Run `loadline init`, and do what it says. ";
         let room = "so that the record that is over the limit may stay as long as now";
         assert_has(&text, &[expected, room, "`loadline init` names those in"]);
         let run = run(&mut sandbox.loadline(&repo, &["init"]));
@@ -1063,6 +1061,12 @@ mod next_steps {
         );
         let line = lines_after(&text, "outside of code:");
         assert_eq!(line, "@AGENTS.md\n");
+        // Only `init` can tell whether a log has it.
+        assert_has(
+            &text,
+            &["mean no record: D-099 (docs/decisions/D-002-new.md:8).\n"],
+        );
+        write(&repo, new, read(&repo, new).replace("D-099", "`D-099`"));
         let named = lines_after(&text, "once it looks at records:");
         assert_has(&named, &["CLAUDE.md:1: the link to docs/log.md"]);
         assert_eq!(named.lines().count(), 1, "{named}");
@@ -1099,8 +1103,11 @@ mod next_steps {
         let text = written(&sandbox, &repo, &[]);
         assert_has(
             &text,
-            &["1. Add this line at the end of loadline.toml, and"],
+            &["2. Run `loadline init`, and do what it says. It has the line"],
         );
+        fs::remove_file(repo.join(LOG)).unwrap();
+        let text = init(&sandbox, &repo);
+        assert_has(&text, &["1. Add this line at the end of loadline.toml."]);
         let table = lines_after(&text, "citations and links:");
         assert_eq!(table, "[records]\n");
         write(&repo, "loadline.toml", config.to_owned() + &table);
