@@ -84,7 +84,7 @@ impl<'t> Labels<'t> {
     }
 
     /// The ID that a text starts with, and the position of its type. It must be a whole
-    /// word, but a hyphen and a letter may follow, as in `D-012-keep.md`.
+    /// word, but a hyphen and a letter may follow, as in `ADR-012-keep.md`.
     fn id_at_start<'a>(&self, text: &'a str) -> Option<(&'a str, usize)> {
         let word = Word::at_start(text)?;
         let record_type = self.by_prefix.get(word.prefix).copied()?;
@@ -178,7 +178,7 @@ impl<'t> Labels<'t> {
                 has_ended = true;
             } else if let Some(length) = separator_at_start(rest).filter(|_| !has_separator) {
                 // Right after the ID, or before a space. Otherwise it is a part of the
-                // title, as in `D-012 --force does nothing`.
+                // title, as in `ADR-012 --force does nothing`.
                 let is_apart = text[..place].ends_with(char::is_whitespace);
                 let ends = rest[length..].is_empty()
                     || rest[length..].starts_with(char::is_whitespace)
@@ -194,7 +194,7 @@ impl<'t> Labels<'t> {
                 break;
             }
         }
-        // Such as `D-012's title`, or `D-012/13`, which only mention it.
+        // Such as `ADR-012's title`, or `ADR-012/13`, which only mention it.
         if !has_ended && !has_separator {
             return Label::Other;
         }
@@ -211,8 +211,8 @@ impl<'t> Labels<'t> {
         })
     }
 
-    /// Whether a text that comes after an ID goes on with another one, as in `D-001,
-    /// D-002` and `D-001 to D-050`.
+    /// Whether a text that comes after an ID goes on with another one, as in `ADR-001,
+    /// ADR-002` and `ADR-001 to ADR-050`.
     fn names_another(&self, after: &str) -> bool {
         let is_mark = |letter: char| !letter.is_alphanumeric();
         let between =
@@ -257,7 +257,7 @@ pub fn with_digits(prefix: &str, number: &str) -> String {
     format!("{prefix}-{number:0>FEWEST_DIGITS$}")
 }
 
-/// Text such as `D-012`, whether or not it is an ID.
+/// Text such as `ADR-012`, whether or not it is an ID.
 struct Word<'t> {
     whole: &'t str,
     prefix: &'t str,
@@ -289,7 +289,7 @@ impl<'t> Word<'t> {
         self.number.len() < FEWEST_DIGITS && self.number.bytes().all(|byte| byte.is_ascii_digit())
     }
 
-    /// Whether the number goes on after the word, as in `B-737-800` and `D-012.5`.
+    /// Whether the number goes on after the word, as in `B-737-800` and `ADR-012.5`.
     fn goes_on(&self, text: &str) -> bool {
         let mut after = text[self.whole.len()..].chars();
         match after.next() {
@@ -310,7 +310,7 @@ impl Start<'_> {
         let mut rest = end;
         if is_item {
             if let Some(outer) = self.around.first() {
-                // Such as `**E-073. Title.** Text`.
+                // Such as `**ADR-073. Title.** Text`.
                 (end, rest) = (outer.end, outer.end);
             } else if let Some(span) = title_in_bold(text, block, start) {
                 (end, rest) = (span.range.end, span.range.end);
@@ -320,7 +320,7 @@ impl Start<'_> {
             }
             rest = skip_separator(text, rest, block.text.end);
         }
-        // What is left may have marks around it too, as in `D-012. **Title**`.
+        // What is left may have marks around it too, as in `ADR-012. **Title**`.
         if self.around.is_empty() {
             let is_around = |own: &Span| matches!(own.kind, SpanKind::Emphasis | SpanKind::Link);
             for span in block.spans.iter().filter(|own| is_around(own)) {

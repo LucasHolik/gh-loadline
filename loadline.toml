@@ -8,3 +8,5 @@ version = 1
 "docs/plan.md" = 5000
 
 [records]
+# In tests, an ID such as `D-001` is only an example.
+ignore_ids_in = ["src/**/tests.rs", "tests/**"]

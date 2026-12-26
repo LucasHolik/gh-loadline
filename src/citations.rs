@@ -1,4 +1,4 @@
-//! Finds the IDs of records in text, such as `// See D-012`.
+//! Finds the IDs of records in text, such as `// See ADR-012`.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -344,7 +344,7 @@ fn url_length(text: &str) -> usize {
     end.unwrap_or(text.len())
 }
 
-/// Whether an ID can end before this text. It can in `D-012-keep-sessions.md`, but
+/// Whether an ID can end before this text. It can in `ADR-012-keep-sessions.md`, but
 /// not in `B-737-800`.
 fn ends_word(after: &str) -> bool {
     let mut after = after.chars();

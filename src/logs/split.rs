@@ -858,7 +858,7 @@ impl<'t> Splitter<'t> {
             return "not at the start of a heading or an item";
         };
         let marks = &self.text[block.text.start..place];
-        // Such as `D-012's title`. More marks than these are something too.
+        // Such as `ADR-012's title`. More marks than these are something too.
         if marks.len() < 10 && marks.chars().all(|own| "*_`~[(\\ ".contains(own)) {
             return "without a title right after it";
         }

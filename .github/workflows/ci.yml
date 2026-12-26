@@ -27,8 +27,8 @@ jobs:
       - run: rustup toolchain install stable --no-self-update --profile minimal --component rustfmt,clippy
       - run: cargo +stable fmt --check
       - run: cargo +stable clippy --locked --all-targets -- -D warnings
-      # Holds this repository's own documents to the limits in loadline.toml.
-      - run: cargo +stable run --locked -- check
+      # Holds this repository's own documents and records to loadline.toml.
+      - run: cargo +stable run --locked -- check --strict
 
   test:
     name: Tests on ${{ matrix.os }}
