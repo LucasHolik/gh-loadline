@@ -48,7 +48,7 @@ Two rules keep this safe. Files are read and written only through `Repo`, and an
 
 ## Tests
 
-The files in `tests/` run the built binary. `tests/common/mod.rs` provides `Sandbox`, which makes temporary repositories cut off from the Git settings of whoever runs the tests. Unit tests sit in the modules.
+The files in `tests/` run the built binary. `tests/common/mod.rs` provides `Sandbox`, which makes temporary repositories cut off from the Git settings of whoever runs the tests. Unit tests sit in the modules. `tests/common/logs.rs` writes the logs of this repository again from its records, as real input for the tests of `import`, and the unit tests in `src/logs.rs` use it too (D-046).
 
 ## Workflows
 
