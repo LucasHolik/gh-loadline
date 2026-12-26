@@ -12,7 +12,7 @@ use crate::text::{count, excerpt, list_in_words};
 use crate::tokens;
 
 /// A mention with more digits is probably not an ID, but a date such as
-/// `D-20261224`. Following it would make every later ID as long.
+/// `ADR-20261224`. Following it would make every later ID as long.
 const MOST_DIGITS_MENTIONED: usize = 6;
 
 /// An ID that nothing uses, as far as anyone can tell.
@@ -48,7 +48,7 @@ struct Number {
 /// been imported (E-082). It has as many digits as that one, and at least three.
 ///
 /// An ID that only code mentions is not followed but passed over, because text in
-/// code is more often unrelated, such as `E-404`. The error is safe to print.
+/// code is more often unrelated, such as `HTTP-404`. The error is safe to print.
 pub fn find(repo: &Repo, records: &Records, own_type: &RecordType) -> Result<NextId, String> {
     let prefix = own_type.prefix.as_str();
     let too_high = |id: &str| {
@@ -207,9 +207,11 @@ impl Mentions {
         let mut found = Self::default();
         for path in repo.files() {
             let is_markdown = path.is_markdown();
-            let contents = match repo.read(path) {
-                Ok(contents) => contents,
-                Err(ReadError::Io(_) | ReadError::TooLarge { .. }) if is_markdown => {
+            let (real, contents) = match repo.locate_and_read(path) {
+                Ok(read) => read,
+                Err(ReadError::Io(_) | ReadError::TooLarge { .. })
+                    if is_markdown && !records.ignores_ids_in(path) =>
+                {
                     found.unreadable.push(path.clone());
                     continue;
                 }
@@ -217,6 +219,11 @@ impl Mentions {
                 Err(_) => continue,
             };
             if records.is_set_apart(path) || tokens::is_binary(&contents) {
+                continue;
+            }
+            // The setting is about the file itself, which is searched too.
+            let own_path = repo.own_path(path, &real);
+            if own_path != path && records.ignores_ids_in(own_path) {
                 continue;
             }
             for own in citations.in_use(path, &String::from_utf8_lossy(&contents)) {

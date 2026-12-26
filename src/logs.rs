@@ -479,10 +479,12 @@ fn without_status<'t, 'e>(
     (types.collect(), level)
 }
 
-/// Every listed Markdown file that can be a log, with its text.
+/// Every listed Markdown file that can be a log, with its text. One whose IDs are only
+/// examples cannot.
 fn documents(repo: &Repo, records: &Records) -> impl Iterator<Item = (FilePath, String)> {
     let all = repo.files().iter().filter(|own| own.is_markdown());
     let all = all.filter(|own| !records.is_set_apart(own) && records.ids_in(own).is_none());
+    let all = all.filter(|own| !records.ignores_ids_in(own));
     all.filter_map(|path| {
         let (real, contents) = repo.locate_and_read(path).ok()?;
         // One with two names is read once.

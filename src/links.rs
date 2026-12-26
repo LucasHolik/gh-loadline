@@ -342,7 +342,7 @@ pub fn moved(
     }
     let mut shortest = (0, folder.from(&new_folder));
     let mut cut = 0;
-    // Folders at the start may not be needed any more, as in `../decisions/D-012.md` from
+    // Folders at the start may not be needed any more, as in `../decisions/ADR-012.md` from
     // `docs/decisions`.
     for part in path.split('/').take(MOST_FOLDERS_CUT) {
         let is_plain = |letter: char| letter.is_alphanumeric() || "-_.~% ".contains(letter);
