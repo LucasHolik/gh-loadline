@@ -102,7 +102,7 @@ Four diffs, each with its own review. What parts 1 to 3 found and nobody needs f
 
 ### Part 4b: what a stranger meets first
 
-**Status**: in review, attempt 1. All 86 entries of the old log that say "Not handled" are named, 2 before.
+**Status**: in review, attempt 2. The first review found that a line which also says the status that the entry gets could hide its "Not handled". All 86 entries of the old log that say "Not handled" are named, 2 before.
 
 **Goal**: `init` and `import` lead to right records without a script.
 
