@@ -102,7 +102,7 @@ Four diffs, each with its own review. What parts 1 to 3 found and nobody needs f
 
 ### Part 4b: what a stranger meets first
 
-**Status**: in review, attempt 2. The first review found that a line which also says the status that the entry gets could hide its "Not handled". All 86 entries of the old log that say "Not handled" are named, 2 before.
+**Status**: done. The second attempt was approved. All 86 entries of the old log that say "Not handled" are named, 2 before. AGENTS.md has 3,162 tokens, so whatever comes next there needs room first.
 
 **Goal**: `init` and `import` lead to right records without a script.
 
@@ -124,7 +124,7 @@ Four diffs, each with its own review. What parts 1 to 3 found and nobody needs f
 
 ### Part 4c: small faults
 
-**Status**: in review, attempt 2. The first review found that HTML in the log can take the name of a heading, and a test that was missing.
+**Status**: done. The second attempt was approved. In the first, HTML in the log could take the name of a heading, so that a link led elsewhere without a word.
 
 **Goal**: B-011 is fixed, and `check` notices conflict markers.
 
@@ -180,7 +180,9 @@ E-112, fields that Loadline does not know, was not missed so far: a bug says its
 **Changes**
 
 - The success criteria, in `docs/completed_plan.md`: what was measured, what was not, and what is not true.
+- For the second criterion, that agents run `context` without being reminded: the trial in part 4a was not clean, and `context --changed` was too long to be of use there. A clean one needs another repository, where nothing but the block mentions it.
 - Version 0.4.0, with `docs/releases/v0.4.0.md`. Run the benchmarks first.
+- What the notes must say: a `loadline.toml` with `ignore_ids_in` stops 0.3.0 with an error, `check` can now fail on conflict markers without any config, and `loadline init` brings the new text of the block.
 
 **Tests**: the whole suite and the benchmarks.
 
