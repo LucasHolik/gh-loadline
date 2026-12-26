@@ -103,13 +103,29 @@ impl<'l> Mover<'l> {
 
     /// Writes the text of an entry for a record at this path.
     pub fn move_to(&self, entry: &Entry, record: &FilePath) -> Moved {
+        self.write_for(entry, record, true)
+    }
+
+    /// The text that Loadline 0.3.0 wrote for a record, in which a link to a heading of its
+    /// own leads to the log (B-011).
+    pub fn text_of_0_3_0(&self, entry: &Entry, record: &FilePath) -> String {
+        self.write_for(entry, record, false).text
+    }
+
+    fn write_for(&self, entry: &Entry, record: &FilePath, keeps_headings: bool) -> Moved {
         let body = Body::new(self.text, entry);
         let links = Links::of_part(&body.text, Some(&self.definitions));
+        let headings = if keeps_headings {
+            self.headings_in(&body, &links)
+        } else {
+            HashMap::new()
+        };
         let mut notes = self.compare(entry, &body, &links, record);
         let mut corrected = Vec::new();
         let mut changes = Changes::default();
         let mut correct = |own: &str, place: Option<&Range<usize>>, text: &str| {
-            let new = self.correct(own, place.map_or("", |own| &text[own.clone()]), record);
+            let written = place.map_or("", |own| &text[own.clone()]);
+            let new = self.correct(own, written, record, &headings);
             let destination = new.as_ref().map_or(own, |new| &new.destination);
             if Place::of_link(record, destination).is_some_and(|own| own.is(self.log)) {
                 notes.push((Note::LeadsToLog, start_of(own)));
@@ -209,12 +225,42 @@ impl<'l> Mover<'l> {
         }
     }
 
-    /// Finds how to write a link for a record, or nothing if it can stay as it is.
-    fn correct(&self, own: &str, written: &str, record: &FilePath) -> Option<Correction> {
+    /// The headings that an entry takes to its record: their names in the log, and those
+    /// that they get in the record, where nothing before the entry counts.
+    fn headings_in<'n>(&'n self, body: &Body, links: &'n Links) -> HashMap<&'n str, &'n str> {
+        let all = &self.links.headings;
+        let own = links.headings.iter().filter_map(|(start, name)| {
+            let place = body.place_in_log(*start);
+            let position = all.binary_search_by_key(&place, |own| own.0).ok()?;
+            Some((all[position].1.as_str(), name.as_str()))
+        });
+        own.collect()
+    }
+
+    /// Finds how to write a link for a record that has these headings, or nothing if it can
+    /// stay as it is.
+    fn correct(
+        &self,
+        own: &str,
+        written: &str,
+        record: &FilePath,
+        headings: &HashMap<&str, &str>,
+    ) -> Option<Correction> {
         let is_to_log = || match Place::of_link(self.log, own) {
             Some(place) => place.is(self.log),
             None => own.starts_with('#'),
         };
+        let name = links::heading_of(own).filter(|_| is_to_log());
+        if let Some(name) = name
+            && let Some(&new) = headings.get(name.as_str())
+        {
+            let destination = format!("#{new}");
+            let is_right = own.starts_with('#') && name == new;
+            return (!is_right).then(|| Correction {
+                written: destination.clone(),
+                destination,
+            });
+        }
         let heading = own.split_once('#').map(|(_, heading)| heading);
         if let Some(path) = heading
             .and_then(|own| self.record_in(own))

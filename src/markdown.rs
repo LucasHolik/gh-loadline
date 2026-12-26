@@ -1,6 +1,8 @@
 //! Finds the links in a Markdown file, the parts of it that are code, and where its
 //! headings and list items are. Reads Markdown as GitHub does.
 
+mod anchors;
+
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -10,6 +12,7 @@ use pulldown_cmark::{
 };
 
 use crate::frontmatter;
+use anchors::Anchors;
 
 /// The parts of a Markdown file that matter here. Every place counts bytes from
 /// the start of the file.
@@ -140,6 +143,9 @@ pub struct Links {
     pub footnote_places: HashMap<String, usize>,
     /// Pieces of HTML, in which a link is not Markdown.
     pub html: Vec<Range<usize>>,
+    /// Where each heading starts, in order, with the name that links to it have on GitHub,
+    /// such as `context-1`. Without headings in HTML.
+    pub headings: Vec<(usize, String)>,
 }
 
 /// A link or an image.
@@ -232,6 +238,11 @@ impl Links {
         // The position of each link that is open, unless it is a bare address, and where
         // the last thing in it ends.
         let mut open: Vec<(Option<usize>, usize)> = Vec::new();
+        let mut anchors = Anchors::default();
+        // The text of the heading that is being read, and how many images it is in, whose
+        // text does not count.
+        let mut heading: Option<String> = None;
+        let mut images = 0;
         while let Some((event, range)) = events.next() {
             let range = start + range.start..start + range.end;
             if let Event::End(TagEnd::Link | TagEnd::Image) = &event {
@@ -246,6 +257,19 @@ impl Links {
                 *end = range.end.max(*end);
             }
             let is_image = matches!(event, Event::Start(Tag::Image { .. }));
+            match &event {
+                Event::Start(Tag::Heading { .. }) => heading = Some(String::new()),
+                Event::End(TagEnd::Heading(_)) => {
+                    let name = anchors.name(&heading.take().unwrap_or_default());
+                    found.headings.push((range.start, name));
+                }
+                Event::Start(Tag::Image { .. }) => images += 1,
+                Event::End(TagEnd::Image) => images -= 1,
+                Event::Text(own) | Event::Code(own) if images == 0 => {
+                    heading.iter_mut().for_each(|text| text.push_str(own));
+                }
+                _ => {}
+            }
             match event {
                 Event::Html(_) | Event::InlineHtml(_) => found.html.push(range),
                 Event::FootnoteReference(label) => {
