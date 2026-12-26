@@ -84,7 +84,7 @@ Only `README.md`, `AGENTS.md`, `CLAUDE.md` and `ARCHITECTURE.md` live in the roo
 | `docs/decisions/`, `docs/bugs/`, `docs/edge-cases/` | Records, one file each. The `_template.md` beside them says what belongs in one. |
 
 - **Parts** are one coherent change, reviewable as a single diff. Each has: Goal, Changes (files and interfaces), Tests, Acceptance criteria, Existing tests affected, and Status (`todo`, `in progress`, `done`).
-- **Records**: give each open or active one `paths`, as exact as they can be, because `context` finds it by them. Close an open decision before building anything that depends on it, and never rewrite an accepted one: use `new` with `--supersedes`. One already made needs `--status accepted`. Bugs outside the current part are recorded, not fixed on the spot.
+- **Records**: give each open or active one `paths`, as exact as they can be, because `context` finds it by them. Close an open decision before building anything that depends on it, and never rewrite an accepted one: use `new` with `--supersedes`. Bugs outside the current part are recorded, not fixed on the spot.
 
 ## 6. Phase lifecycle
 
