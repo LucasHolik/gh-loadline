@@ -1,0 +1,16 @@
+name: Loadline
+on:
+  pull_request:
+  push:
+    branches: [try-readme-ci]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: gh extension install LucasHolik/gh-loadline
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: gh loadline check
