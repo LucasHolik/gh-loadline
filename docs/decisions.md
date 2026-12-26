@@ -343,3 +343,13 @@ None.
 - **`import`** names `loadline init` wherever there is no baseline, also if there is a `loadline.toml`. The exception is one with a `[records]` table and nothing over its limit, where `check` passes already. A baseline written by hand would keep `init` from accepting the other files that are too long already, so the order of the two commands would matter. The `[records]` table is still printed where there is a `loadline.toml`, because `init` never changes one.
 - **Tests changed**: those of `import --write` that expected lines for a baseline or a new `loadline.toml` to write by hand, among them `following_every_step_makes_check_pass`. They follow the new steps, through `init`, to a passing `check`.
 - **Decided by**: overseer, 2026-12-25.
+
+### D-044. The hook of `init --hook`
+
+- **Exception to D-033**: `Repo::create_pre_commit_hook` is the only code that writes into Git's folder. It takes a text and nothing else, and creates the file `pre-commit`, which must not exist, in the hooks folder of this repository. `Repo::write` still refuses. Nothing is written if `core.hooksPath` is set or the folder is a symlink, because it is then somebody else's, or shared by many repositories.
+- **Never next to a hook manager**: Husky 9 ignores a hook in `.git/hooks`, Lefthook renames it and does not run it, and simple-git-hooks overwrites or deletes it. So the files of eleven managers are looked for, whether or not they are installed in this clone, and the output has the lines to add. The lines were tried with the managers, apart from Husky 4, yorkie and Vite+, for which only their source was read.
+- **The files on disk are checked, not what is staged** (closes E-019). Reading the index would be a second way to measure everything, for the rare commit of half a file. The hook says so when it stops a commit. Some managers put unstaged changes away first, and then it is what is committed that is checked.
+- **Without Loadline** the commit goes through with a notice. `gh loadline --version` tells whether the extension is there, because `gh loadline` exits with 1 without it, as a failed check does.
+- **No `cd`** in the script, so that `git --work-tree` works (E-035). It sets `GIT_WORK_TREE` only where there is no `.git` at the top, as with `git --git-dir`.
+- **If the hook cannot be created**, the rest of the setup stays, and the exit code is 2.
+- **Decided by**: overseer, 2026-12-26.

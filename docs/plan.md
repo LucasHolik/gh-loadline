@@ -60,7 +60,7 @@ Tests with a time bound must leave room for the Intel macOS runner (B-002).
 
 ## Part 5: the hook
 
-**Status**: todo
+**Status**: in progress on `phase-3-part5-hook`, which is based on part 4b: built, in review (attempt 1)
 
 **Goal**: `check` runs before each commit for whoever wants it.
 
