@@ -6,6 +6,8 @@ A repository worked on by AI coding agents stays easy to load. The files agents 
 
 ## Phases
 
+All of them are finished. [completed_plan.md](completed_plan.md) says what each one built and taught.
+
 ### Phase 0: name claim
 
 Publish `loadline` 0.0.1 to crates.io, with a small but useful `loadline check`.
