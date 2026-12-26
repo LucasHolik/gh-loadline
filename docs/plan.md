@@ -37,7 +37,7 @@ Tests with a time bound must leave room for the Intel macOS runner (B-002).
 
 ## Part 4b: `init`
 
-**Status**: in progress on `phase-3-part4b-init`, which has part 4a merged in: attempt 3 of 3, in review. The first two reviews found new errors from files that `init` creates, CLAUDE.local.md that was not looked at, and printed steps of `init` and `import` that contradicted each other. All are fixed. It departs from the text below in one point: no CLAUDE.md where Claude Code would then stop reading another AGENTS.md (D-043)
+**Status**: done, in three attempts. The first two reviews found new errors from files that `init` creates, CLAUDE.local.md that was not looked at, and printed steps of `init` and `import` that contradicted each other. All are fixed. It departs from the text below in one point: no CLAUDE.md where Claude Code would then stop reading another AGENTS.md (D-043)
 
 **Goal**: one command from nothing to a passing `check`.
 
@@ -79,7 +79,7 @@ Tests with a time bound must leave room for the Intel macOS runner (B-002).
 
 ## Part 6a: what real repositories showed
 
-**Status**: built on `phase-3-part6a-trial`, in review (attempt 1). See D-045 for what was decided
+**Status**: on `phase-3-part6a-trial`, attempt 2 of 3. The first review found many ways to state a status that nothing named, a step that led to an index instead of the log, and rules without tests. B-006 is to be fixed here too. See D-045 for what was decided
 
 **Goal**: `import` and `init` serve the logs that people really have.
 

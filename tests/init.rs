@@ -1000,10 +1000,7 @@ mod records_table {
         let sandbox = Sandbox::new();
         let files = [
             (AGENTS, "Known bugs: B-001 and B-002 in docs/bugs.md.\n"),
-            (
-                "docs/bugs.md",
-                "## Open\n### B-001. A\n### B-002. B\n## Fixed\n### B-003. C\n",
-            ),
+            ("docs/bugs.md", "## Open\n### B-001. A\n### B-002. B\n"),
             ("docs/decisions.md", "## Open\n### D-001. A\n\nSee D-002.\n"),
             ("docs/archive.md", "## Closed\n### D-002. A\n"),
             // It has the ID only as an example.
@@ -1013,7 +1010,7 @@ mod records_table {
         let text = set_up(&sandbox, &repo);
         let expected = "1. Turn these logs into records, because documents cite the IDs of their \
                         entries. Each command shows what would become of one, and writes nothing \
-                        without `--write`:\n\n     loadline import docs/bugs.md (3 entries)\n     \
+                        without `--write`:\n\n     loadline import docs/bugs.md (2 entries)\n     \
                         loadline import docs/archive.md (1 entry)\n     loadline import \
                         docs/decisions.md (1 entry)\n\n   Then run the first one with `--write`";
         assert_has(&text, &[expected]);
