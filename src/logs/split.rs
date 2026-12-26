@@ -66,7 +66,8 @@ pub struct Entry {
     /// From a line such as `Status: accepted` in it, or else from the headings above it.
     /// Nothing if neither says.
     pub status: Option<String>,
-    /// Whatever in it looks like its status, which may be another.
+    /// Whatever in it looks like its status, which may be another. Some may be a part of
+    /// what comes later. See `says_else`.
     pub said: Vec<Said>,
     /// If it has no status, the headings above it, but for one in `misread`.
     pub above: Vec<Above>,
@@ -617,11 +618,7 @@ impl<'t> Splitter<'t> {
                     Some("in code" | "in a comment")
                 )
         });
-        let found = self.reader.said(&self.text[title], lines);
-        // What comes before it in the line may be quoted too, and once is enough.
-        let quoted: HashSet<&str> = found.iter().filter_map(Said::denial).collect();
-        denied.retain(|own| !quoted.contains(&*own.words));
-        denied.extend(found);
+        denied.extend(self.reader.said(&self.text[title], lines));
         denied
     }
 
@@ -927,10 +924,22 @@ impl<'t> Splitter<'t> {
 
 impl Entry {
     /// What looks like its status, but does not say the one that it has.
-    pub fn says_else(&self) -> impl Iterator<Item = &Said> {
+    pub fn says_else(&self) -> Vec<&Said> {
         let own = self.status.as_deref();
-        let is_own = move |said: &Said| own.is_some_and(|own| said.agrees_with(own));
-        self.said.iter().filter(move |said| !is_own(said))
+        let is_own = |said: &Said| own.is_some_and(|own| said.agrees_with(own));
+        // A sentence that denies a status comes before the line that it is in. If that is
+        // quoted with it, once is enough.
+        let mut quoted = HashSet::new();
+        let said = self.said.iter().rev().filter(|said| !is_own(said));
+        let mut found: Vec<_> = said
+            .filter(|said| {
+                let is_new = !quoted.contains(&*said.words);
+                quoted.extend(said.denial());
+                is_new
+            })
+            .collect();
+        found.reverse();
+        found
     }
 }
 

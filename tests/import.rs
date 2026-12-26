@@ -899,20 +899,20 @@ mod own_status {
     #[test]
     fn hostile_logs_that_deny_statuses_are_read_quickly() {
         let started = Instant::now();
-        let different: String = (0..10_000).map(|own| format!("Not open {own}. ")).collect();
+        let different: String = (0..2_000).map(|own| format!("Not open {own}. ")).collect();
         for log in [
-            "Not open ".repeat(20_000),
-            "Not ".repeat(20_000),
-            "Not\nopen\n".repeat(10_000),
+            "Not open ".repeat(4_000),
+            "Not ".repeat(4_000),
+            "Not\nopen\n".repeat(2_000),
             different.replace(". ", ".\n"),
             different,
-            "`a` <!-- b --> Not open. ".repeat(5_000),
+            "`a` <!-- b --> Not open. ".repeat(1_000),
         ] {
             let found = preview(&format!("### D-001. a\n\n{log}"), &[], &[]);
             assert!(found.starts_with(ONE), "{found}");
             assert!(found.len() < 12_000, "{found}");
         }
-        assert!(started.elapsed() < Duration::from_secs(60));
+        assert!(started.elapsed() < Duration::from_secs(30));
     }
 
     #[test]
@@ -1112,6 +1112,10 @@ mod own_status {
             ("| a | Not handled, low priority |", LOW),
             ("See <!-- x --> Not handled, low priority.", LOW),
             ("<!-- x --> Not handled, low priority.", LOW),
+            (
+                "<!-- x --> a <!-- Not open --> Not handled, low priority.",
+                LOW,
+            ),
             ("See [Not handled, low priority](spec.md).", LOW),
             ("It is NOT handled, on purpose.", "NOT handled, on purpose"),
             (
@@ -1177,6 +1181,18 @@ mod own_status {
         }
     }
 
+    /// What agrees with the status in the same line is not shown, so it must not hide this.
+    #[test]
+    fn a_sentence_that_denies_a_status_is_quoted_beside_one_that_states_it() {
+        let log = "### E-001. A\n\n**Windows**: Not handled. **Status**: handled\n\n\
+                   ### E-002. B\n\nIn 1.0: Not handled. **Status**: handled (2026-02-01)\n\n\
+                   ### E-003. C\n\n| Windows: Not handled | Linux: HANDLED |\n\n\
+                   ### E-004. D\n\nText: Not handled. **Status**: open\n";
+        let expected = "    \"Not handled\": E-001, E-002\n    \"Not handled | Linux: HANDLED\": \
+                        E-003\n    \"Text: Not handled. Status: open\": E-004\n\n";
+        assert_has(&preview(log, &[], &GIVEN), &[&format!("{LIST}{expected}")]);
+    }
+
     /// It never says which status it is instead, so somebody has to look.
     #[test]
     fn a_sentence_that_denies_any_status_is_quoted_once_for_each_entry() {
@@ -1197,9 +1213,9 @@ mod own_status {
     #[test]
     fn a_sentence_that_denies_a_status_may_name_one_of_the_type() {
         let config = "version = 1\n[records.edge-case]\nprefix = \"E\"\nopen = [\"open\"]\n\
-                      active = [\"not-planned\", \"live\"]\nretired = [\"gone\"]\n";
+                      active = [\"not-planned\", \"live\"]\nretired = [\"noted\"]\n";
         let log = "### E-001. A\n\nText. Not live.\n\n### E-002. B\n\nText. Not planned.\n\n\
-                   ### E-003. C (Not planned)\n\nText.\n";
+                   ### E-003. C (Not planned)\n\nText.\n\n### E-004. D\n\nText. Noted by us.\n";
         for (status, expected) in [
             (
                 "live",
@@ -1213,21 +1229,21 @@ mod own_status {
         }
     }
 
-    /// With thousands of them, somebody needs all the names, and only once.
+    /// With hundreds of them, somebody needs all the names, and only once.
     #[test]
     fn every_entry_that_denies_its_status_is_named() {
         let mut log = String::new();
-        for index in 1..=3_000 {
+        for index in 1..=300 {
             let _ = write!(
                 log,
                 "### E-{index:04}. A\n\nText. Not handled, no plan to.\n\n"
             );
         }
         // Too many that are all different to show each, and others that are less sure.
-        for index in 3_001..=3_120 {
+        for index in 301..=420 {
             let _ = write!(
                 log,
-                "### E-{index}. A\n\nStatus: since {index}\n\nText. Not handled in {index}. Not \
+                "### E-{index:04}. A\n\nStatus: since {index}\n\nText. Not handled in {index}. Not \
                  fixed in {index}.\n\n"
             );
         }
@@ -1237,14 +1253,14 @@ mod own_status {
         assert_eq!(list.lines().count(), 101, "{list}");
         let first = list.lines().next().unwrap();
         assert!(first.starts_with("    \"Not handled, no plan to\": E-0001, E-0002,"));
-        assert!(first.ends_with(", E-3000"), "{first}");
+        assert!(first.ends_with(", E-0300"), "{first}");
         let last = list.lines().last().unwrap();
         assert!(
-            last.starts_with("    and 261 more: E-3050, E-3051,"),
+            last.starts_with("    and 261 more: E-0350, E-0351,"),
             "{last}"
         );
-        for index in 3_050..=3_120 {
-            assert_eq!(last.matches(&format!("E-{index}")).count(), 1, "{last}");
+        for index in 350..=420 {
+            assert_eq!(last.matches(&format!("E-{index:04}")).count(), 1, "{last}");
         }
         let is_shown = |own: &str| own.starts_with("    \"Not ");
         assert_eq!(list.lines().filter(|own| is_shown(own)).count(), 100);

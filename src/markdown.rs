@@ -506,11 +506,14 @@ impl Outline {
             };
             match (&event, place) {
                 (Event::Code(_), _) | (_, Some("in code")) => found.unread.push(range.clone()),
-                // Its last line may go on with text.
+                // Its last line may go on with text, and with other comments.
                 (_, Some("in a comment")) => {
-                    let end = text[range.clone()].find("-->");
-                    let end = end.map_or(range.end, |own| range.start + own);
-                    found.unread.push(range.start..end);
+                    let mut end = range.start;
+                    for part in text[range.clone()].split_inclusive("-->") {
+                        let start = part.find("<!--").map(|own| end + own);
+                        end += part.len();
+                        found.unread.extend(start.map(|own| own..end));
+                    }
                 }
                 _ => {}
             }

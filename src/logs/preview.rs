@@ -168,7 +168,7 @@ impl Log {
                         Some(date) => format!(", {date}"),
                         None => String::new(),
                     },
-                    match draft.entry.says_else().next() {
+                    match draft.entry.says_else().first() {
                         Some(said) => format!(", says \"{}\"", excerpt(&said.words)),
                         None => String::new(),
                     }
