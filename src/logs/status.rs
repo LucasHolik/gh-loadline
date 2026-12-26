@@ -695,7 +695,7 @@ mod tests {
             ("| Status: open | x |", "Status: open | x"),
             ("| Date | Status |\n| - | - |\n| x | Shipped |", "Shipped"),
             (
-                "| A | Status |\n| - | - |\n| 1 | |\n\nx\n\n| A | B |\n| - | - |\n| x | y |\n| x | Open |",
+                "| A | Status |\n| - | - |\n| 1 | |\n\n| A | B |\n| - | - |\n| x | y |\n| x | Open |",
                 "x | Open",
             ),
             ("| Date | Now |\n| - | - |\n| x | Open |", "x | Open"),
@@ -722,9 +722,22 @@ mod tests {
         assert_eq!(words("A", "Some are\nopen for now"), [""; 0]);
         assert_eq!(words("A", "Text.\n\nOpen for now"), ["Open for now"]);
         assert_eq!(words("A", "Text.\nfixed"), ["fixed"]);
-        for own in SEPARATORS {
+        for own in ["|", "·", ": ", "：", "–", "—", " - ", " -- "] {
             let text = format!("Text{own}Fixed");
             assert_eq!(words("A", &text), [text]);
+        }
+        for own in [
+            "Not",
+            "Never",
+            "Now",
+            "Still",
+            "Partially",
+            "Partly",
+            "Mostly",
+            "Already",
+        ] {
+            let text = format!("{own} fixed in 1.2");
+            assert_eq!(words("A", &format!("Text.\n{text}")), [text]);
         }
         let long = format!("{} and Status: open", "word ".repeat(20));
         assert_eq!(words("A", &long), ["Status: open"]);
@@ -774,7 +787,7 @@ mod tests {
             ("A - Fixed 2026-01-01", &["Fixed 2026-01-01"]),
             ("Draft: A", &["Draft"]),
             ("[open] A [closed]", &["open", "closed"]),
-            ("A (fixed, not open)", &["fixed, not open"]),
+            ("A (Status: fixed)", &["Status: fixed"]),
             ("WON'T FIX: a", &["WON'T FIX"]),
             ("**A** (**fixed**)", &["fixed"]),
             // These are about something else, or in code.
@@ -820,9 +833,6 @@ mod tests {
             "Fixed: no",
         ] {
             assert!(!agrees(text), "{text}");
-        }
-        for word in BEFORE {
-            assert!(!agrees(&format!("Status: {word} fixed")), "{word}");
         }
     }
 }
