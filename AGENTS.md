@@ -75,7 +75,7 @@ Only `README.md`, `AGENTS.md`, `CLAUDE.md` and `ARCHITECTURE.md` live in the roo
 | --- | --- |
 | `README.md` | What exists now, for a newcomer. The only README. |
 | `ARCHITECTURE.md` | Short map of the code as it is. |
-| `docs/json.md` | Reference of the JSON output, for users. |
+| `docs/reference.md`, `docs/json.md` | Reference for users. |
 | `docs/spec.md` | The living specification. |
 | `docs/releases/v<version>.md` | Release notes for users, the exact text of the GitHub release. |
 | `docs/rough_plan.md` | End goal and phases, each with a definition of done. High level. |

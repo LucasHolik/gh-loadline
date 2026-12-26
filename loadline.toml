@@ -5,7 +5,9 @@ version = 1
 [limits]
 "AGENTS.md" = 4000
 "ARCHITECTURE.md" = 5000
+"README.md" = 2500
 "docs/plan.md" = 5000
+"docs/reference.md" = 5000
 
 [records]
 # In tests, an ID of a record is only an example.
