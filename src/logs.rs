@@ -2,25 +2,29 @@
 //! would become. Its child `logs/preview.rs` describes them to a person.
 
 mod create;
+mod foreign;
 mod label;
 mod moved;
 mod preview;
 mod split;
+mod status;
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use crate::config::{Config, RecordType};
+use crate::config::{Config, FILE as CONFIG_FILE, RecordType};
 use crate::frontmatter::{self, Content};
 use crate::layout;
 use crate::measure;
 use crate::new::{not_a_status, path_for};
-use crate::records::{Records, SUPERSEDED};
+use crate::records::{FEWEST_DIGITS, Records, SUPERSEDED};
 use crate::repo::{FilePath, ReadError, Repo};
 use crate::text::{excerpt, list_at_most};
 use crate::tokens;
 
+pub use foreign::{Foreign, find as find_foreign};
+use label::with_digits;
 use moved::{Moved, Mover};
 use preview::how_to_give_a_status;
 use split::{Entry, Split, Stray, Underlined, Unknown};
@@ -47,8 +51,9 @@ pub struct Log {
     has_table: bool,
     /// The files in `drafts` that nobody else would get, because Git ignores them.
     ignored: Vec<FilePath>,
-    /// Whether a status was given that no entry needs.
-    has_unused_status: bool,
+    /// Whether an entry needs the status that somebody gave for all without one. Nothing if
+    /// nobody did.
+    needs_given_status: Option<bool>,
     /// Records that may be missing from what this was compared with. Each is a sentence
     /// that is safe to print.
     gaps: Vec<String>,
@@ -82,6 +87,10 @@ enum Clash {
     Taken(FilePath),
     /// Its file cannot be created, because of this about its path.
     Blocked(String),
+    /// Its file is there, but is no record.
+    Exists,
+    /// Its file is there, but Git ignores it, so it is no record.
+    Unseen,
     /// Nothing can be created in its folder. This continues a sentence that starts with
     /// the path, and ends with what to do.
     BlockedFolder(String),
@@ -100,15 +109,61 @@ pub fn read(
     work_out(repo, config, records, path, text, status)
 }
 
-/// The IDs of the entries in a listed file that no record has. None if it can be no log.
-/// This is quick, and leaves it to `read` to find anything else that is wrong with one.
-pub fn ids_in(repo: &Repo, config: &Config, records: &Records, path: &FilePath) -> Vec<String> {
-    let Ok((_, text)) = open(repo, records, path, path.to_string()) else {
-        return Vec::new();
-    };
-    let entries = Split::new(&text, config.record_types()).entries;
-    let ids = entries.into_iter().map(|own| own.id);
-    ids.filter(|own| !records.exists(own)).collect()
+/// A document with entries that could become records, and are none yet.
+pub struct Source {
+    pub path: FilePath,
+    /// Each ID once, with the length of its text.
+    pub entries: HashMap<String, usize>,
+}
+
+impl Source {
+    /// Reads a listed file. Nothing if it has no such entry, or can be no log. This is quick,
+    /// and leaves it to `read` to find anything else that is wrong with one.
+    pub fn read(repo: &Repo, config: &Config, records: &Records, path: &FilePath) -> Option<Self> {
+        let (_, text) = open(repo, records, path, path.to_string()).ok()?;
+        let is_missing = |id: &str| !records.exists(id);
+        Self::new(path.clone(), &text, config.record_types(), is_missing)
+    }
+
+    fn new(
+        path: FilePath,
+        text: &str,
+        types: &[RecordType],
+        is_missing: impl Fn(&str) -> bool,
+    ) -> Option<Self> {
+        let all = Split::new(text, types).entries.into_iter();
+        let entries = all.filter(|own| is_missing(&own.id)).map(|own| {
+            let length = own.body.iter().map(|part| part.range.len()).sum();
+            (own.id, length)
+        });
+        let entries: HashMap<String, usize> = entries.collect();
+        (!entries.is_empty()).then_some(Self { path, entries })
+    }
+
+    /// Those of some documents that have to become records so that these IDs are known, in
+    /// the order in which that is best done. An ID belongs to the document with the most text
+    /// for it, because a list of all entries, which has only their titles, must not take the
+    /// place of the log. One that has IDs of others comes last for the same reason.
+    pub fn choose<'s>(all: &'s [Self], needed: &HashSet<&str>) -> Vec<&'s Self> {
+        let mut most: HashMap<&str, (usize, usize)> = HashMap::new();
+        for (position, own) in all.iter().enumerate() {
+            for (id, &length) in &own.entries {
+                let known = most.entry(id).or_insert((length, position));
+                if length > known.0 {
+                    *known = (length, position);
+                }
+            }
+        }
+        let own = all.iter().enumerate().filter_map(|(position, own)| {
+            let ids = own.entries.keys().map(String::as_str);
+            let (best, others): (Vec<_>, Vec<_>) = ids.partition(|id| most[id].1 == position);
+            let is_needed = best.iter().any(|id| needed.contains(id));
+            is_needed.then_some((!others.is_empty(), Reverse(best.len()), own))
+        });
+        let mut own: Vec<_> = own.collect();
+        own.sort_by_key(|&(has_others, number, _)| (has_others, number));
+        own.into_iter().map(|(.., own)| own).collect()
+    }
 }
 
 fn work_out(
@@ -122,7 +177,12 @@ fn work_out(
     let types = config.record_types();
     let mut split = Split::new(&text, types);
     if split.entries.is_empty() {
-        return Err(explain_no_entries(&path, types, &split));
+        let unknown =
+            |prefixes: &[&str]| foreign::lines_for(repo, config, (&path, &text), prefixes);
+        let has_config = config.has_file();
+        return Err(explain_no_entries(
+            &path, types, &split, has_config, unknown,
+        ));
     }
 
     let taken = files_by_id(records);
@@ -166,9 +226,15 @@ fn work_out(
     let is_left = |own: &Underlined| !own.is_entry || left.contains(&own.range.start);
     split.underlined.retain(is_left);
     let doubtful_from = split.doubtful_from();
-    let has_unused_status = match status {
-        Some(status) => !give_status(&path, types, &mut entries, status, doubtful_from)?,
-        None => false,
+    let needs_given_status = match status {
+        Some(status) => Some(give_status(
+            &path,
+            types,
+            &mut entries,
+            status,
+            doubtful_from,
+        )?),
+        None => None,
     };
 
     let superseded: HashSet<&str> = records
@@ -207,7 +273,14 @@ fn work_out(
     let paths: Vec<_> = drafts.iter().map(|own| own.path.as_ref()).collect();
     let ignored = repo.are_ignored(&paths).into_iter().zip(&drafts);
     let ignored = ignored.filter(|(is_ignored, _)| *is_ignored);
-    let ignored = ignored.map(|(_, own)| own.path.clone()).collect();
+    let ignored: Vec<_> = ignored.map(|(_, own)| own.path.clone()).collect();
+    let is_ignored: HashSet<_> = ignored.iter().collect();
+    for own in &mut drafts {
+        // An import wrote it before, or somebody else did.
+        if matches!(own.clash, Some(Clash::Exists)) && is_ignored.contains(&own.path) {
+            own.clash = Some(Clash::Unseen);
+        }
+    }
     split.strays.retain(|own| !taken.contains_key(&*own.id));
     let left_out = records.explain_left_out();
     let gaps = left_out
@@ -226,7 +299,7 @@ fn work_out(
         has_config: config.has_file(),
         has_table: config.record_limit().is_some(),
         ignored,
-        has_unused_status,
+        needs_given_status,
         gaps,
     })
 }
@@ -305,7 +378,7 @@ fn explain_blocked(repo: &Repo, path: &FilePath) -> Option<Clash> {
     match repo.locate(path) {
         Err(ReadError::Missing) => None,
         Err(error) => Some(Clash::Blocked(error.explain().0)),
-        Ok(_) => Some(Clash::Blocked("it exists already".to_owned())),
+        Ok(_) => Some(Clash::Exists),
     }
 }
 
@@ -406,6 +479,32 @@ fn without_status<'t, 'e>(
     (types.collect(), level)
 }
 
+/// Every listed Markdown file that can be a log, with its text.
+fn documents(repo: &Repo, records: &Records) -> impl Iterator<Item = (FilePath, String)> {
+    let all = repo.files().iter().filter(|own| own.is_markdown());
+    let all = all.filter(|own| !records.is_set_apart(own) && records.ids_in(own).is_none());
+    all.filter_map(|path| {
+        let (real, contents) = repo.locate_and_read(path).ok()?;
+        // One with two names is read once.
+        let is_text = real == *path && !tokens::is_binary(&contents);
+        let text = String::from_utf8(contents).ok().filter(|_| is_text)?;
+        Some((real, text))
+    })
+}
+
+/// The command for a log, which people paste into a shell.
+pub fn import_command(path: &FilePath) -> String {
+    let path = path.to_string();
+    let is_plain = |letter: char| letter.is_alphanumeric() || "-_./".contains(letter);
+    if path.chars().all(is_plain) && !path.starts_with('-') {
+        format!("loadline import {path}")
+    } else if !path.contains(['"', '$', '`', '\\', '!', '%']) && !path.starts_with('-') {
+        format!("loadline import \"{path}\"")
+    } else {
+        format!("loadline import, with the path of {path}")
+    }
+}
+
 /// The files with each ID, whether or not they can be read as records.
 fn files_by_id(records: &Records) -> HashMap<&str, Vec<&FilePath>> {
     let others = records.unreadable().iter().chain(records.doubtful());
@@ -448,20 +547,33 @@ fn contents(
     })
 }
 
-/// Says what an entry looks like, and what comes closest to one here.
-fn explain_no_entries(path: &FilePath, types: &[RecordType], split: &Split) -> String {
+/// Says what an entry looks like, and what comes closest to one here. `lines_for` gives what
+/// the config needs for some prefixes.
+fn explain_no_entries(
+    path: &FilePath,
+    types: &[RecordType],
+    split: &Split,
+    has_config: bool,
+    lines_for: impl Fn(&[&str]) -> Option<String>,
+) -> String {
     let prefix = |at: usize| types.get(at).map_or("D", |own| own.prefix.as_str());
     let refused = split.rest.iter().find_map(|own| match &own.kind {
         split::RestKind::Refused(reason) => Some(format!(" On line {}, {reason}.", own.lines.0)),
         _ => None,
     });
-    let unknown = split.unknown.iter().max_by_key(|(_, own)| own.number);
-    let unknown = unknown.map(|(prefix, Unknown { id, line, .. })| {
+    let unknown = explain_unknown(split, has_config, lines_for);
+    let short = split.short.iter().max_by_key(|(_, own)| own.number);
+    // One alone is more likely something like `UTF-8`.
+    let short = short.filter(|(_, own)| own.number > 1);
+    let short = short.map(|(prefix, Unknown { id, line, .. })| {
+        let number = id.split('-').next_back().unwrap_or_default();
         format!(
-            " Line {line} starts with {}, but no type of record has the prefix `{prefix}`. If \
-             these are entries, set `prefix = \"{prefix}\"` for a type in loadline.toml, below a \
-             line such as `[records.decision]`.",
-            excerpt(id)
+            " Line {line} starts with {}, but an ID has {FEWEST_DIGITS} or more digits. If these \
+             are entries, write them as `{}` in the log and wherever something cites them, which \
+             `git grep --untracked -nwE \"{prefix}-[0-9]{{1,{}}}\"` finds. Then run this again.",
+            excerpt(id),
+            with_digits(prefix, number),
+            FEWEST_DIGITS - 1
         )
     });
     // The first of those that are most like an entry.
@@ -481,8 +593,59 @@ fn explain_no_entries(path: &FilePath, types: &[RecordType], split: &Split) -> S
             "{} ({})",
             own.prefix, own.name
         )),
-        refused.or(unknown).or(stray).unwrap_or_default()
+        refused.or(unknown).or(short).or(stray).unwrap_or_default()
     )
+}
+
+/// Names the prefix that comes most often of those that no type has, with what to add to the
+/// config for all that may be those of entries.
+fn explain_unknown(
+    split: &Split,
+    has_config: bool,
+    lines_for: impl Fn(&[&str]) -> Option<String>,
+) -> Option<String> {
+    let mut all: Vec<_> = split.unknown.iter().collect();
+    all.sort_by_key(|(_, own)| Reverse(own.number));
+    let (prefix, Unknown { id, line, .. }) = *all.first()?;
+    let start = format!(
+        " Line {line} starts with {}, but no type of record has the prefix `{prefix}`. If these \
+         are entries,",
+        excerpt(id)
+    );
+    // One alone is more likely something like `RFC-2119`, unless it is the only one.
+    let several = all.iter().skip(1).filter(|(_, own)| own.number > 1);
+    let mut prefixes = vec![prefix.as_str()];
+    prefixes.extend(several.map(|(own, _)| own.as_str()).take(MOST_PREFIXES - 1));
+    let Some(lines) = lines_for(&prefixes) else {
+        return Some(format!(
+            "{start} give a type in {CONFIG_FILE} the setting `prefix = \"{prefix}\"`, and run \
+             this again."
+        ));
+    };
+    let lines = if has_config {
+        format!("add these lines at the end of {CONFIG_FILE}, and run this again:\n\n{lines}")
+    } else {
+        format!(
+            "create {CONFIG_FILE} at the top of the repository with this text, and run this \
+             again:\n\nversion = 1\n\n{lines}"
+        )
+    };
+    Some(format!("{start} {}", indented(&lines)))
+}
+
+/// Puts spaces before every line but the first that is not empty.
+fn indented(text: &str) -> String {
+    let mut found = String::new();
+    for (index, line) in text.trim_end().lines().enumerate() {
+        if index > 0 {
+            found.push('\n');
+        }
+        if index > 0 && !line.is_empty() {
+            found.push_str("     ");
+        }
+        found.push_str(line);
+    }
+    found
 }
 
 #[cfg(test)]

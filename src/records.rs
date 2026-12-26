@@ -4,7 +4,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
-use crate::config::{self, Config, Group, Limit, RecordType};
+use crate::config::{Config, Group, Limit, RecordType};
 use crate::findings::{Finding, Kind};
 use crate::frontmatter::{self, Document, Field, Mistake, Node, Text, Value};
 use crate::patterns;
@@ -257,7 +257,7 @@ impl Records {
             ));
         } else {
             findings.clear();
-            findings.extend(not_checked(&types, &sources, config.has_file()));
+            findings.extend(not_checked(&types, &sources));
         }
 
         let mut records = Vec::new();
@@ -1381,7 +1381,7 @@ pub fn is_date(text: &str) -> bool {
 }
 
 /// The note for a repository that has records but has not asked for checks.
-fn not_checked(types: &Types, sources: &[Source], has_config: bool) -> Option<Finding> {
+fn not_checked(types: &Types, sources: &[Source]) -> Option<Finding> {
     if sources.is_empty() {
         return None;
     }
@@ -1400,19 +1400,9 @@ fn not_checked(types: &Types, sources: &[Source], has_config: bool) -> Option<Fi
         list_in_words(&folders, |folder| printable(folder)),
         if sources.len() == 1 { "is" } else { "are" },
     );
-    let how = if has_config {
-        format!("add a line `[records]` at the end of {}", config::FILE)
-    } else {
-        format!(
-            "create {} at the top of the repository with a line `version = 1` and below it a line \
-             `[records]`",
-            config::FILE
-        )
-    };
-    let next_step = format!(
-        "To check the structure of records, {how}. The check then fails if any of them does not \
-         follow Loadline's format."
-    );
+    // Only that knows what comes before the `[records]` table, such as a log (D-043).
+    let next_step = "Run `loadline init`, and do what it says, so that `loadline check` looks at \
+                     them. With --dry-run, it only shows what it would write.";
     Some(Finding::new(Kind::RecordNotChecked, message, next_step))
 }
 

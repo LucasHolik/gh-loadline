@@ -78,6 +78,8 @@ pub struct Finding {
     line: Option<usize>,
     /// The import that it is about. Not safe to print either.
     import: Option<String>,
+    /// The ID of the record that is missing. Not safe to print either.
+    record: Option<String>,
     /// Other files that this finding is about too. Not safe to print either.
     also_loaded_by: Vec<String>,
     message: String,
@@ -173,6 +175,7 @@ impl Finding {
             path: None,
             line: None,
             import: None,
+            record: None,
             also_loaded_by: Vec::new(),
             message,
             next_step: next_step.into(),
@@ -194,6 +197,13 @@ impl Finding {
     /// Adds the import as it was written, without the `@`.
     pub fn about_import(mut self, import: impl Into<String>) -> Self {
         self.import = Some(import.into());
+        self
+    }
+
+    /// Adds the ID of the record that is missing, for whoever knows where it is. It is not
+    /// in the JSON.
+    pub fn about_record(mut self, id: impl Into<String>) -> Self {
+        self.record = Some(id.into());
         self
     }
 
@@ -229,6 +239,11 @@ impl Finding {
     /// The file to change, as its exact path from the top.
     pub fn path(&self) -> Option<&str> {
         self.path.as_deref()
+    }
+
+    /// The ID of the record that is missing, if that is what it is about.
+    pub fn record(&self) -> Option<&str> {
+        self.record.as_deref()
     }
 
     fn to_json(&self) -> Value {

@@ -2,14 +2,23 @@
 
 ## Open
 
+None.
+
+## Fixed
+
+### B-007. Two runs of `init` at once can lose the block in AGENTS.md
+
+- **Steps**: start `loadline init` four times at the same moment in a repository with an AGENTS.md. Now and then one exits with 0, but AGENTS.md has no block. Two runs replaced it with the same text, then the slower one could not create a file that the other had created, and undid its own changes, and with them those of the other. The next run repairs it. CI on Linux found it.
+- **Severity**: medium. No text of a person is lost, but the output is false.
+- **Location**: `src/init.rs`, which changed AGENTS.md before it created files, and `Repo::write`.
+- **Status**: fixed in phase 3, part 6a. New files come first, so that a run that is too late stops before it changes one. If only replacements are left, one that another run of `init` has made already is not undone (`Change::Ensure`). Other commands undo their own work, because two runs of `new` do not do the same. Regression tests: `new_files_come_before_one_that_is_changed`, `a_change_that_another_run_has_made_is_no_failure`, and `runs_at_the_same_moment_do_no_harm`.
+
 ### B-006. `import` takes a part of Loadline's block into a record
 
 - **Steps**: an AGENTS.md whose last section is a log. `loadline init` adds its block below it. `loadline import AGENTS.md --write` then ends the last record with the mark that starts the block, or with the whole block if the entries have `#` headings. Whoever removes the entry from AGENTS.md as `import` shows it removes the mark too, and the next `init` refuses the file and says how to repair it.
 - **Severity**: medium. Nothing is lost, but the record has text that is no part of the entry.
 - **Location**: `src/logs/split.rs`, which does not know the marks.
-- **Status**: open. To be fixed in phase 3, part 6a, before the release.
-
-## Fixed
+- **Status**: fixed in phase 3, part 6a. The block is a piece of its own that ends the entries above it. Regression tests: `the_block_of_loadline_is_in_no_record`, `the_block_of_loadline_is_a_piece_of_its_own`.
 
 ### B-005. `new` says that there is nothing to do about a mention that `check` already fails on
 

@@ -2,6 +2,7 @@
 //! and current.
 
 mod baseline;
+mod block;
 mod check;
 mod citations;
 mod config;
@@ -147,7 +148,7 @@ enum Command {
     Import {
         /// The log, a Markdown file
         file: PathBuf,
-        /// The status of every entry that the headings of the log give none
+        /// The status of every entry that has none in the log
         #[arg(long)]
         status: Option<String>,
         /// Write the records, all or none. The log stays as it is
@@ -259,9 +260,12 @@ Examples:
 An entry is a heading that starts with an ID, such as `### D-012. Title`, with everything below it,
 or an item of a list, such as `- **E-073. Title.** Text`. The ID says of which type the record is.
 
-An entry gets its status from the headings above it: the nearest one that is a status of its type,
-such as `## Open`. `## Closed` right above it stands for accepted decisions and fixed bugs. Nothing
-else is guessed. Every line of the log that no record would have is listed.
+An entry gets its status from a line of its own, such as `Status: accepted`, or from the headings
+above it: the nearest one that is a status of its type, such as `## Open`, `## Fixed bugs` or
+`## Fixed (2026)`. `## Closed` right above it stands for accepted decisions and fixed bugs. Nothing
+else is guessed. What looks like another status in a title or a line of an entry is quoted, but not
+every sentence about one, and only English words are known. Every line of the log that no record
+would have is listed.
 
 With --write, each entry becomes a file with exactly its text, apart from links, which are corrected
 for the new folder. The log is never changed. An entry that is a record already, with the same text,

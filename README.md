@@ -194,7 +194,7 @@ Neither overwrites a file, writes through a symlink or out of the repository, st
 
 `loadline import docs/decisions.md` shows the records that a long Markdown log would become, and writes nothing. With `--write` it writes them, all or none, and prints what to do next, up to a passing `check`.
 
-An entry is a heading that starts with an ID, such as `### D-012. Title`, with everything below it, or a list item such as `- **E-073. Title.** Text`. A line such as `Status: accepted` gives its status, or else the nearest heading above that is one, such as `## Open` or `## Fixed bugs`. `--status handled` is for entries that have neither. An entry that seems to say another status than it gets is named, so read those before you write.
+An entry is a heading that starts with an ID, such as `### D-012. Title`, with everything below it, or a list item such as `- **E-073. Title.** Text`. A line such as `Status: accepted` gives its status, or else the nearest heading above that is one, such as `## Open` or `## Fixed bugs`. `--status handled` is for entries that have neither. What looks like another status than an entry gets is listed, as far as Loadline can tell, so read that before you write.
 
 If your IDs have other prefixes, such as `BUG-012`, the output has the lines for `loadline.toml` that make it work. `loadline init` names logs that it recognises, whatever their prefix.
 

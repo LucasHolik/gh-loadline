@@ -6,6 +6,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
 use super::label::{Label, Labels, Start, Title, TitleKind};
+use super::status::{self, Reader, Said};
+use crate::block;
 use crate::citations::ids_in;
 use crate::config::RecordType;
 use crate::frontmatter;
@@ -20,6 +22,9 @@ const BEFORE_A_DATE: [&str; 10] = [
     "added",
 ];
 
+/// The name of a section that is no status, but may stand for one.
+pub const CLOSED: &str = "closed";
+
 /// A log in pieces, each list in the order of their places.
 #[derive(Default)]
 pub struct Split {
@@ -31,6 +36,8 @@ pub struct Split {
     /// Prefixes that no type has, but that headings and items start with as if they
     /// were those of IDs.
     pub unknown: BTreeMap<String, Unknown>,
+    /// The same for IDs with too few digits, such as `KI-1`.
+    pub short: BTreeMap<String, Unknown>,
     /// Entries and names of statuses that may be meant as text.
     pub underlined: Vec<Underlined>,
 }
@@ -56,8 +63,13 @@ pub struct Entry {
     /// The position of its type in those of the config.
     pub record_type: usize,
     pub title: Title,
-    /// From the headings above it, or nothing if they do not say.
+    /// From a line such as `Status: accepted` in it, or else from the headings above it.
+    /// Nothing if neither says.
     pub status: Option<String>,
+    /// Whatever in it looks like its status, which may be another.
+    pub said: Vec<Said>,
+    /// If it has no status, the headings above it, but for one in `misread`.
+    pub above: Vec<Above>,
     /// The lines of the nearest section above it that may be meant as text, which may be
     /// why it has no status. See `RestKind::Underlined`.
     pub misread: Option<(usize, usize)>,
@@ -71,6 +83,17 @@ pub struct Entry {
     pub range: Range<usize>,
     /// The first and the last of them, counting from 1.
     pub lines: (usize, usize),
+}
+
+/// A heading above an entry, none of which gives it a status.
+#[derive(Clone)]
+pub struct Above {
+    pub level: u8,
+    /// Its text, and its line, counting from 1.
+    pub text: Range<usize>,
+    pub line: usize,
+    /// Whether it is the title of the log.
+    pub is_title: bool,
 }
 
 /// A part of the text of a record: a place in the log, and white space to put before
@@ -102,6 +125,8 @@ pub enum RestKind {
     Underlined,
     /// A line across the page.
     Rule,
+    /// Loadline's own block for agents.
+    OwnBlock,
     Text,
     /// Almost like an entry. This says why it is none, and is safe to print.
     Refused(String),
@@ -133,9 +158,8 @@ pub struct Unknown {
 
 /// A heading above entries, which may say what their status is.
 struct Section {
-    level: u8,
-    /// In lower case, without the marks around it.
-    name: String,
+    own: Above,
+    name: status::Heading,
     /// Its lines, if it may be meant as text.
     misread: Option<(usize, usize)>,
 }
@@ -159,6 +183,7 @@ enum Content<'t> {
         /// The position of its heading.
         block: usize,
         status: Option<String>,
+        above: Vec<Above>,
         misread: Option<(usize, usize)>,
         section_level: u8,
     },
@@ -168,6 +193,7 @@ enum Content<'t> {
 struct Splitter<'t> {
     text: &'t str,
     types: &'t [RecordType],
+    reader: Reader,
     outline: Outline,
     /// What a line of the log ends with.
     line_end: &'static str,
@@ -177,6 +203,8 @@ struct Splitter<'t> {
     /// before it. A status in a section that has one itself is not here: below an
     /// underlined one it needs marks, because only two levels can be underlined.
     marked: [Vec<(usize, String)>; 2],
+    /// Loadline's own block for agents, which is no part of any entry, until it is reached.
+    own_block: Option<Range<usize>>,
     /// Where the last piece ends.
     cursor: usize,
     /// Where the lines end.
@@ -198,11 +226,13 @@ impl Split {
         let mut splitter = Splitter {
             text,
             types,
+            reader: Reader::new(types),
             outline,
             line_end: if text.contains("\r\n") { "\r\n" } else { "\n" },
             sections: Vec::new(),
             split: Self::default(),
             marked: Default::default(),
+            own_block: None,
             cursor: 0,
             ends: text.match_indices('\n').map(|(end, _)| end).collect(),
         };
@@ -210,6 +240,11 @@ impl Split {
         if let Some(end) = body {
             splitter.add_rest(0..end, RestKind::Frontmatter);
         }
+        // Further in, it would be a part of an item, or of what is around it.
+        let start = splitter.cursor;
+        let is_apart =
+            |own: &Range<usize>| own.start >= start && text[own.start..].starts_with('<');
+        splitter.own_block = block::range_in(text).filter(is_apart);
         splitter.read(&labels, &blocks);
         splitter.fill(text.len());
         splitter.find_strays(&blocks);
@@ -229,6 +264,17 @@ impl<'t> Splitter<'t> {
         let mut open: Option<Open> = None;
         for (position, block) in blocks.iter().enumerate() {
             let label = std::mem::replace(&mut found[position], Label::Other);
+            let is_before = |own: &mut Range<usize>| own.start <= block.range.start;
+            if let Some(own) = self.own_block.take_if(is_before) {
+                self.close(open.take(), blocks, own.start);
+                self.add_own_block(own);
+            }
+            let own = self.split.rest.last();
+            if own.is_some_and(|own| own.kind == RestKind::OwnBlock)
+                && block.range.start < self.cursor
+            {
+                continue;
+            }
             let BlockKind::Heading(level) = block.kind else {
                 match &mut open {
                     None => self.read_item_or_rule(block, label, &with_heading),
@@ -256,6 +302,7 @@ impl<'t> Splitter<'t> {
                     let status = self.status(level, label.record_type);
                     Some(Content::Entry {
                         misread: self.misread(),
+                        above: self.above(&status),
                         status,
                         // A deeper one would be a part of the entry above.
                         section_level: open.as_ref().map_or(level, |own| own.level.min(level)),
@@ -274,7 +321,7 @@ impl<'t> Splitter<'t> {
                     refused = Some(RestKind::Refused(reason));
                     None
                 }
-                Label::Unknown(id) => {
+                Label::Unknown(id) | Label::Short(id) => {
                     self.add_unknown(id, block);
                     None
                 }
@@ -292,14 +339,24 @@ impl<'t> Splitter<'t> {
                     rules: Vec::new(),
                 });
             } else {
-                self.sections.retain(|above| above.level < level);
-                let mut section = Section::new(level, &self.text[block.text.clone()]);
+                self.sections.retain(|above| above.own.level < level);
+                let mut section = Section {
+                    own: Above {
+                        level,
+                        text: block.text.clone(),
+                        line: self.line_at(block.text.start),
+                        is_title: false,
+                    },
+                    name: self.reader.heading(&self.text[block.text.clone()]),
+                    misread: None,
+                };
                 let is_within = self.sections.iter().any(|own| self.is_status(&own.name));
                 let is_underlined = self.is_underlined(block);
                 if self.is_status(&section.name) && (is_underlined || !is_within) {
                     self.note_marks(block, false);
                 }
                 let kind = refused.unwrap_or_else(|| self.kind_of(&section, block, own.start));
+                section.own.is_title = kind == RestKind::Heading && !self.is_status(&section.name);
                 if is_underlined && kind != RestKind::Heading {
                     section.misread = Some(self.numbers(&own));
                 }
@@ -307,7 +364,17 @@ impl<'t> Splitter<'t> {
                 self.add_rest(own, kind);
             }
         }
+        if let Some(own) = self.own_block.take() {
+            self.close(open.take(), blocks, own.start);
+            self.add_own_block(own);
+        }
         self.close(open, blocks, self.text.len());
+    }
+
+    fn add_own_block(&mut self, range: Range<usize>) {
+        self.add_rest(range, RestKind::OwnBlock);
+        // Its heading ends the sections above it.
+        self.sections.clear();
     }
 
     /// Reads what is not below the heading of an entry.
@@ -326,15 +393,19 @@ impl<'t> Splitter<'t> {
                 self.note_marks(block, true);
                 let range = self.whole_lines(&block.range);
                 let (title, after) = label.title(self.text, block);
+                let said = self.said(block.text.start..after, after..range.end);
                 let is_whole = title.kind != TitleKind::Changed;
                 let after = if is_whole { after } else { block.text.start };
-                let status = self.status(u8::MAX, label.record_type);
                 let indent = self.indent(block);
+                let own_status = self.own_status(after..range.end, indent, label.record_type);
+                let status = own_status.or_else(|| self.status(u8::MAX, label.record_type));
                 self.add_entry(Entry {
                     id: label.id.to_owned(),
                     record_type: label.record_type,
                     title,
                     misread: self.misread(),
+                    said,
+                    above: self.above(&status),
                     status,
                     section_level: u8::MAX,
                     date: self.date(after..range.end, indent),
@@ -346,7 +417,7 @@ impl<'t> Splitter<'t> {
             Label::Refused(reason) | Label::Several(reason) => {
                 self.add_rest(self.whole_lines(&block.range), RestKind::Refused(reason));
             }
-            Label::Unknown(id) => self.add_unknown(id, block),
+            Label::Unknown(id) | Label::Short(id) => self.add_unknown(id, block),
             Label::Other => {}
         }
     }
@@ -372,15 +443,16 @@ impl<'t> Splitter<'t> {
     /// Adds a heading with everything below it up to this place.
     fn add_open(&mut self, open: Open<'t>, blocks: &[Block], end: usize) {
         let range = open.start..end;
-        let (label, block, status, misread, section_level) = match open.content {
+        let (label, block, status, above, misread, section_level) = match open.content {
             Content::Refused(reason) => return self.add_rest(range, RestKind::Refused(reason)),
             Content::Entry {
                 label,
                 block,
                 status,
+                above,
                 misread,
                 section_level,
-            } => (label, &blocks[block], status, misread, section_level),
+            } => (label, &blocks[block], status, above, misread, section_level),
         };
         let (title, _) = label.title(self.text, block);
         let mut body = Vec::new();
@@ -408,11 +480,18 @@ impl<'t> Splitter<'t> {
             });
         }
         let about_it = open.body..open.first_below.unwrap_or(end);
+        let own_status = self.own_status(about_it.clone(), 0, label.record_type);
         self.add_entry(Entry {
             id: label.id.to_owned(),
             record_type: label.record_type,
             title,
-            status,
+            above: if own_status.is_some() {
+                Vec::new()
+            } else {
+                above
+            },
+            status: own_status.or(status),
+            said: self.said(block.text.clone(), open.body..end),
             misread,
             section_level,
             date: self.date(about_it, 0),
@@ -461,28 +540,33 @@ impl<'t> Splitter<'t> {
     }
 
     fn add_unknown(&mut self, id: &str, block: &Block) {
-        let prefix = id.split('-').next().unwrap_or_default();
-        if let Some(known) = self.split.unknown.get_mut(prefix) {
+        let (prefix, number) = id.split_once('-').unwrap_or_default();
+        let line = self.line_at(block.text.start);
+        let unknown = if number.len() < records::FEWEST_DIGITS {
+            &mut self.split.short
+        } else {
+            &mut self.split.unknown
+        };
+        if let Some(known) = unknown.get_mut(prefix) {
             known.number += 1;
             return;
         }
         let first = Unknown {
             number: 1,
             id: id.to_owned(),
-            line: self.line_at(block.text.start),
+            line,
         };
-        self.split.unknown.insert(prefix.to_owned(), first);
+        unknown.insert(prefix.to_owned(), first);
     }
 
     /// The status that the headings above an entry of this level give it.
     fn status(&mut self, level: u8, record_type: usize) -> Option<String> {
         // Many logs have their entries at the level of the sections.
-        self.sections.retain(|own| own.level <= level);
+        self.sections.retain(|own| own.own.level <= level);
         let own_type = &self.types[record_type];
         for (steps, section) in self.sections.iter().rev().enumerate() {
-            let is_named = |own: &str| own.to_lowercase() == section.name;
             let mut own = own_type.statuses.iter().map(|(_, own)| own);
-            if let Some(status) = own.find(|own| is_named(own)) {
+            if let Some(status) = own.find(|own| section.name.names(own)) {
                 return Some(status.clone());
             }
             let closed = match own_type.name.as_str() {
@@ -490,7 +574,7 @@ impl<'t> Splitter<'t> {
                 "bug" => "fixed",
                 _ => "",
             };
-            let is_closed = section.name == "closed";
+            let is_closed = section.name.names(CLOSED);
             // A heading in between may say how it was closed.
             if is_closed && steps == 0 && own_type.group_of(closed).is_some() {
                 return Some(closed.to_owned());
@@ -503,10 +587,49 @@ impl<'t> Splitter<'t> {
         None
     }
 
+    /// The status that an entry of this type gives itself, if exactly one of its lines
+    /// clearly does. The range and the column are those for `date`.
+    fn own_status(&self, range: Range<usize>, indent: usize, record_type: usize) -> Option<String> {
+        let own = self.lines_about_it(range, indent, |line, _| status::stated(line));
+        let [words] = &own[..] else {
+            return None;
+        };
+        let mut statuses = self.types[record_type].statuses.iter();
+        let found = statuses.find(|(_, own)| status::is_same(own, words));
+        found.map(|(_, own)| own.clone())
+    }
+
+    /// Whatever in an entry looks like its status, in its title and in its lines after that.
+    /// What is in code or in a comment is about something else.
+    fn said(&self, title: Range<usize>, lines: Range<usize>) -> Vec<Said> {
+        let mut start = lines.start;
+        let lines = self.text[lines].split_inclusive('\n');
+        let lines = lines.filter(|line| {
+            let own = start;
+            start += line.len();
+            // There may be very many blank ones, and it takes time to look for each.
+            line.trim().is_empty()
+                || !matches!(
+                    self.outline.set_apart(own),
+                    Some("in code" | "in a comment")
+                )
+        });
+        self.reader.said(&self.text[title], lines)
+    }
+
+    /// The headings above an entry without a status, but for those in `misread`.
+    fn above(&self, status: &Option<String>) -> Vec<Above> {
+        if status.is_some() {
+            return Vec::new();
+        }
+        let all = self.sections.iter().filter(|own| own.misread.is_none());
+        all.map(|own| own.own.clone()).collect()
+    }
+
     /// Whether the name of a section is that of a status of any type.
-    fn is_status(&self, name: &str) -> bool {
+    fn is_status(&self, name: &status::Heading) -> bool {
         let mut all = self.types.iter().flat_map(|own| &own.statuses);
-        name == "closed" || all.any(|(_, own)| own.to_lowercase() == name)
+        name.names(CLOSED) || all.any(|(_, own)| name.names(own))
     }
 
     /// The lines of the nearest of the sections above an entry that may be meant as text.
@@ -523,7 +646,9 @@ impl<'t> Splitter<'t> {
                 && self.text[self.cursor..start].trim_ascii().is_empty()
         };
         let is_line = !self.text[block.text.clone()].contains(['\n', '\r']);
-        if self.is_status(&section.name) || section.level == 1 && is_line && is_first() {
+        // A year in brackets is in no record.
+        let is_only_status = self.is_status(&section.name) && !section.name.has_brackets;
+        if is_only_status || section.own.level == 1 && is_line && is_first() {
             return RestKind::Heading;
         }
         if self.is_underlined(block) {
@@ -592,19 +717,30 @@ impl<'t> Splitter<'t> {
     /// the text that is about all of it, which starts at a column. What is further in,
     /// in code or in HTML may be about something else.
     fn date(&self, range: Range<usize>, indent: usize) -> Option<String> {
+        let mut dates = self.lines_about_it(range, indent, date_in);
+        dates.pop().filter(|_| dates.is_empty())
+    }
+
+    /// What the lines that are about all of an entry say, as `date` describes them. `read`
+    /// gets each with whether it is the first that has text.
+    fn lines_about_it<T>(
+        &self,
+        range: Range<usize>,
+        indent: usize,
+        read: impl Fn(&str, bool) -> Option<T>,
+    ) -> Vec<T> {
         let mut start = range.start;
         let first_text = range.end - self.text[range.clone()].trim_ascii_start().len();
-        let mut dates = self.text[range].split_inclusive('\n').filter_map(|line| {
+        let lines = self.text[range].split_inclusive('\n').filter_map(|line| {
             let own = start;
             start += line.len();
             let is_first = (own..start).contains(&first_text);
             let spaces = line.len() - line.trim_start_matches([' ', '\t']).len();
             let is_about_it =
                 || columns(&line[..spaces]) <= indent && self.outline.set_apart(own).is_none();
-            date_in(line, is_first).filter(|_| is_about_it())
+            read(line, is_first).filter(|_| is_about_it())
         });
-        let first = dates.next()?;
-        dates.next().is_none().then_some(first)
+        lines.collect()
     }
 
     /// The column at which the text of an item starts.
@@ -781,23 +917,21 @@ impl<'t> Splitter<'t> {
     }
 }
 
+impl Entry {
+    /// What looks like its status, but does not say the one that it has.
+    pub fn says_else(&self) -> impl Iterator<Item = &Said> {
+        let own = self.status.as_deref();
+        let is_own = move |said: &Said| own.is_some_and(|own| said.agrees_with(own));
+        self.said.iter().filter(move |said| !is_own(said))
+    }
+}
+
 impl Block {
     /// What an entry like this starts with.
     fn marks(&self) -> String {
         match self.kind {
             BlockKind::Heading(level) => "#".repeat(level.into()),
             _ => "-".to_owned(),
-        }
-    }
-}
-
-impl Section {
-    fn new(level: u8, name: &str) -> Self {
-        let name = name.trim_matches(|own: char| !own.is_alphanumeric());
-        Self {
-            level,
-            name: name.to_lowercase(),
-            misread: None,
         }
     }
 }
@@ -1025,7 +1159,7 @@ mod tests {
 
     #[test]
     fn every_line_is_in_one_piece_whatever_the_log_looks_like() {
-        const PARTS: [&str; 67] = [
+        const PARTS: [&str; 69] = [
             "\n",
             "\n",
             "\n",
@@ -1067,6 +1201,8 @@ mod tests {
             "| - |\n",
             "<!--",
             "-->",
+            "<!-- loadline start -->\n",
+            "<!-- loadline end -->\n",
             "<b>",
             "&amp;",
             "\u{feff}",
@@ -1100,6 +1236,63 @@ mod tests {
             let parts = (0..length).map(|_| PARTS[numbers.below(PARTS.len())]);
             assert_whole(&parts.collect::<String>());
         }
+    }
+
+    /// Few of the texts above have a whole block, so all of these do.
+    #[test]
+    fn the_block_of_loadline_is_a_piece_of_its_own() {
+        const PARTS: [&str; 16] = [
+            "\n",
+            "\n\n",
+            "\r\n",
+            "# D-001. A\n",
+            "### D-002. B\n",
+            "## Open\n",
+            "- D-003: C\n",
+            "- a\n  - D-004: D\n",
+            "  text\n",
+            "text\n",
+            "> quote\n",
+            "D-005. E\n---\n",
+            "---\n",
+            "```\ncode\n```\n",
+            "## D-12\n",
+            "| a |\n",
+        ];
+        let mut numbers = Numbers(0x6a09_e667_f3bc_c908);
+        let mut some = || -> String {
+            let length = numbers.below(6);
+            let parts = (0..length).map(|_| PARTS[numbers.below(PARTS.len())]);
+            parts.collect()
+        };
+        for _ in 0..1_000 {
+            let block = format!(
+                "<!-- loadline start -->\n{}\n<!-- loadline end -->\n",
+                some()
+            );
+            let text = format!("# Log\n\n{}\n{block}{}", some(), some());
+            assert_whole(&text);
+            let split = split(&text);
+            let own = split.rest.iter().find(|own| own.kind == RestKind::OwnBlock);
+            let own = own.map(|own| &text[own.range.clone()]);
+            assert_eq!(own.map(str::trim_end), Some(block.trim_end()), "{text:?}");
+        }
+        // It is a part of what is around it.
+        for text in [
+            "---\n\n<!-- loadline start -->\n\n---\n\n<!-- loadline end -->\n",
+            "- D-001: A\n  <!-- loadline start -->\n  <!-- loadline end -->\n",
+        ] {
+            assert_whole(text);
+            let split = split(text);
+            let mut rest = split.rest.iter();
+            assert!(rest.all(|own| own.kind != RestKind::OwnBlock), "{text:?}");
+        }
+        // What was above the block says nothing about what comes after its heading.
+        let log = "## Open\n\n### D-001. A\n\n<!-- loadline start -->\n<!-- loadline end -->\n\n\
+                   ### D-002. B\n";
+        let split = split(log);
+        let statuses = split.entries.iter().map(|own| own.status.as_deref());
+        assert_eq!(statuses.collect::<Vec<_>>(), [Some("open"), None]);
     }
 
     /// What is below an item is the same text without the spaces that put it there.

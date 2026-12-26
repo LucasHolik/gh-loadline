@@ -859,7 +859,8 @@ fn without_the_table_there_is_one_note_and_nothing_else() {
         // Named like records, but without frontmatter.
         ("docs/decisions/D-003-x.md", &*"x".repeat(9_000)),
     ];
-    let end = "The check then fails if any of them does not follow Loadline's format.";
+    let way_out = "Run `loadline init`, and do what it says, so that `loadline check` looks at \
+                   them. With --dry-run, it only shows what it would write.";
     let sandbox = Sandbox::new();
     let repo = sandbox.repo("repo");
     for (path, text) in files {
@@ -868,9 +869,7 @@ fn without_the_table_there_is_one_note_and_nothing_else() {
     assert_ok(
         &check(&sandbox, &repo),
         &format!(
-            "note: 3 records in docs/bugs and docs/decisions are not checked. To check the \
-             structure of records, create loadline.toml at the top of the repository with a line \
-             `version = 1` and below it a line `[records]`. {end}\n\
+            "note: 3 records in docs/bugs and docs/decisions are not checked. {way_out}\n\
              {NOTHING} (files that Git ignores are not checked)"
         ),
     );
@@ -885,8 +884,7 @@ fn without_the_table_there_is_one_note_and_nothing_else() {
     assert_ok(
         &check(&sandbox, &repo),
         &format!(
-            "note: 3 records in docs/bugs and docs/decisions are not checked. To check the \
-             structure of records, add a line `[records]` at the end of loadline.toml. {end}\n\
+            "note: 3 records in docs/bugs and docs/decisions are not checked. {way_out}\n\
              ok: docs/bugs/a.md 4 tokens (limit 9, estimated)"
         ),
     );

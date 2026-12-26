@@ -1,11 +1,12 @@
 //! Describes to a person which records a log would become, and what would be left.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 use super::label::TitleKind;
 use super::moved::Note;
 use super::split::{Entry, RestKind, Underlined};
+use super::status::Said;
 use super::{Clash, Draft, Log, without_status};
 use crate::config::{BASELINE_FILE, Group, RecordType};
 use crate::records::SUPERSEDED;
@@ -17,6 +18,12 @@ use crate::text::{count, excerpt, list, list_at_most, list_in_words, printable, 
 pub const MOST_NAMED: usize = 20;
 /// The most corrections of links that are shown. Most logs have a few that come often.
 const MOST_CORRECTIONS: usize = 30;
+/// The most headings that give no status that are named.
+const MOST_HEADINGS: usize = 5;
+/// The most different things that entries say about their status that are shown, and the
+/// most IDs for each, and for the rest. Nothing else names them once the records are written.
+const MOST_SAID: usize = 100;
+const MOST_SAYING: usize = 200;
 
 /// Says how all entries without a status can get one, given their types and the deepest
 /// level at which a heading can do that for all of them.
@@ -149,7 +156,7 @@ impl Log {
                 let name = draft.path.as_ref().file_name().unwrap_or_default();
                 let _ = write!(
                     text,
-                    "\n  {}: {} ({}{}{})",
+                    "\n  {}: {} ({}{}{}){}",
                     printable(&name.to_string_lossy()),
                     excerpt(&draft.entry.title.text),
                     count(draft.tokens, "token"),
@@ -160,6 +167,10 @@ impl Log {
                     },
                     match &draft.entry.date {
                         Some(date) => format!(", {date}"),
+                        None => String::new(),
+                    },
+                    match draft.entry.says_else().next() {
+                        Some(said) => format!(", says \"{}\"", excerpt(&said.words)),
                         None => String::new(),
                     }
                 );
@@ -186,18 +197,20 @@ impl Log {
                 )
             });
             found.push(format!(
-                "{} no status, because the headings above do not name one.{} {}",
+                "{} no status, because {}{} {}",
                 if number == 1 {
                     "1 entry has".to_owned()
                 } else {
                     format!("{} entries have", thousands(number))
                 },
+                self.explain_headings(without()),
                 hint.unwrap_or_default(),
                 how_to_give_a_status(&lacking, level)
             ));
         }
         // One thing that is wrong with a folder keeps all records out of it.
         let mut folders: Vec<(&str, Vec<&Draft>)> = Vec::new();
+        let mut unseen = Vec::new();
         for draft in &self.drafts {
             let Some(clash) = &draft.clash else {
                 continue;
@@ -223,6 +236,15 @@ impl Log {
                      first.",
                     draft.path
                 ),
+                Clash::Exists => format!(
+                    "{id} on line {line} would become {}, but it exists already. Move or correct \
+                     that first.",
+                    draft.path
+                ),
+                Clash::Unseen => {
+                    unseen.push(draft);
+                    continue;
+                }
                 Clash::BlockedFolder(reason) => {
                     match folders.iter_mut().find(|(own, _)| own == reason) {
                         Some((_, drafts)) => drafts.push(draft),
@@ -232,6 +254,7 @@ impl Log {
                 }
             });
         }
+        found.extend(explain_unseen(&unseen));
         found.extend(folders.into_iter().map(|(reason, drafts)| {
             format!(
                 "{} cannot be written. {} {reason}",
@@ -240,6 +263,79 @@ impl Log {
             )
         }));
         found
+    }
+
+    /// Completes "because" with the headings above these entries, which give them no status.
+    fn explain_headings<'e>(&self, entries: impl Iterator<Item = &'e Entry>) -> String {
+        let all = entries.flat_map(|own| &own.above);
+        let mut all: Vec<_> = all.map(|own| (own.line, own)).collect();
+        all.sort_by_key(|(line, _)| *line);
+        all.dedup_by_key(|(line, _)| *line);
+        // Nobody expects a status from the title of the log, unless it is all there is.
+        if all.iter().any(|(_, own)| !own.is_title) {
+            all.retain(|(_, own)| !own.is_title);
+        }
+        if all.is_empty() {
+            return "the headings above do not name one.".to_owned();
+        }
+        let named = list_at_most(MOST_HEADINGS, &all, |(line, own)| {
+            let marks = "#".repeat(own.level.into());
+            format!("\"{marks} {}\" on line {line}", self.first_line(&own.text))
+        });
+        format!(
+            "{}. A heading gives one if it is a status of the type, alone or before a word such as \
+             `bugs`, with at most a number or a date in brackets after it.",
+            if all.len() == 1 {
+                format!("the heading {named} gives none")
+            } else {
+                format!("these headings give none: {named}")
+            }
+        )
+    }
+
+    /// Quotes what looks like another status than the one that an entry gets, because nobody
+    /// may notice that later.
+    fn explain_said(&self) -> Option<String> {
+        let mut found: Vec<(&Said, Vec<&str>)> = Vec::new();
+        let mut positions = HashMap::new();
+        for entry in self.drafts.iter().map(|own| &own.entry) {
+            for said in entry.says_else() {
+                let position = *positions.entry(&said.words).or_insert(found.len());
+                if position == found.len() {
+                    found.push((said, Vec::new()));
+                }
+                found[position].1.push(&entry.id);
+            }
+        }
+        if found.is_empty() {
+            // Letters that English does not have show best that this matters.
+            let is_other = |own: char| own.is_alphabetic() && !own.is_ascii();
+            let matters = self.needs_given_status == Some(true) && self.text.contains(is_other);
+            return matters.then(|| {
+                "Nothing in the entries looks like another status than the one that --status \
+                 gives, but only English words are known."
+                    .to_owned()
+            });
+        }
+        let start = "These look like another status than the one that the entry gets, so \
+                     compare the two. Only a heading above decides, or a line such as `Status: \
+                     open` with nothing else on it, if the entry has one such line. Only English \
+                     words are known:";
+        let mut text = start.to_owned();
+        for (said, ids) in found.iter().take(MOST_SAID) {
+            let _ = write!(
+                text,
+                "\n    \"{}\": {}",
+                excerpt(&said.words),
+                list_at_most(MOST_SAYING, ids, |own| excerpt(own))
+            );
+        }
+        if let Some(left @ [_, ..]) = found.get(MOST_SAID..) {
+            let ids: Vec<_> = left.iter().flat_map(|(_, ids)| ids).collect();
+            let ids = list_at_most(MOST_SAYING, &ids, |own| excerpt(own));
+            let _ = write!(text, "\n    and {} more: {ids}", thousands(left.len()));
+        }
+        Some(text)
     }
 
     /// The entries that lack a status, but for those that may have one as soon as something
@@ -364,12 +460,16 @@ impl Log {
     }
 
     fn explain_ignored(&self) -> Option<String> {
-        let paths = &self.ignored;
+        let unseen = self.drafts.iter();
+        let unseen = unseen.filter(|own| matches!(own.clash, Some(Clash::Unseen)));
+        let unseen: HashSet<_> = unseen.map(|own| &own.path).collect();
+        let paths = self.ignored.iter().filter(|own| !unseen.contains(own));
+        let paths: Vec<_> = paths.cloned().collect();
         (!paths.is_empty()).then(|| {
             format!(
                 "Git ignores {}, so nobody else would get what is written there. Correct the \
                  .gitignore first.",
-                list_in_words(paths, FilePath::to_string)
+                list_in_words(&paths, FilePath::to_string)
             )
         })
     }
@@ -392,6 +492,7 @@ impl Log {
                 list_at_most(MOST_NAMED, &self.imported, |own| excerpt(own))
             ));
         }
+        found.extend(self.explain_said());
         let changed = find(&|own| own.entry.title.kind == TitleKind::Changed);
         if !changed.is_empty() {
             found.push(format!(
@@ -407,9 +508,9 @@ impl Log {
                 ids(&missing)
             ));
         }
-        if self.has_unused_status {
+        if self.needs_given_status == Some(false) {
             found.push(
-                "--status changes nothing, because the headings give every entry one.".to_owned(),
+                "--status changes nothing, because every entry has one without it.".to_owned(),
             );
         }
         found.extend(self.explain_links());
@@ -557,7 +658,7 @@ impl Log {
                     headings.push(own.lines.0);
                     continue;
                 }
-                RestKind::Blank | RestKind::Refused(_) => continue,
+                RestKind::Blank | RestKind::OwnBlock | RestKind::Refused(_) => continue,
             };
             let words = if own.kind == RestKind::Frontmatter {
                 let mut lines = self.text[own.range.clone()].lines().skip(1).map(str::trim);
@@ -593,6 +694,31 @@ impl Log {
         let own = own.trim_start_matches('\u{feff}');
         excerpt(own.lines().next().unwrap_or_default().trim_end())
     }
+}
+
+/// Says why these files are there, but are no records.
+fn explain_unseen(drafts: &[&Draft]) -> Option<String> {
+    let first = drafts.first()?;
+    let path = first.path.to_string();
+    let is_plain = |own: char| own.is_alphanumeric() || "-_./".contains(own);
+    let rule = if path.chars().all(is_plain) {
+        format!("`git check-ignore -v {path}` names the line that does it.")
+    } else {
+        String::new()
+    };
+    let (files, them, are) = match drafts.len() {
+        1 => (format!("{path} is"), "it", "it is"),
+        number => (
+            format!("{} files such as {path} are", thousands(number)),
+            "them",
+            "they are",
+        ),
+    };
+    Some(format!(
+        "{files} there already, perhaps from an earlier import, but Git ignores {them}. So {are} no \
+         record for Loadline, and nobody else gets {them}. Correct the .gitignore, and run this \
+         again. {rule}"
+    ))
 }
 
 impl Draft {

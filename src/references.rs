@@ -248,6 +248,7 @@ fn missing_record(file: &FilePath, citation: &Citation, is_managed: bool) -> Fin
     Finding::new(kind, message, next_step)
         .in_file(file.exact())
         .on_line(line)
+        .about_record(&*citation.id)
 }
 
 /// Warns about a citation of a record that these replaced. Nothing without any: it
