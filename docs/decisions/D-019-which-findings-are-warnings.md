@@ -3,6 +3,8 @@ id: D-019
 title: Which findings are warnings
 status: accepted
 date: 2026-12-24
+paths:
+  - src/findings.rs
 ---
 
 - **Context**: the specification has warnings, which fail only with `--strict`, but the first ones it lists arrive in phase 2. Until then `--strict` would do nothing.

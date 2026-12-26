@@ -3,6 +3,9 @@ id: D-035
 title: Edge cases can be `accepted`
 status: accepted
 date: 2026-12-25
+paths:
+  - docs/edge-cases/**
+  - src/config.rs
 ---
 
 - **Context**: this repository's own logs, converted into 142 records in a temporary copy. Of 108 edge cases, 38 were not handled, and 34 of those say "low priority" or "no plan to". As `open`, they would fill `status` for ever, and `context` would print them before the decisions that a file cites.

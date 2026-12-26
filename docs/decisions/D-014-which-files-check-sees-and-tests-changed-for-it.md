@@ -3,6 +3,8 @@ id: D-014
 title: Which files `check` sees, and tests changed for it
 status: accepted
 date: 2026-12-24
+paths:
+  - src/repo.rs
 ---
 
 - **Choice**: files that Git tracks, or that are untracked and not ignored. `GIT_INDEX_FILE` is dropped along with `GIT_DIR` (extends D-012), because a hook's temporary index would hide files. An ignored entry file is left out, because it differs between machines.

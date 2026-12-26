@@ -3,6 +3,8 @@ id: D-022
 title: How the binaries are built
 status: accepted
 date: 2026-12-24
+paths:
+  - .github/workflows/binaries.yml
 ---
 
 - **Choice**: static musl on Linux, so that they run on old and minimal distributions. A static C runtime on Windows, so that nothing else has to be installed. macOS 10.12 on Intel and 11.0 on Apple Silicon at the oldest, which are Rust's own limits. The Apple Silicon binary is cross-compiled on Intel (D-009), and its signature is checked.

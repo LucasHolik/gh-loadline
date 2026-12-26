@@ -3,6 +3,10 @@ id: D-038
 title: How the baseline works
 status: accepted
 date: 2026-12-25
+paths:
+  - src/baseline.rs
+  - src/config/baseline.rs
+  - src/measure.rs
 ---
 
 - **Growth**: a file fails only if it is larger than its entry. Up to 250 tokens of the frontmatter of a record do not count towards that, because the first useful thing to do with a long record that was imported is to add `paths`, and superseding one changes its status. Neither should fail the check. That is room for both, but not without end: frontmatter has no limit of its own, and text between two horizontal rules looks like it, so all of it would let a file grow unseen. The price is that the text of a record may grow by what its frontmatter was, up to 250 tokens, once. The alternatives were some slack in each number, which entry files and records without frontmatter would get too, and letting commands raise an entry, which would end the promise that none does. Entry files have no such allowance, because agents load all of them.

@@ -3,6 +3,9 @@ id: D-027
 title: What counts as a record, and when `check` looks
 status: accepted
 date: 2026-12-24
+paths:
+  - src/config.rs
+  - src/records.rs
 ---
 
 - **Context**: many repositories already have a `docs/decisions` folder in another format, and `check` must never start to fail in one that has not asked for more than size limits. But a malformed record must not be skipped in silence either.

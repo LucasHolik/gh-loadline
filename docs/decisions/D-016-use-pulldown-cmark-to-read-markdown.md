@@ -3,6 +3,9 @@ id: D-016
 title: Use pulldown-cmark to read Markdown
 status: accepted
 date: 2026-12-24
+paths:
+  - Cargo.toml
+  - src/markdown.rs
 ---
 
 - **Options**: `pulldown-cmark`, `comrak`, or a small scanner of our own for code and comments.

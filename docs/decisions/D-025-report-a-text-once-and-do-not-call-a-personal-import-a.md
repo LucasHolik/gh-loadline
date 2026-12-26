@@ -3,6 +3,9 @@ id: D-025
 title: Report a text once, and do not call a personal import a mistake
 status: accepted
 date: 2026-12-24
+paths:
+  - src/imports.rs
+  - src/repeats.rs
 ---
 
 - **Context**: in the same sample, 77 of 239 errors repeated a text that already had one, because CLAUDE.md is often a symlink to AGENTS.md or only imports it. The advice for those, to put backticks around the import, would have broken them. All four imports reported as missing were files that Git ignores on purpose, such as `CLAUDE.local.md`.

@@ -3,6 +3,10 @@ id: D-045
 title: What `import` and `init` say about logs as people really keep them
 status: accepted
 date: 2026-12-26
+paths:
+  - src/logs/foreign.rs
+  - src/logs/preview.rs
+  - src/logs/status.rs
 ---
 
 - **Context**: a trial on 61 public repositories, 32 of them with logs. No text was lost, but `--status` could hide what an entry says about itself, and most logs have other prefixes than `D` and `B`, which `init` did not mention and `import` explained wrongly.

@@ -3,6 +3,9 @@ id: D-030
 title: What `context` prints
 status: accepted
 date: 2026-12-24
+paths:
+  - src/context.rs
+  - src/context/report.rs
 ---
 
 - **The promise**: everything on stdout, in text and in JSON, is within `--limit`. The lowest is 500 tokens, because less has no room for a record and the notes. Records are printed whole or listed, never cut. Notes get at most half the room, and the list of records that did not fit keeps an eighth, but never at the cost of the best record. Each list that is cut says how much is missing.

@@ -3,6 +3,8 @@ id: D-015
 title: How imports are found and counted
 status: accepted
 date: 2026-12-24
+paths:
+  - src/imports.rs
 ---
 
 - **Choice**: follow the rules Claude Code documents for `@path` imports. Where its documentation is silent, the paths in a symlinked file are relative to the file it leads to, and `@a.md#heading` means `a.md`. Any imported text file is searched for further imports.

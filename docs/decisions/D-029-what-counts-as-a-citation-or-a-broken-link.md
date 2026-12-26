@@ -3,6 +3,10 @@ id: D-029
 title: What counts as a citation or a broken link
 status: accepted
 date: 2026-12-24
+paths:
+  - src/citations.rs
+  - src/links.rs
+  - src/references.rs
 ---
 
 - **Citation**: an ID as a whole word. A hyphen and a letter may follow, because `docs/decisions/D-012-keep.md` in a comment does cite D-012, but not a hyphen and a digit, as in `B-737-800`. Code in Markdown does not count, nor does any word in backticks.

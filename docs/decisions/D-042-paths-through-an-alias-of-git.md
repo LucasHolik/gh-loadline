@@ -3,6 +3,8 @@ id: D-042
 title: Paths through an alias of Git
 status: accepted
 date: 2026-12-25
+paths:
+  - src/repo/asked.rs
 ---
 
 - **Context**: Git runs an alias such as `!gh loadline` from the top, and puts the folder where the person was in `GIT_PREFIX` (E-103). Hooks, `rebase -x`, `bisect run` and editors get the variable too, where paths lead from the top.

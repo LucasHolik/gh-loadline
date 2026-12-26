@@ -3,6 +3,9 @@ id: D-021
 title: A version belongs to the commit it was published from
 status: accepted
 date: 2026-12-24
+paths:
+  - .github/scripts/published-commit.sh
+  - .github/workflows/release.yml
 ---
 
 - **Context**: a release has three steps that can fail apart: the crate, the tag and the GitHub release. 0.0.1 was published before tags existed, so comparing only version numbers would have tagged a later commit as 0.0.1.

@@ -3,6 +3,11 @@ id: D-026
 title: Read frontmatter with saphyr-parser alone
 status: accepted
 date: 2026-12-24
+supersedes:
+  - D-003
+paths:
+  - Cargo.toml
+  - src/frontmatter.rs
 ---
 
 - **Context**: closes D-003. Loadline needs a flat list of fields, the line of each mistake, and the place of a value so that it can change one without touching the rest.

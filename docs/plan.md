@@ -36,7 +36,7 @@ Before part 1, check that 0.3.0 is on crates.io and the releases page, and that 
 
 ## Part 2: `paths` for the records
 
-**Status**: todo
+**Status**: in progress. Every open and active record has `paths`, and none is about no file. Two decisions no longer guided anybody: D-026 now supersedes D-003, and D-013 supersedes D-008. In the tests those IDs are examples, so `check` has 21 warnings more, for part 4.
 
 **Goal**: `loadline context src/repo.rs` gives an agent what it needs before a change.
 

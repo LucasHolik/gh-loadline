@@ -1,7 +1,7 @@
 ---
 id: D-003
 title: Which YAML parser to use for frontmatter
-status: accepted
+status: superseded
 date: 2026-12-24
 ---
 

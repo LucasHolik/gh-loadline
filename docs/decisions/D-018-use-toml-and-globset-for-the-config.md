@@ -3,6 +3,10 @@ id: D-018
 title: Use toml and globset for the config
 status: accepted
 date: 2026-12-24
+paths:
+  - Cargo.toml
+  - src/config/source.rs
+  - src/patterns.rs
 ---
 
 - **Choice**: `toml` with only its parser, which gives the line of each mistake without `serde`, and `globset` without default features. Both are widely used and actively maintained. Together they add ten crates to the build.

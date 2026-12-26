@@ -3,6 +3,9 @@ id: D-024
 title: The default limits, tested on real repositories
 status: accepted
 date: 2026-12-24
+paths:
+  - src/check.rs
+  - src/config.rs
 ---
 
 - **Evidence, 2026-12-24**: 248 public repositories with agent files, mostly large and well known, with 1,547 distinct entry files. Half are under 900 tokens with their imports, and a tenth are over 4,000. That is 28% of the repositories, or 18% counting only files at the top. The typical file that is over is far over, at about 6,400.

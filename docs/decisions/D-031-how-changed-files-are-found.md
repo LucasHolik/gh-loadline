@@ -3,6 +3,8 @@ id: D-031
 title: How changed files are found
 status: accepted
 date: 2026-12-24
+paths:
+  - src/repo/changed.rs
 ---
 
 - **Filters**: switched off with `--config-env=filter.<name>.<key>=<empty variable>` for each one that `git config` lists. The plan said `GIT_CONFIG_COUNT`, but `GIT_CONFIG_PARAMETERS`, which Git sets for `git -c`, beats it, and then a filter ran. This beats both. Only `git diff-files` compares contents. The other commands read objects, refs or the index. Tried with about 50 hostile repositories on Git 2.43 and 2.56.
