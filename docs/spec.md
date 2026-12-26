@@ -97,6 +97,7 @@ Commands that only print data accept `--json`. Exit codes: 0 fine, 1 problems fo
 
 - estimated tokens in each agent entry file (AGENTS.md, CLAUDE.md, GEMINI.md, .github/copilot-instructions.md, including nested ones), following `@path` imports, because those are loaded too. Handle import loops and depth.
 - entry files over the default limit, as errors
+- what Git leaves after a merge conflict, in any of these files or a record, as an error (D-050)
 - probable mistakes, such as an import of a missing file, as warnings (D-019)
 - other very large Markdown files, as notes that do not fail (D-024)
 

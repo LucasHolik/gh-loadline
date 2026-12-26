@@ -57,7 +57,7 @@ If you keep decisions or bugs in one long Markdown file, [`loadline import`](#sp
 
 ## Use
 
-Run `loadline check` anywhere in a Git repository. It estimates the tokens in every file that agents load without being asked, and fails if any of them is over its limit, which is 4,000 unless you [set another](#limits). These are `AGENTS.md`, `CLAUDE.md` and `GEMINI.md` in any folder, and `.github/copilot-instructions.md`. Names must match exactly. The size of a file includes everything it imports.
+Run `loadline check` anywhere in a Git repository. It estimates the tokens in every file that agents load without being asked, and fails if any of them is over its limit, which is 4,000 unless you [set another](#limits). These are `AGENTS.md`, `CLAUDE.md` and `GEMINI.md` in any folder, and `.github/copilot-instructions.md`. Names must match exactly. The size of a file includes everything it imports. The check also fails if a merge conflict was left in one of these files, in a [record](#records) or in a file with a limit of its own.
 
 ```console
 $ loadline check

@@ -115,14 +115,14 @@ Four diffs, each with its own review. What parts 1 to 3 found and nobody needs f
 
 ### Part 4c: small faults
 
-**Status**: in progress, attempt 1.
+**Status**: in review, attempt 1.
 
 **Goal**: B-011 is fixed, and `check` notices conflict markers.
 
 **Changes** (D-050)
 
 - A link such as `[own](#context)` to a heading in the same entry leads to that heading in the record after `import`. Headings are numbered as GitHub does it: with two `Context` in a log, `#context-1` is the second. If it is in the same entry, the link becomes `#context`. A link to a heading of another entry leads to the log and is listed, as now.
-- A merge with conflict markers in `docs/plan.md` was committed in part 3, and `check` said nothing. Markers in an entry file, a record or a document with a limit are now an error, one for each file, with the line of the first. It needs no `loadline.toml`. Markers in Markdown code do not count, and neither does a line of `=======` alone, which underlines a heading.
+- A merge with conflict markers in `docs/plan.md` was committed in part 3, and `check` said nothing. Markers in an entry file, a record or a document with a limit are now an error, one for each file, with the line of the first. It needs no `loadline.toml`. Markers between fences in Markdown do not count, and neither does a line of `=======` alone, which underlines a heading.
 
 **Tests**: one for each.
 
@@ -134,7 +134,7 @@ Four diffs, each with its own review. What parts 1 to 3 found and nobody needs f
 - What the message says to do leads to a passing `check`.
 - `docs/json.md` has the new kind.
 
-**Existing tests affected**: none expected.
+**Existing tests affected**: `a_file_with_a_merge_conflict_is_listed_once` (D-050).
 
 ### Part 4d: tests of permissions in cloud sessions
 
