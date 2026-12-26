@@ -8,8 +8,6 @@ Most parts of phase 3 needed three attempts. Keep parts small, and write accepta
 
 Parts 1 to 3 are mostly documentation, which the overseer edits, but the tests that read these logs are code and go through the loop in AGENTS.md section 4.
 
-Until part 4, `check` prints warnings about IDs in `src` and `tests` that are examples. Do not correct those.
-
 Before part 1, check that 0.3.0 is on crates.io and the releases page, and that `after-release.yml` was green for it. If not, finish that first.
 
 ## Part 1: the logs become records
@@ -76,7 +74,7 @@ Four diffs, each with its own review. What parts 1 to 3 found and nobody needs f
 
 ### Part 4a: IDs in code that are only examples
 
-**Status**: in progress, attempt 1.
+**Status**: in review, attempt 1.
 
 **Goal**: an ID that is only an example in code misleads nobody (E-124, E-079). IDs like that cause 135 warnings here, 21 of them about superseded records, whose advice to cite the new record would break a test. They make `new bug` skip three numbers, and make `context src/records.rs` list D-028 instead of printing it, because citations come before `paths`.
 
@@ -89,6 +87,8 @@ Four diffs, each with its own review. What parts 1 to 3 found and nobody needs f
 - The README, `docs/spec.md` and `ARCHITECTURE.md` describe it.
 
 **Tests**: one for each effect. As an exception to AGENTS.md section 4, the brief does not mention `context`, to see whether the block alone is enough. Note here whether it ran it, and whether it found something that the brief did not name. Part 6 needs this.
+
+**Result of the trial**: it ran `context` before its first change of behaviour, on four files, because the block and AGENTS.md section 10 say so. It had also read this note, so the trial was not clean. The output led it to D-029, D-034 and D-019, which the brief did not name and which shaped the work. It was mostly noise, 35 records, because the example IDs were still there. It did not run it for small edits in eight other files, or before moving the tests. At the end, `--changed` gave 148 records for 35 files, too many to use.
 
 **Acceptance criteria**
 

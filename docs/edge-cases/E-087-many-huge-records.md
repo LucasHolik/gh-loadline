@@ -3,6 +3,7 @@ id: E-087
 title: Many huge records
 status: handled
 paths:
+  - src/frontmatter.rs
   - src/records.rs
 ---
 
