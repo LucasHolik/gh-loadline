@@ -327,3 +327,29 @@ fn in_the_config_it_is_named_too() {
     let expected = "loadline.toml:2: this is a merge conflict. Keep the right lines, and remove";
     assert_failure(&check(&sandbox, &repo), &[expected, "`|||||||`"]);
 }
+
+/// It is an error with and without the `[records]` table, but of two kinds.
+#[test]
+fn the_steps_of_init_name_it_once() {
+    let in_frontmatter = "---\nid: D-001\n<<<<<<< HEAD\ntitle: A\n=======\ntitle: B\n>>>>>>> other\n\
+                          status: accepted\n---\n\nText.\n";
+    let at_the_start = format!(
+        "<<<<<<< HEAD\n{}=======\n{}>>>>>>> other\n",
+        record("accepted", "a\n"),
+        record("accepted", "b\n")
+    );
+    for (text, line) in [(in_frontmatter, 3), (&*at_the_start, 1)] {
+        let sandbox = Sandbox::new();
+        let repo = repo_with(&sandbox, &[(RECORD, text)]);
+        let run = run(&mut sandbox.loadline(&repo, &["init"]));
+        assert_eq!(run.code, Some(0), "{run:?}");
+        assert_eq!(run.stdout.matches(RECORD).count(), 1, "{run:?}");
+        let place = format!("     error: {RECORD}:{line}: ");
+        assert!(run.stdout.contains(&place), "{run:?}");
+        // The steps, to the letter.
+        settle(&repo, RECORD);
+        let config = fs::read_to_string(repo.join("loadline.toml")).unwrap();
+        write(&repo, "loadline.toml", config + "\n[records]\n");
+        assert_eq!(errors(&sandbox, &repo), []);
+    }
+}
