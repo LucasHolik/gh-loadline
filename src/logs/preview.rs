@@ -6,6 +6,7 @@ use std::fmt::Write;
 use super::label::TitleKind;
 use super::moved::Note;
 use super::split::{Entry, RestKind, Underlined};
+use super::status::Said;
 use super::{Clash, Draft, Log, without_status};
 use crate::config::{BASELINE_FILE, Group, RecordType};
 use crate::records::SUPERSEDED;
@@ -17,6 +18,12 @@ use crate::text::{count, excerpt, list, list_at_most, list_in_words, printable, 
 pub const MOST_NAMED: usize = 20;
 /// The most corrections of links that are shown. Most logs have a few that come often.
 const MOST_CORRECTIONS: usize = 30;
+/// The most headings that give no status that are named.
+const MOST_HEADINGS: usize = 5;
+/// The most different things that entries say about their status that are shown, and the
+/// most IDs for each. Nothing else names them once the records are written.
+const MOST_SAID: usize = 30;
+const MOST_SAYING: usize = 100;
 
 /// Says how all entries without a status can get one, given their types and the deepest
 /// level at which a heading can do that for all of them.
@@ -149,7 +156,7 @@ impl Log {
                 let name = draft.path.as_ref().file_name().unwrap_or_default();
                 let _ = write!(
                     text,
-                    "\n  {}: {} ({}{}{})",
+                    "\n  {}: {} ({}{}{}){}",
                     printable(&name.to_string_lossy()),
                     excerpt(&draft.entry.title.text),
                     count(draft.tokens, "token"),
@@ -160,6 +167,10 @@ impl Log {
                     },
                     match &draft.entry.date {
                         Some(date) => format!(", {date}"),
+                        None => String::new(),
+                    },
+                    match draft.entry.says_else().next() {
+                        Some(said) => format!(", says \"{}\"", excerpt(&said.words)),
                         None => String::new(),
                     }
                 );
@@ -186,12 +197,13 @@ impl Log {
                 )
             });
             found.push(format!(
-                "{} no status, because the headings above do not name one.{} {}",
+                "{} no status, because {}{} {}",
                 if number == 1 {
                     "1 entry has".to_owned()
                 } else {
                     format!("{} entries have", thousands(number))
                 },
+                self.explain_headings(without()),
                 hint.unwrap_or_default(),
                 how_to_give_a_status(&lacking, level)
             ));
@@ -240,6 +252,72 @@ impl Log {
             )
         }));
         found
+    }
+
+    /// Completes "because" with the headings above these entries, which give them no status.
+    fn explain_headings<'e>(&self, entries: impl Iterator<Item = &'e Entry>) -> String {
+        let all = entries.flat_map(|own| &own.above);
+        let mut all: Vec<_> = all.map(|own| (own.line, own)).collect();
+        all.sort_by_key(|(line, _)| *line);
+        all.dedup_by_key(|(line, _)| *line);
+        // Nobody expects a status from the title of the log, unless it is all there is.
+        if all.iter().any(|(_, own)| !own.is_title) {
+            all.retain(|(_, own)| !own.is_title);
+        }
+        if all.is_empty() {
+            return "the headings above do not name one.".to_owned();
+        }
+        let named = list_at_most(MOST_HEADINGS, &all, |(line, own)| {
+            let marks = "#".repeat(own.level.into());
+            format!("\"{marks} {}\" on line {line}", self.first_line(&own.text))
+        });
+        format!(
+            "{}. A heading gives one if it is a status of the type, alone or before a word such as \
+             `bugs`, with at most a number or a date in brackets after it.",
+            if all.len() == 1 {
+                format!("the heading {named} gives none")
+            } else {
+                format!("these headings give none: {named}")
+            }
+        )
+    }
+
+    /// Names every entry that says something else about its status than what it gets. Nobody
+    /// may notice that later.
+    fn explain_said(&self) -> Option<String> {
+        let mut found: Vec<(&Said, Vec<&str>)> = Vec::new();
+        let mut positions = HashMap::new();
+        for entry in self.drafts.iter().map(|own| &own.entry) {
+            for said in entry.says_else() {
+                let key = (&said.words, said.is_title);
+                let position = *positions.entry(key).or_insert(found.len());
+                if position == found.len() {
+                    found.push((said, Vec::new()));
+                }
+                found[position].1.push(&entry.id);
+            }
+        }
+        if found.is_empty() {
+            return None;
+        }
+        let mut text = "These say something else about their own status. Compare it with the one \
+                        that they get. Only a line such as `Status: open` decides, if it has \
+                        nothing but a status of the type, and is the only one in the entry:"
+            .to_owned();
+        for (said, ids) in found.iter().take(MOST_SAID) {
+            let _ = write!(
+                text,
+                "\n    \"{}\"{}: {}",
+                excerpt(&said.words),
+                if said.is_title { " in the title" } else { "" },
+                list_at_most(MOST_SAYING, ids, |own| excerpt(own))
+            );
+        }
+        if found.len() > MOST_SAID {
+            let more = thousands(found.len() - MOST_SAID);
+            let _ = write!(text, "\n    and {more} more, which the preview has");
+        }
+        Some(text)
     }
 
     /// The entries that lack a status, but for those that may have one as soon as something
@@ -392,6 +470,7 @@ impl Log {
                 list_at_most(MOST_NAMED, &self.imported, |own| excerpt(own))
             ));
         }
+        found.extend(self.explain_said());
         let changed = find(&|own| own.entry.title.kind == TitleKind::Changed);
         if !changed.is_empty() {
             found.push(format!(
@@ -409,7 +488,7 @@ impl Log {
         }
         if self.has_unused_status {
             found.push(
-                "--status changes nothing, because the headings give every entry one.".to_owned(),
+                "--status changes nothing, because every entry has one without it.".to_owned(),
             );
         }
         found.extend(self.explain_links());

@@ -36,6 +36,8 @@ pub enum Label<'t> {
     Several(String),
     /// With something like an ID, but no type has its prefix.
     Unknown(&'t str),
+    /// The same, but it has too few digits too.
+    Short(&'t str),
     Other,
 }
 
@@ -124,17 +126,23 @@ impl<'t> Labels<'t> {
             return Label::Other;
         };
         let Some(&record_type) = self.by_prefix.get(word.prefix) else {
-            return self.explain_prefix(&word);
+            return self.explain_prefix(&word, after);
         };
         if !word.is_id() || word.goes_on(after) {
             let whole: String = after
                 .chars()
                 .take_while(|&letter| letter.is_alphanumeric() || "-._".contains(letter))
                 .collect();
+            let is_only_short = word.is_short() && !word.goes_on(after);
             return Label::Refused(format!(
-                "`{}` is not an ID, which is `{}-` and {FEWEST_DIGITS} or more digits",
+                "`{}` is not an ID, which is `{}-` and {FEWEST_DIGITS} or more digits{}",
                 excerpt(whole.trim_end_matches(['.', '-', '_'])),
-                word.prefix
+                word.prefix,
+                if is_only_short {
+                    format!(", such as `{}`", with_digits(word.prefix, word.number))
+                } else {
+                    String::new()
+                }
             ));
         }
 
@@ -222,7 +230,7 @@ impl<'t> Labels<'t> {
         other.len() < between.len() && !(may_be_title && has_more)
     }
 
-    fn explain_prefix(&self, word: &Word<'t>) -> Label<'t> {
+    fn explain_prefix(&self, word: &Word<'t>, text: &str) -> Label<'t> {
         let mut own = self.types.iter().map(|own| own.prefix.as_str());
         if let Some(prefix) = own.find(|own| own.eq_ignore_ascii_case(word.prefix)) {
             return Label::Refused(format!(
@@ -231,12 +239,22 @@ impl<'t> Labels<'t> {
             ));
         }
         let is_like_one = word.prefix.bytes().all(|byte| byte.is_ascii_uppercase());
-        if is_like_one && word.is_id() {
+        // Such as `CVE-2026-1234`.
+        if !is_like_one || word.goes_on(text) {
+            Label::Other
+        } else if word.is_id() {
             Label::Unknown(word.whole)
+        } else if word.is_short() {
+            Label::Short(word.whole)
         } else {
             Label::Other
         }
     }
+}
+
+/// The ID that is meant by one with too few digits.
+pub fn with_digits(prefix: &str, number: &str) -> String {
+    format!("{prefix}-{number:0>FEWEST_DIGITS$}")
 }
 
 /// Text such as `D-012`, whether or not it is an ID.
@@ -264,6 +282,11 @@ impl<'t> Word<'t> {
 
     fn is_id(&self) -> bool {
         self.number.len() >= FEWEST_DIGITS && self.number.bytes().all(|byte| byte.is_ascii_digit())
+    }
+
+    /// Whether only digits are missing for an ID.
+    fn is_short(&self) -> bool {
+        self.number.len() < FEWEST_DIGITS && self.number.bytes().all(|byte| byte.is_ascii_digit())
     }
 
     /// Whether the number goes on after the word, as in `B-737-800` and `D-012.5`.

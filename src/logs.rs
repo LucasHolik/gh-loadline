@@ -2,25 +2,28 @@
 //! would become. Its child `logs/preview.rs` describes them to a person.
 
 mod create;
+mod foreign;
 mod label;
 mod moved;
 mod preview;
 mod split;
+mod status;
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use crate::config::{Config, RecordType};
+use crate::config::{Config, FILE as CONFIG_FILE, RecordType};
 use crate::frontmatter::{self, Content};
 use crate::layout;
 use crate::measure;
 use crate::new::{not_a_status, path_for};
-use crate::records::{Records, SUPERSEDED};
+use crate::records::{FEWEST_DIGITS, Records, SUPERSEDED};
 use crate::repo::{FilePath, ReadError, Repo};
 use crate::text::{excerpt, list_at_most};
 use crate::tokens;
 
+use label::with_digits;
 use moved::{Moved, Mover};
 use preview::how_to_give_a_status;
 use split::{Entry, Split, Stray, Underlined, Unknown};
@@ -122,7 +125,12 @@ fn work_out(
     let types = config.record_types();
     let mut split = Split::new(&text, types);
     if split.entries.is_empty() {
-        return Err(explain_no_entries(&path, types, &split));
+        let unknown =
+            |prefixes: &[&str]| foreign::lines_for(repo, config, records, (&path, &text), prefixes);
+        let has_config = config.has_file();
+        return Err(explain_no_entries(
+            &path, types, &split, has_config, unknown,
+        ));
     }
 
     let taken = files_by_id(records);
@@ -448,20 +456,33 @@ fn contents(
     })
 }
 
-/// Says what an entry looks like, and what comes closest to one here.
-fn explain_no_entries(path: &FilePath, types: &[RecordType], split: &Split) -> String {
+/// Says what an entry looks like, and what comes closest to one here. `lines_for` gives what
+/// the config needs for some prefixes.
+fn explain_no_entries(
+    path: &FilePath,
+    types: &[RecordType],
+    split: &Split,
+    has_config: bool,
+    lines_for: impl Fn(&[&str]) -> Option<String>,
+) -> String {
     let prefix = |at: usize| types.get(at).map_or("D", |own| own.prefix.as_str());
     let refused = split.rest.iter().find_map(|own| match &own.kind {
         split::RestKind::Refused(reason) => Some(format!(" On line {}, {reason}.", own.lines.0)),
         _ => None,
     });
-    let unknown = split.unknown.iter().max_by_key(|(_, own)| own.number);
-    let unknown = unknown.map(|(prefix, Unknown { id, line, .. })| {
+    let unknown = explain_unknown(split, has_config, lines_for);
+    let short = split.short.iter().max_by_key(|(_, own)| own.number);
+    // One alone is more likely something like `UTF-8`.
+    let short = short.filter(|(_, own)| own.number > 1);
+    let short = short.map(|(prefix, Unknown { id, line, .. })| {
+        let number = id.split('-').next_back().unwrap_or_default();
         format!(
-            " Line {line} starts with {}, but no type of record has the prefix `{prefix}`. If \
-             these are entries, set `prefix = \"{prefix}\"` for a type in loadline.toml, below a \
-             line such as `[records.decision]`.",
-            excerpt(id)
+            " Line {line} starts with {}, but an ID has {FEWEST_DIGITS} or more digits. If these \
+             are entries, write them as `{}` in the log and wherever something cites them, which \
+             `git grep --untracked -nwE \"{prefix}-[0-9]{{1,{}}}\"` finds. Then run this again.",
+            excerpt(id),
+            with_digits(prefix, number),
+            FEWEST_DIGITS - 1
         )
     });
     // The first of those that are most like an entry.
@@ -481,8 +502,60 @@ fn explain_no_entries(path: &FilePath, types: &[RecordType], split: &Split) -> S
             "{} ({})",
             own.prefix, own.name
         )),
-        refused.or(unknown).or(stray).unwrap_or_default()
+        refused.or(unknown).or(short).or(stray).unwrap_or_default()
     )
+}
+
+/// Names the prefix that comes most often of those that no type has, with what to add to the
+/// config for all that may be those of entries.
+fn explain_unknown(
+    split: &Split,
+    has_config: bool,
+    lines_for: impl Fn(&[&str]) -> Option<String>,
+) -> Option<String> {
+    let mut all: Vec<_> = split.unknown.iter().collect();
+    all.sort_by_key(|(_, own)| Reverse(own.number));
+    let (prefix, Unknown { id, line, .. }) = *all.first()?;
+    let start = format!(
+        " Line {line} starts with {}, but no type of record has the prefix `{prefix}`. If these \
+         are entries,",
+        excerpt(id)
+    );
+    // One alone is more likely something like `RFC-2119`, unless it is the only one.
+    let several = all.iter().skip(1).filter(|(_, own)| own.number > 1);
+    let mut prefixes = vec![prefix.as_str()];
+    prefixes.extend(several.map(|(own, _)| own.as_str()).take(MOST_PREFIXES - 1));
+    let lines = lines_for(&prefixes).or_else(|| lines_for(&prefixes[..1]));
+    let Some(lines) = lines else {
+        return Some(format!(
+            "{start} give a type in {CONFIG_FILE} the setting `prefix = \"{prefix}\"`, and run \
+             this again."
+        ));
+    };
+    let lines = if has_config {
+        format!("add these lines at the end of {CONFIG_FILE}, and run this again:\n\n{lines}")
+    } else {
+        format!(
+            "create {CONFIG_FILE} at the top of the repository with this text, and run this \
+             again:\n\nversion = 1\n\n{lines}"
+        )
+    };
+    Some(format!("{start} {}", indented(&lines)))
+}
+
+/// Puts spaces before every line but the first that is not empty.
+fn indented(text: &str) -> String {
+    let mut found = String::new();
+    for (index, line) in text.trim_end().lines().enumerate() {
+        if index > 0 {
+            found.push('\n');
+        }
+        if index > 0 && !line.is_empty() {
+            found.push_str("     ");
+        }
+        found.push_str(line);
+    }
+    found
 }
 
 #[cfg(test)]
