@@ -7,8 +7,12 @@ use crate::repo::{HookPlace, ReadError, Repo};
 const PACKAGE: &str = "package.json";
 
 /// Those whose lines name only `loadline`.
-const BLOCKS: &str = "Then nobody can commit without Loadline. If everybody has it as an \
+const BLOCKS: &str = "Nobody can commit without Loadline then. If everybody has it as an \
                       extension of gh, write `gh loadline` in place of `loadline`.";
+
+/// What those do first that stash.
+const STASHES: &str = "It puts away changes that are not staged first, so this checks what is \
+                       committed.";
 
 /// Every one that this repository uses.
 pub fn find(repo: &Repo, place: &HookPlace) -> Vec<Way> {
@@ -45,6 +49,7 @@ pub fn find(repo: &Repo, place: &HookPlace) -> Vec<Way> {
                  at the top"
             ),
             lines: "[\"loadline\"] { check = \"loadline check\" }".to_owned(),
+            note: format!("{STASHES} {BLOCKS}"),
             ..way(repo, "hk", file)
         });
     }
@@ -54,7 +59,9 @@ pub fn find(repo: &Repo, place: &HookPlace) -> Vec<Way> {
             how: format!("add this to {file}, below `PreCommit:` if that is there already"),
             lines: "PreCommit:\n  Loadline:\n    enabled: true\n    command: ['loadline', 'check']"
                 .to_owned(),
-            note: format!("Then run `overcommit --sign`. {BLOCKS}"),
+            note: format!(
+                "Then run `overcommit --sign` and `overcommit --sign pre-commit`. {STASHES} {BLOCKS}"
+            ),
             ..way(repo, "Overcommit", file)
         });
     }
@@ -191,6 +198,7 @@ fn pre_commit(repo: &Repo, file: &str) -> Way {
     Way {
         how: format!("add this below `repos:` in {file}, with the indent of the entries there"),
         lines: lines.to_owned(),
+        note: format!("{STASHES} {BLOCKS}"),
         ..way(repo, "pre-commit", file.to_owned())
     }
 }
@@ -210,6 +218,7 @@ always_run = true"#;
     Way {
         how: format!("add this at the end of {file}"),
         lines: lines.to_owned(),
+        note: format!("{STASHES} {BLOCKS}"),
         ..way(repo, "prek", file)
     }
 }
