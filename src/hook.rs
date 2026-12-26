@@ -33,10 +33,17 @@ else
     exit 0
 fi
 code=$?
-if [ "$code" -ne 0 ]; then
+case "$code" in
+0) ;;
+1 | 2)
     echo "The commit was stopped, because \`loadline check\` failed on the files on disk." >&2
     echo "It does not look at what is staged." >&2
-fi
+    ;;
+*)
+    echo "The commit was stopped, because Loadline itself failed, with exit code $code." >&2
+    echo "That says nothing about the files." >&2
+    ;;
+esac
 exit "$code"
 "#;
 
@@ -49,6 +56,9 @@ const LINES: &str = "\
 if loadline --version >/dev/null 2>&1; then loadline check || exit 1
 elif gh loadline --version >/dev/null 2>&1; then gh loadline check || exit 1; fi";
 
+/// What to do with a script that Git does not run, after its name.
+const RUN_IT: &str = "is not executable, so Git ignores it. Make it executable with `chmod +x`";
+
 /// What `init --hook` does about the hook, in words that are safe to print.
 pub struct Plan {
     /// Whether the hook is to be created.
@@ -57,6 +67,8 @@ pub struct Plan {
     pub done: Option<String>,
     /// What is left to do by hand.
     pub step: Option<String>,
+    /// Whether that may change files that belong in a commit.
+    pub has_edits: bool,
 }
 
 /// Something that decides already what runs before a commit, and how to have it run the
@@ -64,30 +76,29 @@ pub struct Plan {
 struct Way {
     /// Such as `Husky`.
     name: String,
-    /// The file that has to name the command.
-    file: String,
-    /// Where to put the lines, as a sentence without its end.
+    /// What to do, without the full stop or colon at its end.
     how: String,
+    /// What to add, if it takes more than a sentence.
     lines: String,
     /// What else there is to know, as whole sentences.
     note: String,
-    /// Whether the file runs the check already.
-    is_done: bool,
 }
 
 /// Works out what to do about the hook, and changes nothing. The error is one or more
 /// sentences that are safe to print.
 pub fn plan(repo: &Repo) -> Result<Plan, String> {
     let place = repo.pre_commit_hook()?;
-    let is_own = matches!(&place.found, Hook::File { text: Some(text), .. } if text.contains(MARK));
+    let is_own = place.shared.is_none()
+        && matches!(&place.found, Hook::File { text: Some(text), .. } if text.contains(MARK));
+    if !is_own && let Some(script) = find_check(repo, &place) {
+        return Ok(Plan::done(format!(
+            "{script}: runs `loadline check` already, so no other hook was installed"
+        )));
+    }
     let mut ways = managers::find(repo, &place);
-    let is_managed = place
-        .shared
-        .as_ref()
-        .is_some_and(|own| managers::of_folder(&own.path).is_some());
     let mut unusable = None;
     if let Some(shared) = &place.shared
-        && !is_managed
+        && managers::script_behind(&place).is_none()
     {
         if shared.is_usable {
             ways.push(in_shared_folder(&place, &shared.reason));
@@ -99,12 +110,6 @@ pub fn plan(repo: &Repo) -> Result<Plan, String> {
             ));
         }
     }
-    if let Some(done) = ways.iter().find(|own| own.is_done) {
-        return Ok(Plan::done(format!(
-            "{}: runs `loadline check` already, so no other hook was installed",
-            done.file
-        )));
-    }
     if ways.is_empty() && unusable.is_none() {
         return Ok(in_own_folder(&place, is_own));
     }
@@ -114,7 +119,7 @@ pub fn plan(repo: &Repo) -> Result<Plan, String> {
             step.push_str("\n\n   ");
         }
         step.push_str(&explain_ways(&ways));
-        if place.shared.is_none() && is_own {
+        if is_own {
             let _ = write!(
                 step,
                 "\n\n   Then delete {}, which `loadline init --hook` installed before. Such tools \
@@ -125,10 +130,22 @@ pub fn plan(repo: &Repo) -> Result<Plan, String> {
         step.push('\n');
     }
     Ok(Plan {
-        is_new: false,
-        done: None,
-        step: Some(step),
+        has_edits: !ways.is_empty(),
+        ..Plan::step(step)
     })
+}
+
+/// The script with the check that Git runs before a commit, if there is one. A file that
+/// has commands for other purposes too is none, because the check may be for one of those.
+fn find_check(repo: &Repo, place: &HookPlace) -> Option<String> {
+    let Hook::File { text, is_run: true } = &place.found else {
+        return None;
+    };
+    if text.as_deref().is_some_and(managers::has_check) {
+        return Some(place.path.clone());
+    }
+    let (_, script) = managers::script_behind(place)?;
+    managers::names_check(repo, &script).then_some(script)
 }
 
 /// Creates the hook that a plan promised. The error is one or more sentences that are safe
@@ -143,6 +160,7 @@ impl Plan {
             is_new: false,
             done: Some(done),
             step: None,
+            has_edits: false,
         }
     }
 
@@ -151,6 +169,7 @@ impl Plan {
             is_new: false,
             done: None,
             step: Some(step),
+            has_edits: false,
         }
     }
 }
@@ -162,13 +181,13 @@ fn in_own_folder(place: &HookPlace, is_own: bool) -> Plan {
         Hook::Missing => {
             return Plan {
                 is_new: true,
-                done: Some(format!(
-                    "{path}: created. Before each commit in this clone, it runs `loadline check` on \
-                     the files on disk, not on what is staged, and stops the commit if that fails. \
-                     Where Loadline is not installed, it says so and lets the commit through. Other \
+                ..Plan::done(format!(
+                    "{path}: created. `git commit` now runs `loadline check` first in this clone, on \
+                     the files on disk, not on what is staged, and stops if that fails. Where \
+                     Loadline is not installed, the hook says so and lets the commit through. Git \
+                     does not run it for a merge, rebase or cherry-pick without conflicts, and other \
                      clones do not get it, so run `loadline check` in CI too"
-                )),
-                step: None,
+                ))
             };
         }
         Hook::NotAFile => {
@@ -180,13 +199,12 @@ fn in_own_folder(place: &HookPlace, is_own: bool) -> Plan {
         }
         Hook::File { text, is_run } => (text.as_deref().unwrap_or_default(), *is_run),
     };
-    let run_it = "is not executable, so Git ignores it. Make it executable with `chmod +x`";
     if text == TEXT {
         return if is_run {
             Plan::done(format!("{path}: the hook of Loadline, installed already"))
         } else {
             Plan::step(format!(
-                "{path}, the hook of Loadline, {run_it}, or delete it and run `loadline init \
+                "{path}, the hook of Loadline, {RUN_IT}, or delete it and run `loadline init \
                  --hook` again."
             ))
         };
@@ -198,21 +216,15 @@ fn in_own_folder(place: &HookPlace, is_own: bool) -> Plan {
              again."
         ));
     }
-    let is_done = managers::runs_check(text);
-    if is_done && is_run {
-        return Plan::done(format!(
-            "{path}: runs `loadline check` already, so it stays as it is"
-        ));
-    }
-    if is_done {
-        return Plan::step(format!("{path} runs `loadline check`, but {run_it}."));
+    if managers::has_check(text) {
+        return Plan::step(format!("{path} has `loadline check`, but {RUN_IT}."));
     }
     let mut step = format!(
         "There is a pre-commit hook already, {path}, so none was installed. {}",
         how_to_add("it")
     );
     if !is_run {
-        let _ = write!(step, "\n\n   It {run_it}.");
+        let _ = write!(step, "\n\n   It {RUN_IT}.");
     }
     step.push('\n');
     Plan::step(step)
@@ -231,50 +243,48 @@ fn how_to_add(file: &str) -> String {
 /// The way for a folder that `core.hooksPath` or a link leads to.
 fn in_shared_folder(place: &HookPlace, reason: &str) -> Way {
     let path = &place.path;
-    let every = "Git then runs it in every repository that uses this folder.";
-    let (how, lines, note, text) = match &place.found {
+    let whole = format!("#!/bin/sh\n{LINES}");
+    let mut note = "Git then runs it in every repository that uses this folder.".to_owned();
+    let (how, lines) = match &place.found {
         Hook::Missing => (
-            format!("create {path}, make it executable with `chmod +x`, and put this into it"),
-            format!("#!/bin/sh\n{LINES}"),
-            every.to_owned(),
-            None,
+            format!("Create {path}, make it executable with `chmod +x`, and put this into it"),
+            whole,
         ),
-        Hook::File { text, is_run } => {
-            let mut note = every.to_owned();
-            if !is_run {
-                note.push_str(
-                    " It is not executable, so Git ignores it until you change that with `chmod \
-                     +x`.",
-                );
-            }
-            (
-                format!(
-                    "add this to {path}, above any line that ends the script, such as one with \
-                     `exit` or `exec`"
-                ),
-                LINES.to_owned(),
-                note,
-                text.as_deref().filter(|_| *is_run),
-            )
-        }
         Hook::NotAFile => (
             format!(
-                "move away what is at {path}, which Git cannot run, create a file there, make it \
+                "Move away what is at {path}, which Git cannot run, create a file there, make it \
                  executable with `chmod +x`, and put this into it"
             ),
-            format!("#!/bin/sh\n{LINES}"),
-            every.to_owned(),
-            None,
+            whole,
         ),
+        Hook::File { text, is_run } => {
+            // One that Git runs would have been found before.
+            if text.as_deref().is_some_and(managers::has_check) {
+                (
+                    format!("{path} has `loadline check`, but {RUN_IT}"),
+                    String::new(),
+                )
+            } else {
+                if !is_run {
+                    let _ = write!(note, " It {RUN_IT}.");
+                }
+                (add_to_script(path), LINES.to_owned())
+            }
+        }
     };
     Way {
         name: format!("a folder of hooks that may not be its own, because {reason}"),
-        file: path.clone(),
         how,
         lines,
         note,
-        is_done: text.is_some_and(managers::runs_check),
     }
+}
+
+/// How to add lines to a shell script that is there.
+fn add_to_script(file: &str) -> String {
+    format!(
+        "Add this to {file}, above any line that ends the script, such as one with `exit` or `exec`"
+    )
 }
 
 fn explain_ways(ways: &[Way]) -> String {
@@ -286,10 +296,13 @@ fn explain_ways(ways: &[Way]) -> String {
         text.push_str(" Do one of these, for whichever runs before a commit here.");
     }
     for own in ways {
-        let how = &own.how;
-        let how = how[..1].to_uppercase() + &how[1..];
         let start = if ways.len() > 1 { "\n\n   " } else { " " };
-        let _ = write!(text, "{start}{how}:\n{}", indent(&own.lines));
+        let _ = write!(text, "{start}{}", own.how);
+        if own.lines.is_empty() {
+            text.push('.');
+        } else {
+            let _ = write!(text, ":\n{}", indent(&own.lines));
+        }
         if !own.note.is_empty() {
             let _ = write!(text, "\n\n   {}", own.note);
         }
@@ -318,6 +331,6 @@ mod tests {
     fn the_hook_is_known_by_its_mark_and_has_no_carriage_return() {
         assert!(TEXT.starts_with(&format!("#!/bin/sh\n{MARK}")));
         assert!(TEXT.is_ascii() && !TEXT.contains('\r'));
-        assert!(managers::runs_check(TEXT) && managers::runs_check(LINES));
+        assert!(managers::has_check(TEXT) && managers::has_check(LINES));
     }
 }

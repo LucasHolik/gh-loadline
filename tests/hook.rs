@@ -15,6 +15,7 @@ const HOOK: &str = ".git/hooks/pre-commit";
 const CREATED: &str = "\n- .git/hooks/pre-commit: created. ";
 const NOTICE: &str = "Loadline is not installed, so this commit was not checked.";
 const STOPPED: &str = "`loadline check` failed on the files on disk";
+const RUNS: &str = "runs `loadline check` already, so no other hook was installed\n";
 /// A line that is over every limit of tokens.
 const TOO_LONG: usize = 20_000;
 
@@ -273,6 +274,33 @@ fn a_commit_goes_through_exactly_when_the_check_passes() {
     assert_lacks(&through.stderr, &[STOPPED]);
 }
 
+/// Then nobody knows whether the check would pass, and the message must not blame the files.
+#[test]
+fn a_loadline_that_cannot_run_stops_the_commit_and_says_so() {
+    let sandbox = Sandbox::new();
+    let repo = repo_with_hook(&sandbox);
+    let folder = sandbox.path("broken");
+    for (code, is_the_check) in [
+        (127, false),
+        (139, false),
+        (101, false),
+        (1, true),
+        (2, true),
+    ] {
+        write(&folder, "loadline", format!("#!/bin/sh\nexit {code}\n"));
+        allow_running(&folder.join("loadline"));
+        let path = path_with(&sandbox, Installed::Nothing);
+        let folders = std::iter::once(folder.clone()).chain(std::env::split_paths(&path));
+        let mut git = git_with(&sandbox, &repo, Installed::Nothing);
+        git.env("PATH", std::env::join_paths(folders).unwrap());
+        let run = run(git.args(["commit", "--allow-empty", "--message=Test"]));
+        assert_eq!(run.code, Some(1), "{run:?}");
+        let failed = format!("because Loadline itself failed, with exit code {code}.");
+        assert_eq!(run.stderr.contains(STOPPED), is_the_check, "{run:?}");
+        assert_eq!(run.stderr.contains(&failed), !is_the_check, "{run:?}");
+    }
+}
+
 /// Apps with a window often have a short PATH.
 #[test]
 fn the_folder_of_cargo_is_looked_at_too() {
@@ -430,8 +458,10 @@ fn a_second_run_changes_nothing_and_says_so() {
     let expected = [
         "\n- AGENTS.md: created, ",
         CREATED,
-        "on the files on disk, not on what is staged",
-        "Other clones do not get it, so run `loadline check` in CI too\n",
+        "created. `git commit` now runs `loadline check` first in this clone, on the files on disk, \
+         not on what is staged, and stops if that fails.",
+        "for a merge, rebase or cherry-pick without conflicts, and other clones do not get it, so \
+         run `loadline check` in CI too\n",
         "and commit AGENTS.md, CLAUDE.md, loadline-baseline.toml and loadline.toml.\n",
     ];
     assert_has(&text, &expected);
@@ -495,9 +525,8 @@ fn a_hook_of_somebody_else_stays_and_can_run_the_check_too() {
         format!("#!/bin/sh\necho theirs >&2\n{lines}exit 0\n"),
     );
     assert_printed_lines_work(&sandbox, &repo);
-    let expected = "nothing to write.\n- .git/hooks/pre-commit: runs `loadline check` already, so \
-                    it stays as it is\n";
-    assert_not_installed(&sandbox, &repo, &[expected]);
+    let expected = format!("nothing to write.\n- .git/hooks/pre-commit: {RUNS}");
+    assert_not_installed(&sandbox, &repo, &[&expected]);
 }
 
 /// Checks a script with the printed lines through real commits.
@@ -579,7 +608,7 @@ fn links_and_hooks_that_git_ignores_stay_too() {
     fs::remove_file(&hook).unwrap();
     for (text, expected) in [
         ("#!/bin/sh\n", "It is not executable"),
-        ("loadline check\n", "runs `loadline check`, but is not"),
+        ("loadline check\n", "has `loadline check`, but is not"),
     ] {
         fs::write(&hook, text).unwrap();
         assert_not_installed(&sandbox, &repo, &[not_run, expected]);
@@ -671,6 +700,27 @@ fn a_folder_that_is_read_only_leaves_nothing_behind() {
     set_mode(".git/hooks", 0o755);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_looked_into_is_an_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let sandbox = Sandbox::new();
+    let repo = repo(&sandbox);
+    let hooks = repo.join(".git/hooks");
+    let set_mode = |mode| fs::set_permissions(&hooks, fs::Permissions::from_mode(mode)).unwrap();
+    set_mode(0);
+    if fs::read_dir(&hooks).is_ok() {
+        eprintln!("skipped, because permissions do not stop root from reading");
+        return;
+    }
+    let run = init_hook(&sandbox, &repo, &[]);
+    set_mode(0o755);
+    let expected = [".git/hooks/pre-commit, where Git looks for hooks, cannot be looked at: "];
+    assert_failure(&run, &expected);
+    assert_lacks(&run.stderr, &["There is something"]);
+    assert!(!repo.join(HOOK).exists());
+}
+
 #[test]
 fn no_hook_is_installed_if_the_setup_fails() {
     let sandbox = Sandbox::new();
@@ -727,8 +777,90 @@ fn nothing_is_written_where_the_folder_of_hooks_was_chosen() {
     assert_not_installed(&sandbox, &repo, &expected);
     write(&repo, ".githooks/pre-commit", lines);
     assert_printed_lines_work(&sandbox, &repo);
-    let expected = ["- .githooks/pre-commit: runs `loadline check` already, so no other hook"];
-    assert_not_installed(&sandbox, &repo, &expected);
+    let expected = format!("\n- .githooks/pre-commit: {RUNS}");
+    assert_not_installed(&sandbox, &repo, &[&expected]);
+}
+
+/// `git config` alone reads the file in this variable, so the setting would seem not to be
+/// there, but Git still runs the hooks of the shared folder.
+#[test]
+fn a_config_for_one_command_does_not_hide_a_shared_folder() {
+    let sandbox = Sandbox::new();
+    let repo = repo(&sandbox);
+    write(&sandbox.path(""), "empty", "");
+    fs::create_dir(sandbox.path("shared")).unwrap();
+    sandbox.git(&repo, &["config", "core.hooksPath", "../shared"]);
+    let mut command = sandbox.loadline(&repo, &["init", "--hook"]);
+    let run = run(command.env("GIT_CONFIG", sandbox.path("empty")));
+    assert_eq!(run.code, Some(0), "{run:?}");
+    assert_has(&run.stdout, &["core.hooksPath is set to `../shared`"]);
+    assert_eq!(fs::read_dir(sandbox.path("shared")).unwrap().count(), 0);
+    assert!(!repo.join(HOOK).exists());
+}
+
+/// Runs `init --hook` with a stand-in for Git, which does this when it is asked for
+/// `core.hooksPath`, with `$count` for how often that was, and then what Git does.
+#[cfg(unix)]
+fn init_with_git_that(sandbox: &Sandbox, repo: &Path, script: &str) -> Run {
+    let path = std::env::var_os("PATH").unwrap();
+    let real = std::env::split_paths(&path)
+        .map(|own| own.join("git"))
+        .find(|own| own.is_file())
+        .unwrap();
+    let folder = sandbox.path("stand-in");
+    let text = format!(
+        "#!/bin/sh\ncase \"$*\" in *' --get core.hooksPath')\n\
+         echo >>'{0}/asked'\ncount=$(($(wc -l <'{0}/asked')))\n{script};;\nesac\n\
+         exec '{1}' \"$@\"\n",
+        folder.display(),
+        real.display()
+    );
+    write(&folder, "git", text);
+    write(&folder, "asked", "");
+    allow_running(&folder.join("git"));
+    let folders = std::iter::once(folder).chain(std::env::split_paths(&path));
+    let mut command = sandbox.loadline(repo, &["init", "--hook"]);
+    run(command.env("PATH", std::env::join_paths(folders).unwrap()))
+}
+
+/// The promise to write into no other folder must not depend on two commands that agree.
+#[cfg(unix)]
+#[test]
+fn nothing_is_written_elsewhere_if_git_hides_the_setting() {
+    let sandbox = Sandbox::new();
+    let repo = repo(&sandbox);
+    fs::create_dir_all(sandbox.path("shared/hooks")).unwrap();
+    for folder in ["../shared", "../shared/hooks", ".git/others"] {
+        sandbox.git(&repo, &["config", "core.hooksPath", folder]);
+        let run = init_with_git_that(&sandbox, &repo, "exit 1");
+        let expected = ["which is not the usual folder of this repository"];
+        assert_failure(&run, &expected);
+        assert!(!repo.join(folder).join("pre-commit").exists());
+        assert!(!repo.join(HOOK).exists());
+    }
+}
+
+/// Loadline looks once to say what it would do, and again before it does it.
+#[cfg(unix)]
+#[test]
+fn what_changes_in_between_is_noticed() {
+    let sandbox = Sandbox::new();
+    let repo = repo(&sandbox);
+    let expected = [
+        "Something else has changed .git/hooks/pre-commit or its folder just now. Try again.",
+        "Everything else is done.",
+    ];
+    let hook = repo.join(HOOK);
+    let new_hook = format!("[ $count = 1 ] || echo theirs >'{}'", hook.display());
+    assert_failure(&init_with_git_that(&sandbox, &repo, &new_hook), &expected);
+    assert_eq!(fs::read_to_string(&hook).unwrap(), "theirs\n");
+    fs::remove_file(&hook).unwrap();
+
+    // It is even the usual folder, but it was chosen.
+    sandbox.git(&repo, &["config", "core.hooksPath", ".git/hooks"]);
+    let new_setting = "[ $count != 1 ] || exit 1";
+    assert_failure(&init_with_git_that(&sandbox, &repo, new_setting), &expected);
+    assert!(!hook.exists());
 }
 
 /// People do this to switch hooks off.
@@ -785,124 +917,60 @@ fn nothing_is_written_through_a_link() {
     }
 }
 
-/// Each manager with a file that shows it, where the lines go, and what they are.
+/// Each manager with a file that shows it, where the lines go, and how they start.
 #[test]
 fn a_hook_manager_gets_lines_to_add_and_no_hook() {
     let json = "\"pre-commit\": \"loadline check\"\n";
-    let shell = "if loadline --version >/dev/null 2>&1; then loadline check || exit 1\n";
     let yaml = "  - repo: local\n    hooks:\n      - id: loadline\n";
     let cases = [
-        (
-            ".husky/commit-msg",
-            "",
-            "Husky",
-            "Create .husky/pre-commit with this",
-            shell,
-        ),
-        (
-            ".husky/pre-commit",
-            "npm test\n",
-            "Husky",
-            "Add this to .husky/pre-commit, above",
-            shell,
-        ),
-        (
-            "package.json",
-            r#"{"devDependencies": {"husky": "^9"}}"#,
-            "Husky",
-            "Create .husky/pre-commit with this",
-            shell,
-        ),
-        (
-            "package.json",
-            r#"{"devDependencies": {"husky": "^4"}, "husky": {"hooks": {}}}"#,
-            "Husky",
-            "Add this below `husky.hooks` in package.json, or",
-            json,
-        ),
-        (
-            ".huskyrc.json",
-            "{}",
-            "Husky",
-            "Add this below `hooks` in .huskyrc.json, or",
-            json,
-        ),
-        (
-            ".vite-hooks/pre-commit",
-            "vp staged\n",
-            "Vite+",
-            "Add this to .vite-hooks/pre-commit, above",
-            shell,
-        ),
         (
             ".pre-commit-config.yaml",
             "repos: []\n",
             "pre-commit",
-            "Add this below `repos:` in .pre-commit-config.yaml, with",
+            "dd this below `repos:` in .pre-commit-config.yaml, with",
             yaml,
         ),
         (
             "prek.toml",
             "",
             "prek",
-            "Add this at the end of prek.toml:",
+            "dd this at the end of prek.toml:",
             "[[repos]]\nrepo = \"local\"\n\n[[repos.hooks]]\n",
         ),
         (
             "lefthook.yml",
             "",
             "Lefthook",
-            "Add this to lefthook.yml, below",
+            "dd this to lefthook.yml, below",
             "pre-commit:\n  jobs:\n",
         ),
         (
             ".config/lefthook.toml",
             "",
             "Lefthook",
-            "Add this to .config/lefthook.toml:",
+            "dd this to .config/lefthook.toml:",
             "[[pre-commit.jobs]]\n",
         ),
         (
             ".lefthook-local.jsonc",
             "{}",
             "Lefthook",
-            "Add this to .lefthook-local.jsonc, below",
+            "dd this to .lefthook-local.jsonc, below",
             "\"pre-commit\": { \"jobs\": [\n",
         ),
         (
             "package.json",
             r#"{"simple-git-hooks": {}}"#,
             "simple-git-hooks",
-            "Add this below `simple-git-hooks` in package.json, or",
+            "dd this to the hooks of simple-git-hooks in package.json, or",
             json,
         ),
         (
             ".simple-git-hooks.json",
             "{}",
             "simple-git-hooks",
-            "Add this to .simple-git-hooks.json, or",
+            "dd this to the hooks of simple-git-hooks in .simple-git-hooks.json, or",
             json,
-        ),
-        (
-            "package.json",
-            r#"{"gitHooks": {}}"#,
-            "yorkie",
-            "Add this below `gitHooks` in package.json, or",
-            json,
-        ),
-        (
-            "hk.pkl",
-            "",
-            "hk",
-            "Add this in hk.pkl to the `steps`",
-            "[\"loadline\"] { check = \"loadline check\" }\n",
-        ),
-        (
-            ".overcommit.yml",
-            "",
-            "Overcommit",
-            "Add this to .overcommit.yml, below",
-            "PreCommit:\n  Loadline:\n",
         ),
     ];
     let sandbox = Sandbox::new();
@@ -910,24 +978,176 @@ fn a_hook_manager_gets_lines_to_add_and_no_hook() {
         let repo = sandbox.repo(format!("repo-{number}"));
         write(&repo, file, contents);
         let text = set_up(&sandbox, &repo);
-        let start = format!("\n1. This repository uses {name}, so no hook was installed. {how}");
-        assert_has(&text, &[&start]);
+        let start = format!("\n1. This repository uses {name}, so no hook was installed. A{how}");
+        // The file that somebody edits belongs in the commit too.
+        assert_has(&text, &[&start, ", and what else you changed.\n"]);
         assert!(!repo.join(HOOK).exists());
         let printed = lines_after(&text, how);
         assert!(printed.starts_with(lines), "{printed}");
-        // Once they are there, it knows.
-        let (_, target) = how.split_once(" this ").unwrap_or(("", how));
-        let target = target
-            .split([' ', ',', ':'])
-            .find(|own| own.contains('.') && !own.starts_with('`'))
-            .unwrap_or(".husky/pre-commit");
-        let old = fs::read_to_string(repo.join(target)).unwrap_or_default();
-        write(&repo, target, old + &printed);
-        let expected = format!("\n- {target}: runs `loadline check` already, so no other hook");
-        let run = init_hook(&sandbox, &repo, &[]);
-        assert_has(&run.stdout, &[&expected]);
+        // Once they are there, it asks where, because only the manager knows that.
+        write(&repo, file, contents.to_owned() + &printed);
+        let expected = format!(
+            "installed. {file} names `loadline check` already. If that is not what runs before a \
+             commit, a{how}"
+        );
+        let text = assert_not_installed(&sandbox, &repo, &[&expected]);
+        assert_eq!(lines_after(&text, how), printed);
+    }
+}
+
+/// Lines for each of these would be too much to keep right.
+#[test]
+fn a_manager_without_lines_is_named_with_its_file() {
+    let sandbox = Sandbox::new();
+    for (number, (file, contents, name)) in [
+        (".vite-hooks/pre-commit", "vp staged\n", "Vite+"),
+        ("package.json", r#"{"gitHooks": {}}"#, "yorkie"),
+        (".config/hk.pkl", "", "hk"),
+        (".overcommit.yml", "", "Overcommit"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let repo = sandbox.repo(format!("repo-{number}"));
+        write(&repo, file, contents);
+        let text = set_up(&sandbox, &repo);
+        let have = format!("ave {name} run `loadline check` before a commit, in {file}.\n");
+        let start = format!("\n1. This repository uses {name}, so no hook was installed. H{have}");
+        assert_has(&text, &[&start]);
+        assert!(!repo.join(HOOK).exists());
+        write(&repo, file, "run: loadline check\n");
+        if file != "package.json" {
+            let expected = format!("If that is not what runs before a commit, h{have}");
+            assert_not_installed(&sandbox, &repo, &[&expected]);
+        }
+    }
+}
+
+/// Which version of Husky it is does not show for sure, so each has what it needs.
+#[test]
+fn every_version_of_husky_gets_what_it_needs() {
+    let sandbox = Sandbox::new();
+    let create = "installed. Create .husky/pre-commit with this:\n";
+    let add = "installed. Add this to .husky/pre-commit, above any line that ends";
+    let old = "Husky 8 and older also need `#!/bin/sh` as its first line";
+    let oldest = "Husky 4 and older do not read that file. For them, add `\"pre-commit\": \
+                  \"loadline check\"` to the `hooks` of Husky in ";
+    let in_package = &format!("{oldest}package.json instead.");
+    let in_file = &format!("{oldest}.huskyrc.json instead.");
+    let used = r#"{"devDependencies": {"husky": "^9"}}"#;
+    let meta = r#"{"devDependencies": {"husky": "^9"},
+                   "peerDependenciesMeta": {"husky": {"optional": true}}}"#;
+    let settings = r#"{"devDependencies": {"husky": "^4"}, "husky": {"hooks": {}}}"#;
+    for (number, (file, contents, expected, unexpected)) in [
+        (".husky/commit-msg", "", [create, old], oldest),
+        (".husky/pre-commit", "npm test\n", [add, add], "Husky 8"),
+        ("package.json", used, [create, old], oldest),
+        ("package.json", meta, [create, old], oldest),
+        ("package.json", settings, [create, in_package], "Husky 8"),
+        (".huskyrc.json", "{}", [create, in_file], "Husky 8"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let repo = sandbox.repo(format!("repo-{number}"));
+        write(&repo, file, contents);
+        let text = set_up(&sandbox, &repo);
+        assert_has(&text, &["1. This repository uses Husky, so no hook was "]);
+        assert_has(&text, &expected);
+        assert_lacks(&text, &[unexpected]);
         assert!(!repo.join(HOOK).exists());
     }
+}
+
+/// Where Husky 8 is in use, Git runs the script itself.
+#[test]
+fn a_folder_of_husky_8_is_like_any_that_was_chosen() {
+    let sandbox = Sandbox::new();
+    let repo = repo(&sandbox);
+    sandbox.git(&repo, &["config", "core.hooksPath", ".husky"]);
+    write(&repo, ".husky/_/husky.sh", "");
+    let create = "core.hooksPath is set to `.husky` in the config of Git, so no hook was installed. \
+                  Create .husky/pre-commit, make it executable with `chmod +x`, and put this into it";
+    let text = assert_not_installed(&sandbox, &repo, &[create]);
+    assert_lacks(&text, &["uses Husky", "Do one of these"]);
+    write(&repo, ".husky/pre-commit", lines_after(&text, create));
+    #[cfg(unix)]
+    {
+        let expected = "installed. .husky/pre-commit has `loadline check`, but is not executable, so \
+                        Git ignores it. Make it executable with `chmod +x`.\n";
+        assert_not_installed(&sandbox, &repo, &[expected]);
+    }
+    allow_running(&repo.join(".husky/pre-commit"));
+    assert_printed_lines_work(&sandbox, &repo);
+    let expected = format!("\n- .husky/pre-commit: {RUNS}");
+    assert_not_installed(&sandbox, &repo, &[&expected]);
+}
+
+/// Then a bad commit goes through, so nobody may be told that the check runs.
+#[test]
+fn a_mention_of_the_check_that_no_commit_runs_does_not_count() {
+    let sandbox = Sandbox::new();
+    let scripts = r#"{"scripts": {"docs": "loadline check"}, "simple-git-hooks": {}}"#;
+    let push = "pre-push:\n  jobs:\n    - run: loadline check\n";
+    let not_here = ".husky/pre-commit has `loadline check`, but Git does not run that script in this \
+                    clone. Set up Husky here, usually with `npm install`.";
+    let chosen = "Create .githooks/pre-commit, make it executable";
+    for (number, (file, contents, hooks_path, expected)) in [
+        (
+            "package.json",
+            scripts,
+            "",
+            "names `loadline check` already",
+        ),
+        ("lefthook.yml", push, "", "names `loadline check` already"),
+        (".husky/pre-commit", "loadline check\n", "", not_here),
+        (
+            ".husky/pre-commit",
+            "loadline check\n",
+            ".husky/_",
+            not_here,
+        ),
+        (
+            ".husky/pre-commit",
+            "loadline check\n",
+            ".githooks",
+            not_here,
+        ),
+        (".husky/pre-commit", "loadline check\n", ".githooks", chosen),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let repo = sandbox.repo(format!("repo-{number}"));
+        write(&repo, file, contents);
+        if !hooks_path.is_empty() {
+            sandbox.git(&repo, &["config", "core.hooksPath", hooks_path]);
+        }
+        let text = set_up(&sandbox, &repo);
+        assert_has(&text, &[expected]);
+        assert_lacks(&text, &[RUNS.trim_end()]);
+        sandbox.git(&repo, &["add", "."]);
+        write(&repo, "AGENTS.md", too_long());
+        assert_through(&commit(&sandbox, &repo, &["--all"]));
+    }
+}
+
+/// Everybody else has the file, and the manager.
+#[test]
+fn a_manager_that_a_sparse_checkout_left_out_counts() {
+    let sandbox = Sandbox::new();
+    let repo = repo(&sandbox);
+    write(&repo, "lefthook.yml", "");
+    write(&repo, ".husky/pre-commit", "");
+    sandbox.commit(&repo);
+    let args = ["sparse-checkout", "set", "--no-cone", "/*", "!lefthook.yml"];
+    sandbox.git(&repo, &[&args[..], &["!.husky"]].concat());
+    assert!(!repo.join("lefthook.yml").exists() && !repo.join(".husky").exists());
+    let expected = [
+        "uses Husky and Lefthook, so no hook was installed.",
+        "Add this to .husky/pre-commit, above",
+    ];
+    assert_not_installed(&sandbox, &repo, &expected);
 }
 
 /// These are not the files of a manager, but look a little like them.
@@ -935,7 +1155,8 @@ fn a_hook_manager_gets_lines_to_add_and_no_hook() {
 fn other_files_do_not_keep_the_hook_away() {
     let sandbox = Sandbox::new();
     let repo = repo(&sandbox);
-    let package = r#"{"scripts": {"prepare": "husky"}, "keywords": ["simple-git-hooks"]}"#;
+    let package = r#"{"scripts": {"prepare": "husky"}, "keywords": ["simple-git-hooks"],
+                      "peerDependenciesMeta": {"husky": {"optional": true}}}"#;
     write(&repo, "package.json", package);
     write(&repo, "examples/.husky/pre-commit", "");
     write(&repo, "docs/lefthook.yml", "");
@@ -970,6 +1191,18 @@ fn husky_in_use_runs_the_printed_lines() {
     write(&repo, "web/.husky/pre-commit", lines);
     sandbox.git(&repo, &["add", "."]);
     assert_printed_lines_work(&sandbox, &repo);
+    let expected = format!("\n- web/.husky/pre-commit: {RUNS}");
+    assert_not_installed(&sandbox, &repo, &[&expected]);
+    // The one of Vite+ is the same.
+    fs::rename(repo.join("web/.husky"), repo.join("web/.vite-hooks")).unwrap();
+    fs::remove_file(repo.join("package.json")).unwrap();
+    sandbox.git(&repo, &["config", "core.hooksPath", "web/.vite-hooks/_"]);
+    let expected = format!("\n- web/.vite-hooks/pre-commit: {RUNS}");
+    assert_not_installed(&sandbox, &repo, &[&expected]);
+    write(&repo, "web/.vite-hooks/pre-commit", "vp staged\n");
+    let expected = "uses Vite+, so no hook was installed. Have Vite+ run `loadline check` before a \
+                    commit, in web/.vite-hooks/pre-commit.\n";
+    assert_not_installed(&sandbox, &repo, &[expected]);
 }
 
 #[test]
@@ -984,10 +1217,6 @@ fn several_managers_are_all_named() {
         "\n   Add this to lefthook.yml",
         "Then delete .git/hooks/pre-commit, which `loadline init --hook` installed before.",
     ];
-    assert_not_installed(&sandbox, &repo, &expected);
-    // One is enough.
-    write(&repo, "lefthook.yml", "run: loadline check\n");
-    let expected = ["- lefthook.yml: runs `loadline check` already"];
     assert_not_installed(&sandbox, &repo, &expected);
 }
 

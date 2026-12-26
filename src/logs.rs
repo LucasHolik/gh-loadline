@@ -43,6 +43,8 @@ pub struct Log {
     has_baseline: bool,
     /// Whether it has a config.
     has_config: bool,
+    /// Whether `check` looks at records.
+    has_table: bool,
     /// The files in `drafts` that nobody else would get, because Git ignores them.
     ignored: Vec<FilePath>,
     /// Whether a status was given that no entry needs.
@@ -98,13 +100,15 @@ pub fn read(
     work_out(repo, config, records, path, text, status)
 }
 
-/// The IDs of the entries in a listed file that are no records yet. None if `import` would
-/// refuse the file.
+/// The IDs of the entries in a listed file that no record has. None if it can be no log.
+/// This is quick, and leaves it to `read` to find anything else that is wrong with one.
 pub fn ids_in(repo: &Repo, config: &Config, records: &Records, path: &FilePath) -> Vec<String> {
-    let log = open(repo, records, path, path.to_string())
-        .and_then(|(path, text)| work_out(repo, config, records, path, text, None));
-    let drafts = log.map_or(Vec::new(), |log| log.drafts);
-    drafts.into_iter().map(|own| own.entry.id).collect()
+    let Ok((_, text)) = open(repo, records, path, path.to_string()) else {
+        return Vec::new();
+    };
+    let entries = Split::new(&text, config.record_types()).entries;
+    let ids = entries.into_iter().map(|own| own.id);
+    ids.filter(|own| !records.exists(own)).collect()
 }
 
 fn work_out(
@@ -220,6 +224,7 @@ fn work_out(
         split,
         has_baseline: config.baseline().is_some(),
         has_config: config.has_file(),
+        has_table: config.record_limit().is_some(),
         ignored,
         has_unused_status,
         gaps,

@@ -769,6 +769,9 @@ fn git_with_its_hooks() -> Command {
     for name in ["LITERAL", "GLOB", "NOGLOB", "ICASE"] {
         command.env_remove(format!("GIT_{name}_PATHSPECS"));
     }
+    // Names a file that `git config` alone reads, in place of the config that every
+    // other command uses.
+    command.env_remove("GIT_CONFIG");
     // Hints are advice for people who use Git by hand, in several lines that would
     // each look like a warning. Git before 2.46 does not know this.
     command.env("GIT_ADVICE", "0");

@@ -1,89 +1,183 @@
 //! The tools that manage Git hooks, as of December 2026: which of them a repository uses,
-//! by files that it has even where nobody has run the tool, and how each runs a command.
+//! by files that it has even where nobody has run the tool, and how to have each run the
+//! check. The lines have been tried with the tools. For those with none, it is too much to
+//! keep them right.
 
-use super::{LINES, Way};
+use super::{LINES, Way, add_to_script};
 use crate::repo::{HookPlace, ReadError, Repo};
 
 const PACKAGE: &str = "package.json";
 
-/// Those whose lines name only `loadline`.
-const BLOCKS: &str = "Nobody can commit without Loadline then. If everybody has it as an \
-                      extension of gh, write `gh loadline` in place of `loadline`.";
+/// One that has a file with commands for each hook.
+struct Manager {
+    name: &'static str,
+    /// Its file has one of these names with one of these ends.
+    files: (&'static [&'static str], &'static [&'static str]),
+    /// The key in `package.json` that can take the place of that file.
+    key: &'static str,
+    /// Where the lines go, with `{}` for the file.
+    how: &'static str,
+    lines: &'static str,
+    note: &'static str,
+}
 
-/// What those do first that stash.
-const STASHES: &str = "It puts away changes that are not staged first, so this checks what is \
-                       committed.";
+const LEFTHOOK: &[&str] = &[
+    "lefthook",
+    ".lefthook",
+    ".config/lefthook",
+    "lefthook-local",
+    ".lefthook-local",
+    ".config/lefthook-local",
+];
+const LEFTHOOK_NOTE: &str = "Without Loadline, Lefthook leaves it out and lets the commit through. \
+                             If everybody has it as an extension of gh, write `gh loadline` in \
+                             place of `loadline`.";
+const PRE_COMMIT_NOTE: &str = "It puts away changes that are not staged first, so this checks what \
+                               is committed. Nobody can commit without Loadline then. If everybody \
+                               has it as an extension of gh, write `gh loadline` in place of \
+                               `loadline`.";
+
+/// Another file of the same one comes right after the usual one, and only the first counts.
+const MANAGERS: &[Manager] = &[
+    only_named("Vite+", &[".vite-hooks"], &["/pre-commit", ""], ""),
+    Manager {
+        name: "pre-commit",
+        files: (&[".pre-commit-config"], &[".yaml", ".yml"]),
+        how: "add this below `repos:` in {}, with the indent of the entries there",
+        lines: "  - repo: local
+    hooks:
+      - id: loadline
+        name: loadline check
+        entry: loadline check
+        language: system
+        pass_filenames: false
+        always_run: true",
+        note: PRE_COMMIT_NOTE,
+        key: "",
+    },
+    Manager {
+        name: "prek",
+        files: (&["prek"], &[".toml"]),
+        how: "add this at the end of {}",
+        lines: r#"[[repos]]
+repo = "local"
+
+[[repos.hooks]]
+id = "loadline"
+name = "loadline check"
+entry = "loadline check"
+language = "system"
+pass_filenames = false
+always_run = true"#,
+        note: PRE_COMMIT_NOTE,
+        key: "",
+    },
+    Manager {
+        name: "Lefthook",
+        files: (LEFTHOOK, &[".yml", ".yaml"]),
+        how: "add this to {}, below `pre-commit:` and `jobs:` if those are there already",
+        lines: "pre-commit:
+  jobs:
+    - name: loadline
+      run: loadline check
+      only:
+        - run: loadline --version",
+        note: LEFTHOOK_NOTE,
+        key: "",
+    },
+    Manager {
+        name: "Lefthook",
+        files: (LEFTHOOK, &[".toml"]),
+        how: "add this to {}",
+        lines: r#"[[pre-commit.jobs]]
+name = "loadline"
+run = "loadline check"
+only = [{ run = "loadline --version" }]"#,
+        note: LEFTHOOK_NOTE,
+        key: "",
+    },
+    Manager {
+        name: "Lefthook",
+        files: (LEFTHOOK, &[".json", ".jsonc"]),
+        how: "add this to {}, below `pre-commit` and `jobs` if those are there already",
+        lines: r#""pre-commit": { "jobs": [
+  { "name": "loadline", "run": "loadline check", "only": [{ "run": "loadline --version" }] }
+] }"#,
+        note: LEFTHOOK_NOTE,
+        key: "",
+    },
+    Manager {
+        name: "simple-git-hooks",
+        files: (
+            &["simple-git-hooks", ".simple-git-hooks"],
+            &[".cjs", ".js", ".mjs", ".json"],
+        ),
+        key: "simple-git-hooks",
+        how: "add this to the hooks of simple-git-hooks in {}, or put ` && loadline check` after \
+              the command that `pre-commit` has there",
+        lines: r#""pre-commit": "loadline check""#,
+        note: "Then run `npx simple-git-hooks`. Nobody can commit without Loadline then. If \
+               everybody has it as an extension of gh, write `gh loadline` in place of `loadline`.",
+    },
+    only_named("yorkie", &[], &[], "gitHooks"),
+    only_named("hk", &["hk", ".config/hk"], &[".pkl"], ""),
+    only_named("Overcommit", &[".overcommit"], &[".yml"], ""),
+];
+
+/// One that is only told to run the check.
+const fn only_named(
+    name: &'static str,
+    starts: &'static [&'static str],
+    ends: &'static [&'static str],
+    key: &'static str,
+) -> Manager {
+    Manager {
+        name,
+        files: (starts, ends),
+        key,
+        how: "",
+        lines: "",
+        note: "",
+    }
+}
 
 /// Every one that this repository uses.
 pub fn find(repo: &Repo, place: &HookPlace) -> Vec<Way> {
-    let mut ways = Vec::new();
     let package = repo.read(PACKAGE).unwrap_or_default();
-    let package = String::from_utf8_lossy(&package);
-    let key = |name| value_of(&package, name);
-
-    ways.extend(husky(repo, place, key("husky")));
-    let vite = place.shared.as_ref().and_then(|own| of_folder(&own.path));
-    let vite = vite.filter(|(name, _)| *name == "Vite+");
-    if let Some((name, folder)) = vite {
-        ways.push(script_in(repo, name, &folder));
-    } else if has(repo, ".vite-hooks") {
-        ways.push(script_in(repo, "Vite+", ".vite-hooks"));
-    }
-    if let Some(file) = first(repo, &[".pre-commit-config.yaml", ".pre-commit-config.yml"]) {
-        ways.push(pre_commit(repo, &file));
-    }
-    if has(repo, "prek.toml") {
-        ways.push(prek(repo));
-    }
-    if let Some(file) = first(repo, &lefthook_names()) {
-        ways.push(lefthook(repo, &file));
-    }
-    ways.extend(simple_git_hooks(repo, key("simple-git-hooks")));
-    if key("gitHooks") == Some(Value::Object) {
-        ways.push(in_json(repo, "yorkie", PACKAGE, "below `gitHooks` in"));
-    }
-    if let Some(file) = first(repo, &["hk.pkl", ".config/hk.pkl"]) {
-        ways.push(Way {
-            how: format!(
-                "add this in {file} to the `steps` that the hook `pre-commit` uses, its own or those \
-                 at the top"
-            ),
-            lines: "[\"loadline\"] { check = \"loadline check\" }".to_owned(),
-            note: format!("{STASHES} {BLOCKS}"),
-            ..way(repo, "hk", file)
-        });
-    }
-    if has(repo, ".overcommit.yml") {
-        let file = ".overcommit.yml".to_owned();
-        ways.push(Way {
-            how: format!("add this to {file}, below `PreCommit:` if that is there already"),
-            lines: "PreCommit:\n  Loadline:\n    enabled: true\n    command: ['loadline', 'check']"
-                .to_owned(),
-            note: format!(
-                "Then run `overcommit --sign` and `overcommit --sign pre-commit`. {STASHES} {BLOCKS}"
-            ),
-            ..way(repo, "Overcommit", file)
-        });
+    let package = keys_of(&String::from_utf8_lossy(&package));
+    let script = script_behind(place);
+    let mut ways: Vec<_> = husky(repo, place, &package).into_iter().collect();
+    for manager in MANAGERS {
+        let chosen = script.as_ref().filter(|(name, _)| *name == manager.name);
+        let file = chosen
+            .map(|(_, script)| script.clone())
+            .or_else(|| first(repo, manager.files))
+            .or_else(|| is_used(&package, manager.key).then(|| PACKAGE.to_owned()));
+        let is_known = ways.last().is_some_and(|own| own.name == manager.name);
+        if let Some(file) = file.filter(|_| !is_known) {
+            ways.push(explain(repo, manager, &file));
+        }
     }
     ways
 }
 
-/// The manager that `core.hooksPath` leads to, if it is one of those that set it, and the
-/// folder with the scripts that it runs.
-pub fn of_folder(folder: &str) -> Option<(&'static str, String)> {
-    let scripts = match folder.strip_suffix("/_") {
-        Some(scripts) => scripts,
-        // Husky 8 and older.
-        None if folder == ".husky" || folder.ends_with("/.husky") => folder,
-        None => return None,
-    };
-    let is_vite = scripts == ".vite-hooks" || scripts.ends_with("/.vite-hooks");
+/// The script that a hook runs which one of these made in a folder of its own, where
+/// `core.hooksPath` leads, and the name of the manager.
+pub fn script_behind(place: &HookPlace) -> Option<(&'static str, String)> {
+    let folder = place.shared.as_ref()?.path.strip_suffix("/_")?;
+    let is_vite = folder == ".vite-hooks" || folder.ends_with("/.vite-hooks");
     let name = if is_vite { "Vite+" } else { "Husky" };
-    Some((name, scripts.to_owned()))
+    Some((name, format!("{folder}/pre-commit")))
 }
 
-/// Whether a file seems to run `loadline check`, in any of the languages of these tools.
-pub fn runs_check(text: &str) -> bool {
+/// Whether a file of the repository names it.
+pub fn names_check(repo: &Repo, file: &str) -> bool {
+    let text = repo.read(file).unwrap_or_default();
+    has_check(&String::from_utf8_lossy(&text))
+}
+
+/// Whether a text names `loadline check` outside a comment, in any of the languages of these tools.
+pub fn has_check(text: &str) -> bool {
     let is_comment = |line: &&str| {
         let line = line.trim_start();
         line.starts_with('#') || line.starts_with("//")
@@ -100,167 +194,86 @@ pub fn runs_check(text: &str) -> bool {
     })
 }
 
-/// One with nothing said yet about how.
-fn way(repo: &Repo, name: &str, file: String) -> Way {
-    let text = repo.read(&file).unwrap_or_default();
-    Way {
-        name: name.to_owned(),
-        is_done: runs_check(&String::from_utf8_lossy(&text)),
-        file,
-        how: String::new(),
-        lines: String::new(),
-        note: BLOCKS.to_owned(),
-    }
-}
-
-fn husky(repo: &Repo, place: &HookPlace, key: Option<Value>) -> Option<Way> {
-    const NAME: &str = "Husky";
-    let chosen = place.shared.as_ref().and_then(|own| of_folder(&own.path));
-    if let Some((_, folder)) = chosen.filter(|(name, _)| *name == NAME) {
-        return Some(script_in(repo, NAME, &folder));
-    }
-    if has(repo, ".husky") {
-        return Some(script_in(repo, NAME, ".husky"));
-    }
-    // Version 4 reads these.
-    let ends = ["", ".json", ".yaml", ".yml", ".js", ".cjs"];
-    let mut names: Vec<_> = ends.iter().map(|end| format!(".huskyrc{end}")).collect();
-    names.extend(["husky.config.js", "husky.config.cjs"].map(str::to_owned));
-    if let Some(file) = first(repo, &names) {
-        return Some(in_json(repo, NAME, &file, "below `hooks` in"));
-    }
-    match key? {
-        Value::Object => Some(in_json(repo, NAME, PACKAGE, "below `husky.hooks` in")),
-        Value::Other => Some(script_in(repo, NAME, ".husky")),
-    }
-}
-
-/// Those that run a shell script from a folder of theirs.
-fn script_in(repo: &Repo, name: &str, folder: &str) -> Way {
-    let file = format!("{folder}/pre-commit");
-    let is_there = has(repo, &file);
-    let how = if is_there {
+fn explain(repo: &Repo, manager: &Manager, file: &str) -> Way {
+    let how = if manager.lines.is_empty() {
         format!(
-            "add this to {file}, above any line that ends the script, such as one with `exit` or \
-             `exec`"
+            "have {} run `loadline check` before a commit, in {file}",
+            manager.name
         )
     } else {
-        format!("create {file} with this")
+        manager.how.replace("{}", file)
     };
-    let note = if name == "Husky" && !is_there {
-        "Husky 8 and older also need `#!/bin/sh` as its first line, and the file to be executable."
+    let how = if names_check(repo, file) {
+        // It may be for another hook, or for something else altogether.
+        format!(
+            "{file} names `loadline check` already. If that is not what runs before a commit, {how}"
+        )
     } else {
-        ""
+        how[..1].to_uppercase() + &how[1..]
     };
     Way {
+        name: manager.name.to_owned(),
         how,
-        lines: LINES.to_owned(),
-        note: note.to_owned(),
-        ..way(repo, name, file)
+        lines: manager.lines.to_owned(),
+        note: manager.note.to_owned(),
     }
 }
 
-/// Those that have a command for each hook in JSON, or in something much like it.
-fn in_json(repo: &Repo, name: &str, file: &str, place: &str) -> Way {
-    Way {
-        how: format!(
-            "add this {place} {file}, or put ` && loadline check` after the command that is there"
-        ),
-        lines: "\"pre-commit\": \"loadline check\"".to_owned(),
-        ..way(repo, name, file.to_owned())
-    }
-}
-
-fn simple_git_hooks(repo: &Repo, key: Option<Value>) -> Option<Way> {
-    let ends = ["cjs", "js", "mjs", "json"];
-    let names = ["", "."].map(|dot| ends.map(|end| format!("{dot}simple-git-hooks.{end}")));
-    let mut way = match first(repo, &names.concat()) {
-        Some(file) => in_json(repo, "simple-git-hooks", &file, "to"),
-        None => {
-            key?;
-            let place = "below `simple-git-hooks` in";
-            in_json(repo, "simple-git-hooks", PACKAGE, place)
-        }
-    };
-    way.note = format!("Then run `npx simple-git-hooks`. {BLOCKS}");
-    Some(way)
-}
-
-fn pre_commit(repo: &Repo, file: &str) -> Way {
-    let lines = "  - repo: local
-    hooks:
-      - id: loadline
-        name: loadline check
-        entry: loadline check
-        language: system
-        pass_filenames: false
-        always_run: true";
-    Way {
-        how: format!("add this below `repos:` in {file}, with the indent of the entries there"),
-        lines: lines.to_owned(),
-        note: format!("{STASHES} {BLOCKS}"),
-        ..way(repo, "pre-commit", file.to_owned())
-    }
-}
-
-fn prek(repo: &Repo) -> Way {
-    let file = "prek.toml".to_owned();
-    let lines = r#"[[repos]]
-repo = "local"
-
-[[repos.hooks]]
-id = "loadline"
-name = "loadline check"
-entry = "loadline check"
-language = "system"
-pass_filenames = false
-always_run = true"#;
-    Way {
-        how: format!("add this at the end of {file}"),
-        lines: lines.to_owned(),
-        note: format!("{STASHES} {BLOCKS}"),
-        ..way(repo, "prek", file)
-    }
-}
-
-fn lefthook_names() -> Vec<String> {
-    let mut names = Vec::new();
-    for local in ["", "-local"] {
-        for start in ["lefthook", ".lefthook", ".config/lefthook"] {
-            for end in ["yml", "yaml", "toml", "json", "jsonc"] {
-                names.push(format!("{start}{local}.{end}"));
-            }
+/// Husky runs a shell script from a folder of its own. Only version 4 and older have a file
+/// with commands.
+fn husky(repo: &Repo, place: &HookPlace, package: &[String]) -> Option<Way> {
+    const NAME: &str = "Husky";
+    let old = (
+        &[".huskyrc", "husky.config"][..],
+        &["", ".json", ".yaml", ".yml", ".js", ".cjs"][..],
+    );
+    let chosen = script_behind(place).filter(|(name, _)| *name == NAME);
+    let is_chosen = chosen.is_some();
+    let mut old_file = None;
+    let file = chosen.map_or(".husky/pre-commit".to_owned(), |(_, script)| script);
+    if !is_chosen && !has(repo, ".husky") {
+        let key = package.iter().any(|own| own == "husky");
+        old_file = first(repo, old).or_else(|| key.then(|| PACKAGE.to_owned()));
+        if old_file.is_none() && !is_used(package, "husky") {
+            return None;
         }
     }
-    names
-}
-
-fn lefthook(repo: &Repo, file: &str) -> Way {
-    let (lines, form) = match file.rsplit('.').next() {
-        Some("yml" | "yaml") => (
-            "pre-commit:\n  jobs:\n    - name: loadline\n      run: loadline check\n      \
-             only:\n        - run: loadline --version",
-            ", below `pre-commit:` and `jobs:` if those are there already",
-        ),
-        Some("toml") => (
-            "[[pre-commit.jobs]]\nname = \"loadline\"\nrun = \"loadline check\"\nonly = [{ run = \
-             \"loadline --version\" }]",
-            "",
-        ),
-        _ => (
-            "\"pre-commit\": { \"jobs\": [\n  { \"name\": \"loadline\", \"run\": \"loadline \
-             check\", \"only\": [{ \"run\": \"loadline --version\" }] }\n] }",
-            ", below `pre-commit` and `jobs` if those are there already",
-        ),
-    };
-    Way {
-        how: format!("add this to {file}{form}"),
-        lines: lines.to_owned(),
-        note: "Without Loadline, Lefthook leaves it out and lets the commit through. If everybody \
-               has it as an extension of gh, write `gh loadline` in place of `loadline`."
-            .to_owned(),
-        ..way(repo, "Lefthook", file.to_owned())
+    if place.path == file {
+        // Version 8 and older have Git run the script itself.
+        return None;
     }
+    let way = |how, lines: &str, note| Way {
+        name: NAME.to_owned(),
+        how,
+        lines: lines.to_owned(),
+        note,
+    };
+    if names_check(repo, &file) {
+        // One that Git runs would have been found before.
+        let how = format!(
+            "{file} has `loadline check`, but Git does not run that script in this clone. Set up \
+             Husky here, usually with `npm install`"
+        );
+        return Some(way(how, "", String::new()));
+    }
+    let is_there = has(repo, &file);
+    let how = if is_there {
+        add_to_script(&file)
+    } else {
+        format!("Create {file} with this")
+    };
+    let note = if let Some(old) = old_file {
+        format!(
+            "Husky 4 and older do not read that file. For them, add `\"pre-commit\": \"loadline \
+             check\"` to the `hooks` of Husky in {old} instead."
+        )
+    } else if is_there || is_chosen {
+        String::new()
+    } else {
+        "Husky 8 and older also need `#!/bin/sh` as its first line, and the file to be executable."
+            .to_owned()
+    };
+    Some(way(how, LINES, note))
 }
 
 /// Whether the repository has something with this name, which a sparse checkout may have
@@ -273,37 +286,64 @@ fn has(repo: &Repo, name: &str) -> bool {
         })
 }
 
-fn first(repo: &Repo, names: &[impl AsRef<str>]) -> Option<String> {
-    let mut names = names.iter().map(AsRef::as_ref);
-    names.find(|name| has(repo, name)).map(str::to_owned)
+/// The first file that is there, of these names with these ends.
+fn first(repo: &Repo, (names, ends): (&[&str], &[&str])) -> Option<String> {
+    let files = names
+        .iter()
+        .flat_map(|name| ends.iter().map(move |end| format!("{name}{end}")));
+    files.into_iter().find(|file| has(repo, file))
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Value {
-    Object,
-    Other,
+/// Whether a package has this key at the top, or depends on something with this name.
+fn is_used(package: &[String], name: &str) -> bool {
+    let places = [
+        "",
+        "dependencies/",
+        "devDependencies/",
+        "optionalDependencies/",
+    ];
+    !name.is_empty()
+        && places
+            .iter()
+            .any(|place| package.contains(&format!("{place}{name}")))
 }
 
-/// What kind of value a key has, anywhere in a JSON text. An object counts most: a tool is
-/// a key among the dependencies too, with its version.
-fn value_of(json: &str, key: &str) -> Option<Value> {
-    let quoted = format!("\"{key}\"");
-    let values = json.match_indices(&quoted).filter_map(|(at, _)| {
-        let rest = json[at + quoted.len()..].trim_start().strip_prefix(':')?;
-        let is_object = rest.trim_start().starts_with('{');
-        Some(if is_object {
-            Value::Object
-        } else {
-            Value::Other
-        })
-    });
-    values.reduce(|first, own| {
-        if first == Value::Object || own == Value::Object {
-            Value::Object
-        } else {
-            Value::Other
+/// The keys at the top of a JSON object, and those in the objects there, such as
+/// `scripts/test`. Escapes stay as they are.
+fn keys_of(json: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    let mut above = "";
+    let mut depth = 0_usize;
+    let mut rest = json;
+    while let Some(at) = rest.find(['"', '{', '}', '[', ']']) {
+        let mark = rest.as_bytes()[at];
+        rest = &rest[at + 1..];
+        match mark {
+            b'"' => {
+                let mut is_escaped = false;
+                let end = rest.find(|letter| {
+                    let is_end = letter == '"' && !is_escaped;
+                    is_escaped = letter == '\\' && !is_escaped;
+                    is_end
+                });
+                let Some(end) = end else { break };
+                let text = &rest[..end];
+                rest = &rest[end + 1..];
+                if !rest.trim_start().starts_with(':') {
+                    continue;
+                }
+                if depth == 1 {
+                    above = text;
+                    keys.push(text.to_owned());
+                } else if depth == 2 {
+                    keys.push(format!("{above}/{text}"));
+                }
+            }
+            b'{' | b'[' => depth += 1,
+            _ => depth = depth.saturating_sub(1),
         }
-    })
+    }
+    keys
 }
 
 #[cfg(test)]
@@ -321,7 +361,7 @@ mod tests {
             "C:\\bin\\loadline.exe check",
             "node_modules/.bin/loadline check",
         ] {
-            assert!(runs_check(text), "{text}");
+            assert!(has_check(text), "{text}");
         }
         for text in [
             "",
@@ -332,40 +372,24 @@ mod tests {
             "loadline\ncheck",
             "loadline-check",
         ] {
-            assert!(!runs_check(text), "{text}");
+            assert!(!has_check(text), "{text}");
         }
     }
 
     #[test]
     fn a_key_is_told_from_other_text() {
         for (json, expected) in [
-            (r#"{"husky": {"hooks": {}}}"#, Some(Value::Object)),
-            (r#"{"a": {"husky" : "^9"}}"#, Some(Value::Other)),
             (
-                r#"{"dev": {"husky": "^4"}, "husky": {"#,
-                Some(Value::Object),
+                r#"{"husky": {"hooks": {"a": 1}}}"#,
+                &["husky", "husky/hooks"][..],
             ),
-            (r#"{"prepare": "husky"}"#, None),
-            (r#"["husky", "é"]"#, None),
-            ("", None),
+            (r#"{"a": {"b" : "^9"}, "c":1}"#, &["a", "a/b", "c"]),
+            (r#"{"a": [{"b": 1}], "c": {}}"#, &["a", "c"]),
+            (r#"{"a": "\"b\": {", "c": "\\", "d": 1}"#, &["a", "c", "d"]),
+            (r#"["husky", "é"]}} "a"#, &[]),
+            ("", &[]),
         ] {
-            assert!(value_of(json, "husky") == expected, "{json}");
-        }
-    }
-
-    #[test]
-    fn the_folder_of_a_manager_is_known() {
-        for (folder, expected) in [
-            (".husky/_", Some(("Husky", ".husky"))),
-            (".husky", Some(("Husky", ".husky"))),
-            ("web/.husky/_", Some(("Husky", "web/.husky"))),
-            (".vite-hooks/_", Some(("Vite+", ".vite-hooks"))),
-            (".githooks", None),
-            ("/home/a/hooks", None),
-        ] {
-            let found = of_folder(folder);
-            let found = found.as_ref().map(|(name, own)| (*name, own.as_str()));
-            assert_eq!(found, expected);
+            assert_eq!(keys_of(json), expected, "{json}");
         }
     }
 }
