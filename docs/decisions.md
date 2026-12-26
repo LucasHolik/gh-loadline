@@ -350,9 +350,9 @@ None.
 - **Context**: a trial on 61 public repositories, 32 of them with logs. No text was lost, but `--status` could hide what an entry says about itself, and most logs have other prefixes than `D` and `B`, which `init` did not mention and `import` explained wrongly.
 - **An entry's own status**: a line of its own such as `Status: Superseded` counts before headings and `--status`, under the rules for a date (D-039), with nothing but the value and at most ✅ or ✔. A value that is no status of the type gives none. `Closed` is named but not read, because it says different things of a bug and a decision.
 - **Few forms are read, and what looks like another status is quoted.** The first attempt had a reader for each of a line, a title and a mention, and reviews found dozens of forms that they missed. More forms would not end that, so the rule is short, and the output promises no more than it does. Quoted is what does not agree with the status that the entry gets, outside code:
-  - a title that has a word for a status anywhere, and what stands beside the title of a list item
-  - a line that begins with such a word, if that has a capital, is the first text or is the whole line
-  - "status" with such a word near it. After the label `Status:`, a value agrees only if nothing but a date, a number, brackets or "by" follows
+  - a title that has a word for a status anywhere, and what stands beside the title of a list item, if it begins with one, or with a bracket or "·"
+  - a line that begins with such a word, also after "not", "still" or "partly", if it has a capital, is the first text or is the whole line. "Decided by" and "Decided on" are no status
+  - "status" with such a word near it. After the label `Status:`, a value agrees only if nothing but a date, a number, brackets or "by" follows, whatever the brackets say
   - "superseded", or such a word in capitals, anywhere
 - **What it leaves out on purpose**: a plain sentence such as "This was later reverted", and other languages. In the trial about half of what is quoted means nothing, most of it in one log that lists "Rejected" alternatives. A look at such a line costs less than a wrong status that nobody sees, but quoting every sentence with "open" or "fixed" would bury the ones that matter.
 - **Which log comes first**: an ID belongs to the document with the most text for it, so that an index of titles is not imported in place of the log.
