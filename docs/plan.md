@@ -163,7 +163,7 @@ E-112, fields that Loadline does not know, was not missed so far: a bug says its
 
 **Goal**: agents read what `context` prints before they write a change.
 
-**Changes**: a trial in repositories of its own, with 63 runs (D-052). Every agent that had the block ran `context` without being told, but mostly too late to learn from it, and none needed it. The first line of the block now says to read it before writing a change.
+**Changes**: a trial in repositories of its own, with 63 runs (D-052). Every agent that had the block tried to run `context` without being told, and 35 of 36 got its output, but mostly too late to learn from it, and none needed it. The first line of the block now says to read it before writing a change.
 
 **Tests**: one for that line. **Acceptance criteria**: `init` replaces the old block, and a second one has nothing to write. AGENTS.md stays below 3,163 tokens. **Existing tests affected**: none.
 
