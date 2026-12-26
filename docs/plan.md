@@ -76,17 +76,29 @@ Four diffs, each with its own review. What parts 1 to 3 found and nobody needs f
 
 ### Part 4a: IDs in code that are only examples
 
-**Status**: todo
+**Status**: in progress, attempt 1.
 
-**Goal**: an ID that is only an example in code misleads nobody (E-124, E-079).
+**Goal**: an ID that is only an example in code misleads nobody (E-124, E-079). IDs like that cause 135 warnings here, 21 of them about superseded records, whose advice to cite the new record would break a test. They make `new bug` skip three numbers, and make `context src/records.rs` list D-028 instead of printing it, because citations come before `paths`.
 
-**Changes**: choose how a repository says so, and record the decision. IDs like that cause 135 warnings here, 21 of them about superseded records, whose advice to cite the new record would break a test. They make `new bug` skip `B-008` to `B-010`, and make `context src/records.rs` list D-028 instead of printing it, because citations come before `paths`. Then CI runs `check --strict`, and the line about the warnings at the top of this plan goes.
+**Changes**
+
+- `ignore_ids_in = ["tests/**"]` under `[records]`, by D-048. Its patterns, their mistakes and the warning for one that matches no file work as in `[limits]`.
+- An ID in a file that it matches counts nowhere: `check`, `context`, `status`, `new`, `renumber` and `init` agree. If the path that somebody gives `context` is such a file, one line says that its IDs were ignored.
+- The two warnings about code say what to do about an example.
+- Here: `loadline.toml` names the tests, unit tests with example IDs move to `src/<module>/tests.rs`, and CI runs `check --strict`.
+- The README, `docs/spec.md` and `ARCHITECTURE.md` describe it.
 
 **Tests**: one for each effect. As an exception to AGENTS.md section 4, the brief does not mention `context`, to see whether the block alone is enough. Note here whether it ran it, and whether it found something that the brief did not name. Part 6 needs this.
 
-**Acceptance criteria**: `check --strict` passes in CI, `context src/records.rs` prints D-028 whole, `new bug` passes over no ID that is only an example, and the message for a superseded record says what to do about an example.
+**Acceptance criteria**
 
-**Existing tests affected**: to be listed.
+- `check --strict` passes here and in CI.
+- `context src/records.rs` prints D-028 whole.
+- `new bug` gives the next ID after B-011 that no file that counts has, without a note that it passed over anything.
+- The messages for a superseded and for a missing record in code name `ignore_ids_in`.
+- The tests that move are the same, apart from indentation and imports.
+
+**Existing tests affected**: those that quote the two messages.
 
 ### Part 4b: what a stranger meets first
 
