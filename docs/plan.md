@@ -82,9 +82,9 @@ Four diffs, each with its own review. What parts 1 to 3 found and nobody needs f
 
 **Changes**: choose how a repository says so, and record the decision. IDs like that cause 135 warnings here, 21 of them about superseded records, whose advice to cite the new record would break a test. They make `new bug` skip `B-008` to `B-010`, and make `context src/records.rs` list D-028 instead of printing it, because citations come before `paths`. Then CI runs `check --strict`, and the line about the warnings at the top of this plan goes.
 
-**Tests**: one for each effect. This is built by a subagent that is not reminded of `context`. Note here whether it ran it, and whether it found something that the brief did not name. Part 6 needs this.
+**Tests**: one for each effect. As an exception to AGENTS.md section 4, the brief does not mention `context`, to see whether the block alone is enough. Note here whether it ran it, and whether it found something that the brief did not name. Part 6 needs this.
 
-**Acceptance criteria**: `check --strict` passes in CI, `context src/records.rs` prints D-028 whole, and the message for a superseded record says what to do about an example.
+**Acceptance criteria**: `check --strict` passes in CI, `context src/records.rs` prints D-028 whole, `new bug` passes over no ID that is only an example, and the message for a superseded record says what to do about an example.
 
 **Existing tests affected**: to be listed.
 
@@ -99,7 +99,7 @@ Four diffs, each with its own review. What parts 1 to 3 found and nobody needs f
 - `import --status handled` took 178 edge cases, 74 of which were not. The entries said "Not handled, low priority", and only 2 of them were quoted. At least quote them all, or read them. An import with a status for each entry is the larger answer: do it only if quoting is not enough.
 - `new decision` starts as `open`, and the block does not say that one already made needs `--status accepted`. Changing the block changes AGENTS.md, which must stay below 3,163 tokens.
 
-**Tests**: one for each. **Acceptance criteria**: importing the old log of edge cases (`git show 2472db0:docs/edge_cases.md`) names every entry that says "Not handled" and gets `handled`. **Existing tests affected**: to be listed.
+**Tests**: one for each. **Acceptance criteria**: importing the old log of edge cases (`git show 2472db0:docs/edge_cases.md`) names every entry that says "Not handled" and gets `handled`. The block says how to record a decision already made, and AGENTS.md stays below 3,163 tokens. **Existing tests affected**: to be listed.
 
 ### Part 4c: small faults
 
@@ -121,7 +121,7 @@ Four diffs, each with its own review. What parts 1 to 3 found and nobody needs f
 
 **Tests**: run it as root and as a user. **Acceptance criteria**: the script says how many tests skipped themselves, which is none here. **Existing tests affected**: none.
 
-E-112, fields that Loadline does not know, was not missed so far: a bug says its severity in its text. Decide it at the end of part 4.
+E-112, fields that Loadline does not know, was not missed so far: a bug says its severity in its text. Decide it at the end of part 4, which is done when there is no open bug of medium severity or higher.
 
 ## Part 5: a README for strangers
 
