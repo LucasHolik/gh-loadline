@@ -53,7 +53,7 @@ Before part 1, check that 0.3.0 is on crates.io and the releases page, and that 
 
 ## Part 3: shorter rules
 
-**Status**: todo
+**Status**: in progress. AGENTS.md had 3,163 tokens before the block, 3,383 with it, and 3,351 after part 1. It now has 3,147, so the rules outside the block went from 3,163 to 2,927 (D-047). What a decision, a bug and an edge case should say moved into a `_template.md` in each folder, which `loadline new` uses.
 
 **Goal**: AGENTS.md gets shorter, because the block replaces the rules that it covers.
 
