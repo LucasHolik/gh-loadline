@@ -13,7 +13,7 @@ Loadline keeps two kinds of document apart:
 - **Entry files**, such as `AGENTS.md`, are loaded in every session. They hold the rules for every task, in at most 4,000 tokens.
 - **Records** hold what matters only for some of the code. Each is a Markdown file about one thing, of at most 1,500 tokens, with an ID, a status and the paths that it applies to.
 
-There are three types:
+Records have three types:
 
 | Type | What it says | Current while | History once |
 | --- | --- | --- | --- |
@@ -23,7 +23,7 @@ There are three types:
 
 `loadline context` prints what is current. The rest stays in its folder as history. `open` still needs a decision or work. An `accepted` decision applies until another replaces it (`superseded`) or it is dropped (`withdrawn`). An `accepted` edge case is known, and the code stays as it is. A `handled` one stays current, because a later change could break it.
 
-Everything is in the repository, and [Records](#records) shows a whole one:
+Everything is in the repository, and [Records](#records) shows a whole record:
 
 ```text
 AGENTS.md
@@ -34,7 +34,7 @@ docs/
   edge-cases/E-001-a-csv-file-with-no-rows.md
 ```
 
-The work has three steps:
+Work has three steps:
 
 1. **Before a change**, the agent runs `loadline context <path>` and reads the records that apply.
 2. **With the change, in the same commit**, you or the agent record each new decision, bug or edge case, and edit the status of any that is settled.
