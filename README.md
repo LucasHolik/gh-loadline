@@ -1,6 +1,6 @@
 # Loadline
 
-Loadline keeps the documents that AI coding agents rely on small, linked and current. It is a command line tool for any Git repository, whatever the language, and works on plain Markdown files. A load line is the mark on a ship's hull showing how much it can safely carry.
+Loadline keeps the documents that AI coding agents rely on small, linked and current. It is a command line tool for any Git repository, in any language, and works on plain Markdown files. A load line is the mark on a ship's hull showing how much it can safely carry.
 
 ## The problem
 
@@ -10,10 +10,10 @@ Work with AI agents for a while, and the repository fills with instructions, pla
 
 Loadline keeps two kinds of document apart:
 
-- **Entry files**, such as `AGENTS.md`, are loaded in every session. They hold the rules for every task, and have a size limit.
-- **Records** hold what matters only for some of the code. Each is a small Markdown file about one thing, with an ID, a status and the paths that it applies to. Agents read it only when they work there.
+- **Entry files**, such as `AGENTS.md`, are loaded in every session. They hold the rules for every task, in at most 4,000 tokens.
+- **Records** hold what matters only for some of the code. Each is a Markdown file about one thing, of at most 1,500 tokens, with an ID, a status and the paths that it applies to.
 
-There are three types of record:
+There are three types:
 
 | Type | What it says | Current while | History once |
 | --- | --- | --- | --- |
@@ -21,9 +21,9 @@ There are three types of record:
 | Bug | What is broken, and how to cause it | `open` | `fixed`, `wontfix` |
 | Edge case | An unusual situation, and what the code should do | `open`, `handled`, `accepted` | `withdrawn` |
 
-`open` means that something still has to be decided or done. An edge case that is `accepted` is known and stays as it is. One that is `handled` stays current, because a later change could break it.
+`loadline context` prints what is current. The rest stays in its folder as history. `open` still needs a decision or work. An `accepted` decision applies until another replaces it (`superseded`) or it is dropped (`withdrawn`). An `accepted` edge case is known, and the code stays as it is. A `handled` one stays current, because a later change could break it.
 
-Everything is in the repository:
+Everything is in the repository, and [Records](#records) shows a whole one:
 
 ```text
 AGENTS.md
@@ -31,20 +31,20 @@ loadline.toml
 docs/
   decisions/D-001-keep-sessions-in-cookies.md
   bugs/B-001-login-fails-if-the-clock-of-the-server-is-behind.md
-  edge-cases/E-001-two-logins-at-the-same-time.md
+  edge-cases/E-001-a-csv-file-with-no-rows.md
 ```
 
-The work then has three steps:
+The work has three steps:
 
-1. **Before a change**, the agent runs `loadline context <path>`, which prints the current records for that path.
-2. **With the change**, you or the agent record each new decision, bug or edge case, and update the status of any that it settles.
-3. **Before the commit and in CI**, `loadline check` fails if an entry file is too long, or a record is broken.
+1. **Before a change**, the agent runs `loadline context <path>` and reads the records that apply.
+2. **With the change, in the same commit**, you or the agent record each new decision, bug or edge case, and edit the status of any that is settled.
+3. **Before the commit and in CI**, `loadline check` fails if an entry file or a record is too long, or a record is broken.
 
-You can [change the folders and statuses, or add types](https://github.com/LucasHolik/gh-loadline/blob/main/docs/reference.md#records).
+You can [change limits, folders and statuses, or add types](https://github.com/LucasHolik/gh-loadline/blob/main/docs/reference.md#records).
 
 ## An example
 
-`AGENTS.md` has grown for months. A check, on your machine or in CI, says so:
+`AGENTS.md` has grown for months. A check says so:
 
 ```console
 $ loadline check
@@ -76,7 +76,7 @@ A record is found by its paths, or because the code cites its ID, as in `// See 
 
 ## Is it for you?
 
-It helps if agents do much of the work in a repository, over many sessions, and its instructions or logs keep growing. If you have one short `AGENTS.md` and no decisions to remember, you do not need it.
+It helps if agents do much of the work in a repository, and its instructions or logs keep growing. If you have one short `AGENTS.md` and no decisions to remember, you do not need it.
 
 - It checks size, structure and links. **It cannot tell whether a document is true.**
 - `loadline init` adds lines to `AGENTS.md` that ask agents to write records and run `loadline context`, but nothing forces them.
@@ -86,7 +86,7 @@ It helps if agents do much of the work in a repository, over many sessions, and 
 
 ## Start
 
-Loadline runs on Linux, macOS and Windows, on Intel, AMD and ARM processors. You need [Git](https://git-scm.com) and the [GitHub CLI](https://cli.github.com), signed in with `gh auth login`. You can also [install it without the GitHub CLI](#other-ways-to-install). In your repository, run:
+Loadline runs on Linux, macOS and Windows, on Intel, AMD and ARM processors. You need [Git](https://git-scm.com) and the [GitHub CLI](https://cli.github.com), signed in with `gh auth login`. Or [install it without the GitHub CLI](#other-ways-to-install). In your repository, run:
 
 ```sh
 gh extension install LucasHolik/gh-loadline
@@ -107,7 +107,7 @@ Commit these files. This page writes `loadline` for short. With the GitHub CLI, 
 
 ### Records
 
-This creates your first one:
+To create one:
 
 ```sh
 loadline new decision "Keep sessions in cookies" --path "src/auth/**" --status accepted
@@ -129,22 +129,22 @@ Browsers send them for us, and any script on the page can read what is in local
 storage, which was the other choice.
 ```
 
-For the other types, write `bug` or `edge-case`. Without `--status`, a record starts as `open`. When a bug is fixed, change `status: open` in its file to `fixed`, and `context` no longer prints it. If a decision is replaced, add `--supersedes D-001` when you create the new one, which marks the old one.
+For the other types, write `bug` or `edge-case`. Without `--status`, a record starts as `open`. When a bug is fixed, change its status to `fixed` in the file. If a decision is replaced, add `--supersedes D-001` when you create the new one, which marks the old one.
 
 ### If you have a log already
 
-If you keep decisions or bugs in one long Markdown file, `loadline import docs/decisions.md` shows the records that it would become, and writes them only if you add `--write`. Entries need an ID, such as `### D-012. Title`. If yours start with `BUG` or `ADR`, it prints the lines that `loadline.toml` needs first. At the end, do what it prints, and give the records `paths`, so that `context` finds them.
+If you keep decisions or bugs in one long Markdown file, `loadline import docs/decisions.md` shows the records that it would become, and writes them only if you add `--write`. Entries need an ID, such as `### D-012. Title`. If yours start with `BUG` or `ADR`, it prints the lines that `loadline.toml` needs first. Then do what it prints, and give the records `paths`, so that `context` finds them.
 
 ### Files that are too long already
 
-`init` lists these files with their sizes in `loadline-baseline.toml`. They may stay as they are, but `check` fails if one grows. After you shorten one, `loadline baseline` lowers its number, or removes it from the list once it is short enough.
+`init` lists these files with their sizes in `loadline-baseline.toml`. They fail `check` only if they grow. After you shorten one, `loadline baseline` lowers its number, or removes it from the list once it is short enough.
 
 ## Every day
 
 | Command | What it does |
 | --- | --- |
 | `loadline context <path>` | Prints what applies to a file or folder. `--changed` asks about everything changed on this branch. |
-| `loadline check` | Fails if a file is too long. With a `[records]` table in `loadline.toml`, which `init` writes once nothing stands in its way, also if a record is broken, or a link or an ID in one or in `AGENTS.md` leads nowhere. |
+| `loadline check` | Fails if a file is too long. With a `[records]` table in `loadline.toml`, which `init` writes once nothing stands in its way, also if a record is broken, or a link or ID in a record or `AGENTS.md` leads nowhere. |
 | `loadline new <type> "<title>"` | Creates a record with the next free ID. |
 | `loadline show D-001` | Prints records by ID. |
 | `loadline status` | Shows open records, and the files nearest to their limits. |
@@ -174,7 +174,7 @@ jobs:
       - run: gh loadline check
 ```
 
-Anywhere else, install it and run `loadline check`. It exits with 1 if it finds a problem. With `--strict`, it also fails on warnings, which are probable mistakes.
+Elsewhere, install it and run `loadline check`, which exits with 1 on a problem. With `--strict`, it also fails on warnings.
 
 ## Before each commit
 
