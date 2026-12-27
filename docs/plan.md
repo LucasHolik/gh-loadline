@@ -6,7 +6,7 @@ If 0.4.0 is not on crates.io and the releases page, or `after-release.yml` was n
 
 There is no next part. v1.0.0 waits until the user has used Loadline in another repository. Then plan a phase from what that showed, starting with the two criteria that are not shown: whether `context` finds what agents would have missed, and whether entry files stop growing.
 
-Until then, only bugs, and changes that the user asks for. Do not invent more work. Of the open bugs, B-014 is of low severity, and B-015 is the part below.
+Until then, only bugs, and changes that the user asks for. Do not invent more work. One bug is open, B-014, of low severity. The part below fixes B-015. E-197 is open too, and waits for the user to decide.
 
 The explanation of records in the README, which the user asked for after 0.4.0, is done (D-053). crates.io shows it only after the next release.
 
@@ -22,4 +22,4 @@ The user asked for this on 2026-12-27, as a patch release. The user merges the P
   - the message when only blank lines differ, and the old message when a line was deleted or moved
 - **Acceptance criteria**: the tests above, `scripts/verify.sh`, and Prettier 3.10.3 run by hand on the result.
 - **Existing tests affected**: `a_block_without_both_marks_stops_everything` has line numbers of the block, which move (D-054). No other.
-- **Status**: in progress, attempt 1 of 3.
+- **Status**: in progress, attempt 1 of 3 is built. Next: the review, then the PR, which the user merges.
