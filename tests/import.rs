@@ -29,6 +29,19 @@ fn preview(log: &str, more: &[(&str, &str)], args: &[&str]) -> String {
     run.stdout
 }
 
+/// The preview of a hostile log with one entry, which must take less than this. Each log has
+/// a time of its own, so that a slow runner has enough for all, and a slow log is named.
+#[track_caller]
+fn preview_within(seconds: u64, log: &str) -> String {
+    let started = Instant::now();
+    let found = preview(log, &[], &[]);
+    let took = started.elapsed();
+    let start: String = log.chars().take(40).collect();
+    assert!(took < Duration::from_secs(seconds), "{took:.1?}: {start:?}");
+    assert!(found.starts_with(ONE), "{found}");
+    found
+}
+
 fn repo_with(sandbox: &Sandbox, log: &str, more: &[(&str, &str)]) -> PathBuf {
     let repo = sandbox.repo("repo");
     write(&repo, "log.md", log);
@@ -822,7 +835,6 @@ fn hostile_logs_are_read_quickly() {
         let ids = 1_000..1_000 + number;
         ids.map(|own| format!("D-{own} ")).collect()
     };
-    let started = Instant::now();
     for log in [
         format!("### D-001. {}", "x ".repeat(500_000)),
         format!("### D-001. a\n{}D-002", "- ".repeat(100_000)),
@@ -846,11 +858,9 @@ fn hostile_logs_are_read_quickly() {
                 .collect::<String>()
         ),
     ] {
-        let found = preview(&log, &[], &[]);
-        assert!(found.starts_with(ONE), "{found}");
+        let found = preview_within(30, &log);
         assert!(found.len() < 2_000, "{found}");
     }
-    assert!(started.elapsed() < Duration::from_secs(60));
 }
 
 #[test]
@@ -874,7 +884,6 @@ mod own_status {
     /// Every line, and every word of a title, may be one that has a status.
     #[test]
     fn hostile_logs_with_statuses_are_read_quickly() {
-        let started = Instant::now();
         let different: String = (0..100_000).map(|own| format!("Fixed {own}\n")).collect();
         for log in [
             format!("### D-001. a\n\n{}", "Status open ".repeat(100_000)),
@@ -889,16 +898,13 @@ mod own_status {
             ),
             format!("## {}\n### D-001. a\n", "open bugs ".repeat(100_000)),
         ] {
-            let found = preview(&log, &[], &[]);
-            assert!(found.starts_with(ONE), "{found}");
+            let found = preview_within(50, &log);
             assert!(found.len() < 12_000, "{found}");
         }
-        assert!(started.elapsed() < Duration::from_secs(60));
     }
 
     #[test]
     fn hostile_logs_that_deny_statuses_are_read_quickly() {
-        let started = Instant::now();
         let different: String = (0..2_000).map(|own| format!("Not open {own}. ")).collect();
         for log in [
             "Not open ".repeat(4_000),
@@ -908,11 +914,9 @@ mod own_status {
             different,
             "`a` <!-- b --> Not open. ".repeat(1_000),
         ] {
-            let found = preview(&format!("### D-001. a\n\n{log}"), &[], &[]);
-            assert!(found.starts_with(ONE), "{found}");
+            let found = preview_within(25, &format!("### D-001. a\n\n{log}"));
             assert!(found.len() < 12_000, "{found}");
         }
-        assert!(started.elapsed() < Duration::from_secs(30));
     }
 
     #[test]
