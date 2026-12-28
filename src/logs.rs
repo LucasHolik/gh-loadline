@@ -11,6 +11,7 @@ mod status;
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
+use std::iter;
 use std::path::Path;
 
 use crate::config::{Config, FILE as CONFIG_FILE, RecordType};
@@ -344,10 +345,10 @@ fn give_status(
     Ok(!lacking.is_empty())
 }
 
-/// Whether a file with the ID of an entry has the text that the entry would get there,
-/// whatever its fields say: somebody may have added `paths`, or changed the status. Git
-/// may have changed the ends of the lines. Where there is no text, only the title can
-/// tell.
+/// Whether a file with the ID of an entry has the text that the entry would get there, or
+/// got from an older version, whatever its fields say: somebody may have added `paths`, or
+/// changed the status. Git may have changed the ends of the lines. Where there is no text,
+/// only the title can tell.
 fn is_text_of(repo: &Repo, file: &FilePath, entry: &Entry, mover: &Mover) -> bool {
     let contents = repo.read(file).ok();
     let Some(contents) = contents.and_then(|own| String::from_utf8(own).ok()) else {
@@ -362,7 +363,9 @@ fn is_text_of(repo: &Repo, file: &FilePath, entry: &Entry, mover: &Mover) -> boo
         text.trim_matches(['\n', '\r']).to_owned()
     };
     let text = plain(document.body());
-    let is_same = plain(&mover.move_to(entry, file).text) == text;
+    let moved = mover.move_to(entry, file);
+    let mut own = iter::once(moved.text).chain(moved.older);
+    let is_same = own.any(|own| plain(&own) == text);
     let has_title = || {
         let fields = document.fields().unwrap_or_default();
         let mut titles = fields.iter().filter(|own| own.name == "title");

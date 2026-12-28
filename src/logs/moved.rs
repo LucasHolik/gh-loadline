@@ -1,6 +1,9 @@
 //! Moves the text of an entry to the folder of its record. Links in it are relative to
 //! the log, so they are corrected, and what the entry takes from the rest of the log is
-//! added. Everything else stays as it is, byte for byte.
+//! added. Its child `spaces.rs` finds the white space that this needs. Everything else stays
+//! as it is, byte for byte.
+
+mod spaces;
 
 use std::cell::Cell;
 use std::collections::hash_map::Entry as Slot;
@@ -10,7 +13,7 @@ use std::ops::Range;
 use super::split::Entry;
 use crate::frontmatter::line_end;
 use crate::links::{self, Place};
-use crate::markdown::{Definition, Definitions, Links, Source, Use, values_in_html};
+use crate::markdown::{Definition, Definitions, Links, Source, Use, reads_alike, values_in_html};
 use crate::repo::FilePath;
 
 /// The most bytes of definitions that all records together get. A log with one very long
@@ -34,6 +37,8 @@ pub struct Mover<'l> {
 /// The text of an entry in the folder of its record.
 pub struct Moved {
     pub text: String,
+    /// What versions up to 0.4.1 wrote instead, if that is another text.
+    pub older: Option<String>,
     /// Where links lead, as they were written for the log and for the record, without
     /// Markdown's own escapes.
     pub corrected: Vec<(String, String)>,
@@ -67,13 +72,18 @@ struct Correction {
     destination: String,
 }
 
+/// Places in order, each with where what is there ends, and what to write instead.
+type Edits = BTreeMap<usize, (usize, String)>;
+
 /// What to change in a text to move it.
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq)]
 struct Changes {
-    /// Places in order, each with what to write there instead.
-    edits: BTreeMap<usize, (usize, String)>,
-    /// Definitions to add, one after the other.
+    edits: Edits,
+    /// Definitions to add, one after the other, at the end or before everything else.
     added: Vec<String>,
+    is_first: bool,
+    /// Whether they are next to others, and no blank line is between them.
+    is_joined: bool,
 }
 
 impl<'l> Mover<'l> {
@@ -173,30 +183,29 @@ impl<'l> Mover<'l> {
             expected.push(new.unwrap_or_else(|| own.destination.clone()));
         }
 
-        let text = if changes.is_empty() && !is_too_long {
-            body.text
-        } else {
-            let line_end = self.line_end_for(&body.text);
-            let is_right = |text: &String| !is_too_long && reads_as(text, &links.uses, &expected);
+        let line_end = self.line_end_for(&body.text);
+        let write = |changes: &Changes| changes.write(&body.text, line_end, entry.is_item);
+        let mut written = None;
+        if !changes.is_empty() && !is_too_long {
             // The end may be in code or HTML that nothing closes.
-            let mut texts = [false, true].into_iter();
-            let text = texts.find_map(|is_first| {
-                Some(changes.apply(&body.text, line_end, is_first)).filter(is_right)
+            written = [false, true].into_iter().find_map(|is_first| {
+                changes.is_first = is_first;
+                Some(write(&changes)).filter(|(text, _)| reads_as(text, &links.uses, &expected))
             });
-            text.unwrap_or_else(|| {
-                notes.extend(
-                    corrected
-                        .drain(..)
-                        .map(|(old, _)| (Note::NotCorrected, start_of(&old))),
-                );
-                notes.extend(
-                    labels
-                        .drain(..)
-                        .map(|own| (Note::NotCorrected, format!("[{own}]"))),
-                );
-                body.text
-            })
-        };
+        }
+        if written.is_none() {
+            notes.extend(
+                corrected
+                    .drain(..)
+                    .map(|(old, _)| (Note::NotCorrected, start_of(&old))),
+            );
+            notes.extend(
+                labels
+                    .drain(..)
+                    .map(|own| (Note::NotCorrected, format!("[{own}]"))),
+            );
+        }
+        let (text, older) = written.unwrap_or_else(|| write(&Changes::default()));
         notes.extend(
             labels
                 .into_iter()
@@ -206,6 +215,7 @@ impl<'l> Mover<'l> {
         notes.retain(|own| seen.insert(own.clone()));
         Moved {
             text,
+            older,
             corrected,
             notes,
         }
@@ -402,12 +412,22 @@ impl Changes {
         self.edits.is_empty() && self.added.is_empty()
     }
 
-    /// The new text, with what is added at its end or before everything else.
-    fn apply(&self, text: &str, line_end: &str, is_first: bool) -> String {
+    /// The new text, and the one that versions up to 0.4.1 wrote if that is another.
+    fn write(&self, text: &str, line_end: &str, is_item: bool) -> (String, Option<String>) {
+        let older = self.apply(text, line_end);
+        let new = spaces::fit(text, is_item, self).map(|own| own.apply(text, line_end));
+        match new.filter(|new| reads_alike(&older, new)) {
+            Some(new) => (new, Some(older)),
+            None => (older, None),
+        }
+    }
+
+    fn apply(&self, text: &str, line_end: &str) -> String {
         let mut new = String::with_capacity(text.len() + 100);
         let added = self.added.join(line_end);
-        if is_first && !added.is_empty() {
-            new.extend([&added, line_end, line_end]);
+        let blank = if self.is_joined { "" } else { line_end };
+        if self.is_first && !added.is_empty() {
+            new.extend([&added, line_end, blank]);
         }
         let mut done = 0;
         for (&start, (end, written)) in &self.edits {
@@ -416,11 +436,11 @@ impl Changes {
             done = *end;
         }
         new.push_str(&text[done..]);
-        if !is_first && !added.is_empty() {
+        if !self.is_first && !added.is_empty() {
             if !new.ends_with('\n') {
                 new.push_str(line_end);
             }
-            new.extend([line_end, &added, line_end]);
+            new.extend([blank, &added, line_end]);
         }
         new
     }

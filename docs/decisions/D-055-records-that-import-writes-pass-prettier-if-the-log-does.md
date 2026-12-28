@@ -15,6 +15,8 @@ paths:
   - Definitions of links that are added below one that the entry ends with have no blank line before them.
 - **A log that does not pass** is not tidied up. What is wrong in it is still wrong in the records.
 - **Imported before** (adds to D-040): an entry also counts as that if its record has the text that 0.4.1 and older versions wrote.
-- **Not promised**: other settings or versions of Prettier, and code that Prettier breaks at another place because it is no longer indented.
+- **Not promised**: other settings or versions of Prettier, code that Prettier breaks at another place because it is no longer indented, and what E-200 lists. The most common of that is a rule in a list item, which Prettier wants as `***` there and as `---` in the record. To write another mark would be more than white space.
 - **Ruled out**: a key such as `formatter = "prettier"` in `loadline.toml`. The new text reads the same for people who do not use Prettier, so nobody needs the other one. Older versions stop with an error on a key that they do not know, so a team would have to upgrade at once. And it would promise more than Loadline can keep. Running Prettier itself was ruled out too, because Loadline runs nothing but Git.
+- **If in doubt, as before**: if the parser reads the new text otherwise than the old one, or cannot tell how wide a link in a table is, the record gets the text that 0.4.1 would have written.
+- **How it was tested**: random logs, formatted with Prettier 3.10.3, then imported. Of 10,601 records from logs without rules, tags such as `{% x %}` or `prettier-ignore`, 10 differed. No existing test changed.
 - **Decided by**: the user, 2026-12-28, as proposed by the overseer.

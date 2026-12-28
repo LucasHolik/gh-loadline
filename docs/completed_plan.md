@@ -54,3 +54,9 @@ What is well supported is the part that needs no goodwill: sizes, records, links
 - **Built**: the block in AGENTS.md has a blank line inside each mark, so that Prettier and `init` no longer undo each other (B-015), and `init` says when only blank lines were changed (D-054). The user asked for it.
 - **Evidence**: Prettier 3.10.3 passes on the block, on new records and on the CLAUDE.md that `init` creates, but not on every imported record (E-197). The existing test `a_block_without_both_marks_stops_everything` changed, only in its line numbers.
 - **Learnt**: the review found that the first release notes promised too much to whoever ran Prettier first (E-199).
+
+## Patch 0.4.2, 2026-12-28: imported records that pass Prettier
+
+- **Built**: if a log passes Prettier, so do the records that `import` makes from it, apart from the rare cases in E-200. Only white space differs from the log (D-055). The user asked for it, and agreed to change D-040.
+- **Evidence**: random logs, formatted with Prettier 3.10.3 and imported. Of 10,601 records without the known exceptions, 10 differed. `import` is as quick as before.
+- **Learnt**: reading the rules in Prettier's source, and then comparing thousands of random texts with it, found cases that no list of examples had. The Release run of 0.4.1 failed at first, because of a test with too tight a bound (B-016).

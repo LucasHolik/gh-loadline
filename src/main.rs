@@ -269,9 +269,9 @@ every sentence about one, and only English words are known. Every line of the lo
 would have is listed.
 
 With --write, each entry becomes a file with exactly its text, apart from links, which are corrected
-for the new folder. The log is never changed. An entry that is a record already, with the same text,
-is skipped, so running this twice is safe. If there is a loadline-baseline.toml, records over their
-limits get an entry in it.
+for the new folder, and the white space between blocks and in tables. The log is never changed. An
+entry that is a record already, with the same text, is skipped, so running this twice is safe. If
+there is a loadline-baseline.toml, records over their limits get an entry in it.
 
 Exit codes: 0 the entries are listed or, with --write, all of them are records now, 2 the log has
 none, --write found something to settle first, wrong usage, a mistake in loadline.toml or

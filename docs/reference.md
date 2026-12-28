@@ -193,7 +193,7 @@ An entry is a heading that starts with an ID, such as `### D-012. Title`, with e
 
 If your IDs have other prefixes, such as `BUG-012`, the output has the lines for `loadline.toml` that make it work. `loadline init` names the logs that it is sure of, also with common prefixes such as `BUG` or `ADR`. It misses some, so try `import` on yours in any case.
 
-Each record keeps the ID and the text of its entry. Relative links are corrected so that they lead where they led before. Every line that no record would have is listed, and the log itself is never changed, so you decide when to delete it. An entry that is a record already, with the same text, is skipped.
+Each record keeps the ID and the text of its entry. Relative links are corrected so that they lead where they led before. If the log passes Prettier with its default settings, so do the records, apart from rare cases such as a rule in a list item: for that, blank lines between blocks and the spaces in tables may differ from the log. Every line that no record would have is listed, and the log itself is never changed, so you decide when to delete it. An entry that is a record already, with the same text, is skipped.
 
 ### Context
 
