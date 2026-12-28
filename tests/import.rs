@@ -29,8 +29,8 @@ fn preview(log: &str, more: &[(&str, &str)], args: &[&str]) -> String {
     run.stdout
 }
 
-/// The preview of a hostile log with one entry, which must take less than this. Each log has
-/// a time of its own, so that a slow runner has enough for all, and a slow log is named.
+/// The preview of a hostile log with one entry, in less than `seconds`. Each log has a time
+/// of its own, so that a slow runner has enough for all, and a slow log is named.
 #[track_caller]
 fn preview_within(seconds: u64, log: &str) -> String {
     let started = Instant::now();
@@ -898,7 +898,7 @@ mod own_status {
             ),
             format!("## {}\n### D-001. a\n", "open bugs ".repeat(100_000)),
         ] {
-            let found = preview_within(50, &log);
+            let found = preview_within(30, &log);
             assert!(found.len() < 12_000, "{found}");
         }
     }
