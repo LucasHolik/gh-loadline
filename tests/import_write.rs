@@ -285,6 +285,47 @@ fn one_entry_that_is_a_record_already_stays_as_it_is() {
     assert_has(&written(&sandbox, &repo, &[]), &[expected]);
 }
 
+/// Up to 0.4.1, a record kept the blank lines and the tables of the log. It is the same
+/// record, so nothing writes it again.
+#[test]
+fn a_record_of_an_older_version_stays_as_it_is() {
+    let log = "[r]: r.md\n\n## Accepted\n\n- **D-001. A.** a [r]\n  - b\n\n  [s]: s.md\n\n\
+               ### D-002. B\n\n| a         |\n| --------- |\n| [b](c.md) |\n";
+    let new = [
+        (
+            "docs/decisions/D-001-a.md",
+            "a [r]\n\n- b\n\n[s]: ../s.md\n[r]: ../r.md\n",
+        ),
+        (
+            "docs/decisions/D-002-b.md",
+            "| a            |\n| ------------ |\n| [b](../c.md) |\n",
+        ),
+    ];
+    let older = [
+        "a [r]\n- b\n\n[s]: ../s.md\n\n[r]: ../r.md\n",
+        "| a         |\n| --------- |\n| [b](../c.md) |\n",
+    ];
+    let sandbox = Sandbox::new();
+    let repo = repo_with(&sandbox, log, &[]);
+    written(&sandbox, &repo, &[]);
+    let nothing = "There was nothing to write.";
+    assert_has(&written(&sandbox, &repo, &[]), &[nothing]);
+    for ((path, new), older) in new.into_iter().zip(older) {
+        let own = read(&repo, path);
+        assert!(own.ends_with(&format!("---\n\n{new}")), "{own}");
+        write(&repo, path, own.replace(new, older));
+    }
+    let before = snapshot(&repo);
+    assert_has(&written(&sandbox, &repo, &[]), &[nothing]);
+    assert!(snapshot(&repo) == before);
+
+    // Any other text is still a clash.
+    let (path, _) = new[0];
+    write(&repo, path, read(&repo, path).replace("- b", "\n- b"));
+    let expected = "D-001 on line 5 is the ID of docs/decisions/D-001-a.md already.";
+    assert_refused(&sandbox, &repo, &[], &[expected]);
+}
+
 /// A record that somebody renamed or moved is still the one with the ID.
 #[test]
 fn a_record_that_was_renamed_is_still_the_same() {

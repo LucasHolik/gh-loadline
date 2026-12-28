@@ -60,6 +60,8 @@ pub struct Underlined {
 /// What would become one record.
 pub struct Entry {
     pub id: String,
+    /// Whether it is an item of a list, and not a heading with the text below it.
+    pub is_item: bool,
     /// The position of its type in those of the config.
     pub record_type: usize,
     pub title: Title,
@@ -402,6 +404,7 @@ impl<'t> Splitter<'t> {
                 let status = own_status.or_else(|| self.status(u8::MAX, label.record_type));
                 self.add_entry(Entry {
                     id: label.id.to_owned(),
+                    is_item: true,
                     record_type: label.record_type,
                     title,
                     misread: self.misread(),
@@ -484,6 +487,7 @@ impl<'t> Splitter<'t> {
         let own_status = self.own_status(about_it.clone(), 0, label.record_type);
         self.add_entry(Entry {
             id: label.id.to_owned(),
+            is_item: false,
             record_type: label.record_type,
             title,
             above: if own_status.is_some() {

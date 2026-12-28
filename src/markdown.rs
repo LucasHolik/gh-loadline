@@ -2,6 +2,7 @@
 //! headings and list items are. Reads Markdown as GitHub does.
 
 mod anchors;
+mod blocks;
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -13,6 +14,7 @@ use pulldown_cmark::{
 
 use crate::frontmatter;
 use anchors::Anchors;
+pub use blocks::{Blocks, Kind, reads_alike};
 
 /// The parts of a Markdown file that matter here. Every place counts bytes from
 /// the start of the file.

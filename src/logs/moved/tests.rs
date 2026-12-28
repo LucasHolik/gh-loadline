@@ -315,3 +315,308 @@ fn any_link_leads_to_the_same_place() {
     // Otherwise this shows nothing.
     assert!(corrected > 2_000, "{corrected}");
 }
+
+/// The text of an entry that is an item, given its lines below the first. Nothing in it
+/// needs a note.
+#[track_caller]
+fn item(marker: &str, below: &str) -> String {
+    let indent = " ".repeat(marker.len());
+    let below = below.replace('\n', &format!("\n{indent}"));
+    // No line has only spaces.
+    let below = below.replace(&format!("\n{indent}\n"), "\n\n");
+    let moved = moved(&format!("{marker}**D-001. A.** Text\n{indent}{below}\n"));
+    assert_eq!(moved.notes, [], "{below:?}");
+    let text = moved.text.strip_suffix('\n').unwrap();
+    text.strip_prefix("Text\n").unwrap().to_owned()
+}
+
+/// Prettier wants no blank lines in an item, and one between two blocks elsewhere.
+#[test]
+fn blocks_of_an_item_get_a_blank_line_between_them() {
+    for (old, new) in [
+        ("- a\n- b", "\n- a\n- b"),
+        ("1. a\n2. b", "\n1. a\n2. b"),
+        ("```\ncode\n```", "\n```\ncode\n```"),
+        ("> a\n> b", "\n> a\n> b"),
+        ("# a\nb", "\n# a\n\nb"),
+        ("***\nb", "\n***\n\nb"),
+        ("| a   |\n| --- |\n> b", "\n| a   |\n| --- |\n\n> b"),
+        ("- a\n1. b\n- c", "\n- a\n\n1. b\n\n- c"),
+        ("```\na\n```\nb\n- c", "\n```\na\n```\n\nb\n\n- c"),
+        ("<!-- a -->\nb", "<!-- a -->\n\nb"),
+        // What is in a block stays as it is.
+        ("- a\n  - b\n    > c\n- d", "\n- a\n  - b\n    > c\n- d"),
+        ("> a\n> - b", "\n> a\n> - b"),
+        ("```\n- a\n> b\n```", "\n```\n- a\n> b\n```"),
+        // In an item with blank lines, only a list goes without.
+        ("\n> a\n- b\n\nc", "\n> a\n\n- b\n\nc"),
+        ("\n[a]: https://b.c\n- d", "\n[a]: https://b.c\n\n- d"),
+        (
+            "- # a\n[b]: https://c.d\n[b]: e",
+            "\n- # a\n\n[b]: https://c.d\n[b]: e",
+        ),
+        ("\nb\n\n\n- c", "\nb\n\n\n- c"),
+    ] {
+        for marker in ["- ", "1. "] {
+            assert_eq!(item(marker, old), new, "{old:?}");
+        }
+        let crlf = |text: &str| text.replace('\n', "\r\n");
+        let log = format!("- D-001: A\n\n  Text\n  {}", old.replace('\n', "\n  "));
+        assert_eq!(moved(&crlf(&log)).text, crlf(&format!("Text\n{new}")));
+    }
+}
+
+/// Of these, Prettier wants none between them anywhere.
+#[test]
+fn some_blocks_of_an_item_stay_together() {
+    for own in [
+        "more text",
+        "<!-- a -->",
+        "<!-- a -->\n<!-- b -->\n<div>\nc\n</div>",
+        "\n[a]: https://b.c\n[d]: https://e.f\n[a]: https://g.h",
+        "<!-- prettier-ignore -->\n- a",
+        "<!--prettier-ignore-->\n| a |\n|-|",
+    ] {
+        assert_eq!(item("- ", own), own);
+    }
+}
+
+/// There, Prettier wants the same as in the record.
+#[test]
+fn blocks_below_a_heading_get_no_blank_lines() {
+    for own in ["a\n- b\n> c", "- a\n  > b", "```\na\n```\nb"] {
+        assert_eq!(text(own), own);
+        // Nor if something else in the text changes.
+        let own = format!("{own}\n\n[c](d.md) | e");
+        assert_eq!(text(&own), own.replace("d.md", "../d.md"));
+    }
+}
+
+#[test]
+fn new_blank_lines_end_like_the_line_before_them() {
+    let log = "- **D-001. A.** b\r\n  - c\r\n  ```\n  d\n  ```\n  > e\r\n  # f\r  g";
+    let expected = "b\r\n\r\n- c\r\n\r\n```\nd\n```\n\n> e\r\n\r\n# f\r\r  g";
+    assert_eq!(moved(log).text, expected);
+}
+
+#[test]
+fn a_table_that_was_aligned_is_aligned_again() {
+    for (old, new) in [
+        (
+            "| a         | b   |\n| --------- | --- |\n| [c](d.md) | e   |\n| f         |     |",
+            "| a            | b   |\n| ------------ | --- |\n| [c](../d.md) | e   |\n| f            |     |",
+        ),
+        (
+            "|         a |     b     | c         |\n| --------: | :-------: | :-------- |\n\
+             | [d](e.md) | [d](e.md) | [d](e.md) |\n|        fg |    fg     | fg        |\n\
+             |           |           |           |",
+            "|            a |      b       | c            |\n| -----------: | :----------: | :----------- |\n\
+             | [d](../e.md) | [d](../e.md) | [d](../e.md) |\n|           fg |      fg      | fg           |\n\
+             |              |              |              |",
+        ),
+        // Narrower than before.
+        (
+            "| a                         |\n| ------------------------- |\n| [b](decisions/D-009-c.md) |",
+            "| a               |\n| --------------- |\n| [b](D-009-c.md) |",
+        ),
+        // A row may have fewer cells, and a bar in one has a mark before it.
+        (
+            "| a            | b   |\n| ------------ | --- |\n| [c\\|d](e.md) |\n| `f\\|g`       | h   |",
+            "| a               | b   |\n| --------------- | --- |\n| [c\\|d](../e.md) |\n| `f\\|g`          | h   |",
+        ),
+        // What a row has more than the head is not read, so it stays as it is.
+        (
+            "| a         |\n| --------- |\n| [b](c.md) | [d](e.md) |",
+            "| a            |\n| ------------ |\n| [b](../c.md) | [d](e.md) |",
+        ),
+        // The column shows how wide something is, whatever the letters are.
+        (
+            "| 日本             |\n| ---------------- |\n| é 👍 [日](本.md) |",
+            "| 日本                |\n| ------------------- |\n| é 👍 [日](../本.md) |",
+        ),
+        // Another cell is still the widest.
+        (
+            "| [a](b.md)     |\n| ------------- |\n| 0123456789012 |",
+            "| [a](../b.md)  |\n| ------------- |\n| 0123456789012 |",
+        ),
+        (
+            "> | a         |\n> | --------- |\n> | [b](c.md) |",
+            "> | a            |\n> | ------------ |\n> | [b](../c.md) |",
+        ),
+        (
+            "- - | a         |\n    | --------- |\n    | [b](c.md) |\n",
+            "- - | a            |\n    | ------------ |\n    | [b](../c.md) |\n",
+        ),
+    ] {
+        assert_eq!(text(old), new);
+        let crlf = |text: &str| text.replace('\n', "\r\n");
+        assert_eq!(text(&crlf(old)), crlf(new));
+        if !old.ends_with('\n') {
+            assert_eq!(item("- ", old), format!("\n{new}"));
+        }
+    }
+}
+
+/// Only its link changes, and so does nothing in a table without one.
+#[test]
+fn a_table_that_was_not_aligned_stays_as_it_is() {
+    for own in [
+        "| a |\n| - |\n| [b](c.md) |",
+        "| a         |\n| --- |\n| [b](c.md) |",
+        "|a        |\n|---------|\n|[b](c.md)|",
+        "a         |\n--------- |\n[b](c.md) |",
+        "| a          |\n| ---------- |\n| [b](c.md)  |",
+        "|  a        |\n| --------- |\n| [b](c.md) |",
+        "| a         |\n| --------- |\n| [b](c.md) |\nd",
+        "| a |\n| --------: |\n| [b](c.md) |",
+        "| 日 |\n| --------- |\n| [b](c.md) |",
+        "| a         | d   |\n| --------- | --- |\ne | [b](c.md) |",
+        "| a         |  \n| --------- |\n| [b](c.md) |",
+    ] {
+        assert_eq!(text(own), own.replace("c.md", "../c.md"));
+    }
+    let own = "| a   |\n| --- |\n| [b](https://c.d) |\n\n[e](f.md)";
+    assert_eq!(text(own), own.replace("f.md", "../f.md"));
+}
+
+/// Nobody can tell from the log how wide the new name is.
+#[test]
+fn a_table_whose_new_width_is_unknown_stays_as_it_is() {
+    let own = "| a              |\n| -------------- |\n| [b](#d-002-é) |";
+    let own = own.replace("é", "日");
+    let expected = own.replace("#d-002-日", "D-002-b.md");
+    assert_eq!(text(&own), expected);
+}
+
+#[test]
+fn an_added_definition_joins_those_at_the_end() {
+    let start = "[x]: b.md\n\n### D-001. A\n\n[x] [y]\n\n";
+    for (end, expected) in [
+        ("[y]: c.md\n", "[y]: ../c.md\n[x]: ../b.md\n"),
+        ("[y]: c.md", "[y]: ../c.md\n[x]: ../b.md\n"),
+        ("[y]: c.md\n\nd\n", "[y]: ../c.md\n\nd\n\n[x]: ../b.md\n"),
+        (
+            "- d\n\n  [y]: c.md\n",
+            "- d\n\n  [y]: ../c.md\n\n[x]: ../b.md\n",
+        ),
+    ] {
+        let expected = format!("[x] [y]\n\n{expected}");
+        assert_eq!(moved(&format!("{start}{end}")).text, expected);
+        let crlf = format!("{start}{end}").replace('\n', "\r\n");
+        assert_eq!(moved(&crlf).text, expected.replace('\n', "\r\n"));
+    }
+    // Or at the start, if the end is in a comment that nothing closes.
+    let open = "[x]: b.md\n\n### D-001. A\n\n[y]: c.md\n\n[x] [y]\n\n<!--\n";
+    let expected = "[x]: ../b.md\n[y]: ../c.md\n\n[x] [y]\n\n<!--\n";
+    assert_eq!(moved(open).text, expected);
+    let item = "[x]: b.md\n\n- **D-001. A.** [x] [y]\n\n  [y]: c.md\n";
+    assert_eq!(moved(item).text, "[x] [y]\n\n[y]: ../c.md\n[x]: ../b.md\n");
+}
+
+/// Puts blocks together at random, with or without blank lines between them, in an entry
+/// that is an item or a heading. Nothing but white space and the marks below the head of a
+/// table differs from what older versions wrote, it reads the same, and the text of the
+/// record needs nothing more.
+#[test]
+fn only_white_space_changes_and_only_once() {
+    const BLOCKS: [&str; 26] = [
+        "text",
+        "[a](b.md) and [r]",
+        "- a\n- b",
+        "- a\n\n  b\n- c\n  > d",
+        "1. a\n   - b\n2. [c](d.md)",
+        "* a",
+        "> a\n> - b",
+        "> | a         |\n> | --------- |\n> | [b](c.md) |",
+        "```\n- a\n\n> b\n```",
+        "    code\n\n    [a](b.md)",
+        "# a",
+        "a\n---",
+        "***",
+        "<!-- a -->",
+        "<!-- prettier-ignore -->",
+        "<!--",
+        "-->",
+        "<div>\na\n</div>",
+        "[r]: e.md",
+        "[a]: f.md\n[a]: g.md 't'",
+        "[^1]: a",
+        "| a                    |  b  |\n| -------------------- | :-: |\n| [c](decisions/a.md) d | e |",
+        "| a                   |  b  |\n| ------------------- | :-: |\n| [c](decisions/a.md) |  e  |",
+        "| [a](b.md) |   c |\n| --------- | --: |\n| [r] \u{65e5}    |  de |\n| ``\\|``    |",
+        "- | a         |\n  | --------- |\n  | [b](#d-2) |",
+        "{% a %}",
+    ];
+    let mut state = 11_u64;
+    let mut next = |below: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from(state >> 33).unwrap() % below
+    };
+    let (log_path, record) = (path(LOG), path(RECORD));
+    let without_space = |text: &str| -> String {
+        let own = text.chars().filter(|own| !own.is_ascii_whitespace());
+        // Those below the head of a table are as many as its column is wide.
+        own.collect::<String>().replace("--", "").replace('-', "")
+    };
+    let (mut changed, mut tables) = (0, 0);
+    for _ in 0..5_000 {
+        let mut body = "Text".to_owned();
+        for _ in 0..1 + next(5) {
+            body.push_str(["\n", "\n", "\n", "\n\n"][next(4)]);
+            body.push_str(BLOCKS[next(BLOCKS.len())]);
+        }
+        let log = match next(3) {
+            0 => format!(
+                "[r]: x.md\n\n- **D-001. A.** {}",
+                body.replace('\n', "\n  ")
+            ),
+            1 => format!("1. D-001: A\n\n   {}\n", body.replace('\n', "\n   ")),
+            _ => format!("[r]: x.md\n\n## D-001. A\n\n{body}\n"),
+        };
+        let log = match next(3) {
+            0 => log.replace('\n', "\r\n"),
+            _ => log,
+        };
+        let split = Split::new(&log, &default_types());
+        let Some(entry) = split.entries.first() else {
+            continue;
+        };
+        let mover = Mover::new(&log_path, &log, std::iter::empty());
+        let new = mover.move_to(entry, &record);
+        let Some(older) = &new.older else {
+            continue;
+        };
+        changed += 1;
+        assert_ne!(*older, new.text);
+        assert_eq!(without_space(older), without_space(&new.text), "{log:?}");
+        assert!(
+            reads_alike(older, &new.text),
+            "{log:?} became {:?}",
+            new.text
+        );
+        let lines = |text: &str| -> Vec<String> {
+            let own = text.lines().filter(|own| !own.trim().is_empty());
+            own.map(str::to_owned).collect()
+        };
+        // Only lines of a table differ, but for blank ones.
+        for (old, new) in lines(older).iter().zip(lines(&new.text)) {
+            if *old != new {
+                assert!(old.contains('|'), "{old:?} became {new:?}");
+                tables += 1;
+            }
+        }
+        let is_windows = log.contains("\r\n");
+        assert_eq!(new.text.contains("\r\n"), is_windows);
+        assert!(!is_windows || !new.text.replace("\r\n", "").contains('\n'));
+        let again = spaces::fit(&new.text, entry.is_item, &Changes::default());
+        assert!(
+            again.is_none(),
+            "{log:?} became {:?}, which changes again",
+            new.text
+        );
+    }
+    // Otherwise this shows nothing.
+    assert!(changed > 1_500 && tables > 200, "{changed}, {tables}");
+}
