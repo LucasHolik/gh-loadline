@@ -10,6 +10,7 @@ use crate::text::{Lines, excerpt, list_in_words};
 /// repository without any record too.
 const TEXT: &str = "\
 <!-- loadline start. `loadline init` writes this block and replaces it whole. Text outside it is safe. -->
+
 ## Loadline
 
 The command `loadline` keeps the documents that agents rely on here small, linked and current. If it is missing, use `gh loadline` instead, or see https://github.com/LucasHolik/gh-loadline for how to install it.
@@ -18,6 +19,7 @@ The command `loadline` keeps the documents that agents rely on here small, linke
 - Before you commit, run `loadline check`, and correct what it reports.
 - To record a decision that is made, run `loadline new decision \"<title>\" --path \"<file>\" --status accepted`. For a bug or edge case, use `bug` or `edge-case`, without `--status`. Then write the text in the file that it prints.
 - If a file is too long, shorten it. Never raise a limit in loadline.toml or a number in loadline-baseline.toml unless a person agrees.
+
 <!-- loadline end -->";
 
 const START: &str = "start";
@@ -27,7 +29,22 @@ const END: &str = "end";
 pub struct Placed {
     pub text: String,
     /// The lines of the block that was there and that are gone. Nothing if none was.
-    pub lost: Option<Vec<String>>,
+    lost: Option<Vec<String>>,
+    /// Whether the block that was there differs only in blank lines.
+    is_same_text: bool,
+}
+
+impl Placed {
+    /// What to say about the block that was there and was replaced. Nothing if none was.
+    pub fn explain_replaced(&self) -> Option<String> {
+        let lost = self.lost.as_ref()?;
+        if self.is_same_text {
+            let text = "only blank lines in the block of Loadline were changed, and its text is \
+                        the same";
+            return Some(text.to_owned());
+        }
+        Some(explain_lost(lost))
+    }
 }
 
 /// One of the two marks around the block, each on a line of its own.
@@ -50,6 +67,7 @@ pub fn place(name: &str, text: &str) -> Result<Option<Placed>, String> {
     };
     let block = TEXT.replace('\n', line_end);
     let marks = find_marks(text);
+    let mut is_same_text = false;
     let (new, start, lost) = match &marks[..] {
         [] => {
             let bare = text.trim_start_matches('\u{feff}');
@@ -78,6 +96,7 @@ pub fn place(name: &str, text: &str) -> Result<Option<Placed>, String> {
             if old.replace("\r\n", "\n") == TEXT {
                 return Ok(None);
             }
+            is_same_text = has_same_text(old, TEXT);
             let inner = text[first.range.end..last.range.start].lines();
             let is_lost = |own: &&str| !own.is_empty() && !TEXT.lines().any(|new| new == *own);
             let lost = inner.map(str::trim_end).filter(is_lost).map(str::to_owned);
@@ -97,7 +116,11 @@ pub fn place(name: &str, text: &str) -> Result<Option<Placed>, String> {
              text. Close it, then run `loadline init` again. Nothing was changed."
         ));
     }
-    Ok(Some(Placed { text: new, lost }))
+    Ok(Some(Placed {
+        text: new,
+        lost,
+        is_same_text,
+    }))
 }
 
 /// Where the lines of the block are in a text. Nothing if it has none, or if nobody can tell
@@ -183,8 +206,15 @@ fn explain_marks(name: &str, marks: &[Mark]) -> String {
     )
 }
 
+/// Whether two texts have the same lines in the same order, apart from blank ones.
+fn has_same_text(one: &str, other: &str) -> bool {
+    let is_text = |own: &&str| !own.trim().is_empty();
+    let lines = one.lines().filter(is_text);
+    lines.eq(other.lines().filter(is_text))
+}
+
 /// Says that the text of a block was replaced, given the lines that are gone.
-pub fn explain_lost(lost: &[String]) -> String {
+fn explain_lost(lost: &[String]) -> String {
     const MOST_SHOWN: usize = 10;
     let mut text = "its block had other text, from somebody who edited it or from another version \
                     of Loadline. All of it was replaced, as its start mark says."
@@ -247,6 +277,32 @@ mod tests {
             let lost = place("a.md", &text).unwrap().unwrap().lost.unwrap();
             assert_eq!(lost, ["Mine."]);
         }
+    }
+
+    #[test]
+    fn only_a_block_with_the_same_text_is_said_to_have_it() {
+        let bare = TEXT.replace("\n\n", "\n");
+        let deleted = TEXT.lines().filter(|own| !own.starts_with("- If a file"));
+        for (old, is_same) in [
+            (bare.clone(), true),
+            (TEXT.replace("\n\n", "\n \t\n\n\n"), true),
+            (bare.replace('\n', "\r\n"), true),
+            (deleted.collect::<Vec<_>>().join("\n"), false),
+            (
+                bare.replace("## Loadline", "## Loadline\n## Loadline"),
+                false,
+            ),
+            (bare.replace("## Loadline", "## Loadline  "), false),
+            (bare.replace("## Loadline", "## Loadline\nMine."), false),
+            (bare.replace("start. ", "start, "), false),
+        ] {
+            let placed = place("a.md", &old).unwrap().unwrap();
+            let text = placed.explain_replaced().unwrap();
+            assert_eq!(text.starts_with("only blank lines"), is_same, "{old}");
+            assert_eq!(text.starts_with("its block had other"), !is_same, "{old}");
+        }
+        let added = place("a.md", "a").unwrap().unwrap();
+        assert!(added.explain_replaced().is_none());
     }
 
     /// Whoever writes about the marks in a sentence does not mean them.

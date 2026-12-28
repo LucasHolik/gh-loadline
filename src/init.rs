@@ -412,10 +412,10 @@ fn add_block(repo: &Repo, notes: &mut Notes) -> Result<Option<NewFile>, String> 
     let Some(placed) = block::place(&path.to_string(), text)? else {
         return Ok(None);
     };
-    notes.done.push(match placed.lost {
+    notes.done.push(match placed.explain_replaced() {
         None if is_new => format!("{name}: created, with the block of Loadline for agents"),
         None => format!("{name}: the block of Loadline for agents, added at the end"),
-        Some(lost) => format!("{name}: {}", block::explain_lost(&lost)),
+        Some(replaced) => format!("{name}: {replaced}"),
     });
     Ok(Some(NewFile {
         new: placed.text.into_bytes(),

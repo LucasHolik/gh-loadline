@@ -18,6 +18,23 @@ const TABLE: &str = "version = 1\n[records]\n";
 const START: &str = "<!-- loadline start";
 const END: &str = "<!-- loadline end -->";
 const NOTHING: &str = "Loadline is set up here already, and there was nothing to write.";
+const BLANK_LINES: &str = "- AGENTS.md: only blank lines in the block of Loadline were changed, \
+                           and its text is the same\n";
+const OTHER_TEXT: &str = "- AGENTS.md: its block had other text, from somebody who edited it or \
+                          from another version of Loadline. All of it was replaced, as its start \
+                          mark says.\n";
+/// The whole block that 0.4.0 wrote.
+const BLOCK_OF_0_4_0: &str = "\
+<!-- loadline start. `loadline init` writes this block and replaces it whole. Text outside it is safe. -->
+## Loadline
+
+The command `loadline` keeps the documents that agents rely on here small, linked and current. If it is missing, use `gh loadline` instead, or see https://github.com/LucasHolik/gh-loadline for how to install it.
+
+- Before you write a change, run `loadline context <path>` for each file or folder and read the decisions, bugs and edge cases that apply there.
+- Before you commit, run `loadline check`, and correct what it reports.
+- To record a decision that is made, run `loadline new decision \"<title>\" --path \"<file>\" --status accepted`. For a bug or edge case, use `bug` or `edge-case`, without `--status`. Then write the text in the file that it prints.
+- If a file is too long, shorten it. Never raise a limit in loadline.toml or a number in loadline-baseline.toml unless a person agrees.
+<!-- loadline end -->";
 
 fn init(sandbox: &Sandbox, folder: &Path, args: &[&str]) -> Run {
     run(&mut sandbox.loadline(folder, &[&["init"], args].concat()))
@@ -353,6 +370,86 @@ fn a_block_that_somebody_edited_is_replaced_and_its_lines_are_named() {
     assert_has(&text, &["and commit AGENTS.md.\n"]);
 }
 
+/// Prettier wants one on each side, and would add them (B-015).
+#[test]
+fn the_block_has_one_blank_line_inside_each_mark() {
+    let sandbox = Sandbox::new();
+    let block = block(&sandbox);
+    let lines: Vec<_> = block.lines().collect();
+    let [start, "", first, .., last, "", end] = lines[..] else {
+        panic!("{block}");
+    };
+    assert!(start.starts_with(START) && end == END, "{block}");
+    assert!(!first.is_empty() && !last.is_empty(), "{block}");
+}
+
+#[test]
+fn the_block_of_0_4_0_only_gets_its_blank_lines() {
+    let sandbox = Sandbox::new();
+    let block = block(&sandbox);
+    for line_end in ["\n", "\r\n"] {
+        let file_with = |block: &str| {
+            let text = format!("# Ours\n\n\nAbove.  \n\n{block}\n\n\n* Below.\n\tEnd");
+            text.replace('\n', line_end)
+        };
+        let repo = repo_with(&sandbox, &[(AGENTS, &file_with(BLOCK_OF_0_4_0))]);
+        let text = set_up_twice(&sandbox, &repo);
+        assert_has(&text, &[BLANK_LINES]);
+        assert_lacks(&text, &["somebody", "git diff"]);
+        assert_eq!(read(&repo, AGENTS), file_with(block.trim_end()));
+        assert_passes(&sandbox, &repo);
+        fs::remove_dir_all(repo).unwrap();
+    }
+}
+
+#[test]
+fn the_block_as_prettier_writes_it_is_left_alone() {
+    let sandbox = Sandbox::new();
+    let block = BLOCK_OF_0_4_0
+        .replace("\n## Loadline\n", "\n\n## Loadline\n")
+        .replace(END, &format!("\n{END}"));
+    let agents = format!("# Ours\n\n{block}\n");
+    for agents in [agents.replace('\n', "\r\n"), agents] {
+        let files = [
+            (AGENTS, &*agents),
+            (CLAUDE, "@AGENTS.md\n"),
+            (CONFIG, TABLE),
+            (BASELINE, "version = 1\n"),
+        ];
+        let repo = repo_with(&sandbox, &files);
+        assert_eq!(set_up(&sandbox, &repo), format!("{NOTHING}\n"));
+        fs::remove_dir_all(repo).unwrap();
+    }
+}
+
+/// Nothing that somebody wrote is gone from any of them, but more than blank lines differ.
+#[test]
+fn a_block_with_a_line_deleted_moved_or_doubled_had_other_text() {
+    let sandbox = Sandbox::new();
+    let block = block(&sandbox);
+    let line_with = |own: &str| {
+        let line = block.lines().find(|line| line.contains(own)).unwrap();
+        format!("{line}\n")
+    };
+    let (first, second) = (
+        line_with("`loadline context"),
+        line_with("`loadline check`"),
+    );
+    for edited in [
+        block.replace(&first, ""),
+        block.replace(&format!("{first}{second}"), &format!("{second}{first}")),
+        block.replace(&first, &first.repeat(2)),
+    ] {
+        assert_ne!(edited, block);
+        let repo = repo_with(&sandbox, &[(AGENTS, &edited)]);
+        let text = set_up_twice(&sandbox, &repo);
+        assert_has(&text, &[OTHER_TEXT]);
+        assert_lacks(&text, &["only blank lines"]);
+        assert_eq!(read(&repo, AGENTS), block);
+        fs::remove_dir_all(repo).unwrap();
+    }
+}
+
 #[test]
 fn a_block_without_both_marks_stops_everything() {
     let sandbox = Sandbox::new();
@@ -364,10 +461,10 @@ fn a_block_without_both_marks_stops_everything() {
     let in_code = format!("A\n\n~~~\n{block}~~~\n");
     for (own, expected) in [
         (without_end, "This file has the start mark on line 1. "),
-        (without_start, "This file has the end mark on line 9"),
+        (without_start, "This file has the end mark on line 11"),
         (
             twice,
-            "the start mark on line 1, the end mark on line 10, the start mark on line 12 ",
+            "the start mark on line 1, the end mark on line 12, the start mark on line 14 ",
         ),
         (
             in_code,

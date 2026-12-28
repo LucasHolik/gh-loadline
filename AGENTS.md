@@ -128,6 +128,7 @@ Only if a secret has been committed or exposed, or if something would cost money
 - **Unusual**: cloud sessions reach GitHub through a proxy that may refuse tags, secrets and settings, so releases run entirely in Actions.
 
 <!-- loadline start. `loadline init` writes this block and replaces it whole. Text outside it is safe. -->
+
 ## Loadline
 
 The command `loadline` keeps the documents that agents rely on here small, linked and current. If it is missing, use `gh loadline` instead, or see https://github.com/LucasHolik/gh-loadline for how to install it.
@@ -136,4 +137,5 @@ The command `loadline` keeps the documents that agents rely on here small, linke
 - Before you commit, run `loadline check`, and correct what it reports.
 - To record a decision that is made, run `loadline new decision "<title>" --path "<file>" --status accepted`. For a bug or edge case, use `bug` or `edge-case`, without `--status`. Then write the text in the file that it prints.
 - If a file is too long, shorten it. Never raise a limit in loadline.toml or a number in loadline-baseline.toml unless a person agrees.
+
 <!-- loadline end -->

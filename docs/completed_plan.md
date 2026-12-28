@@ -48,3 +48,9 @@ Each finished phase is summarised here. Earlier entries are never rewritten.
 4. **"AGENTS.md gets shorter": barely.** It had 3,163 tokens before the block and has 3,160 with it. Our own rules in it went from 3,163 to 2,926, and Loadline's block takes the rest. The rules that the block covers shrank by about 120 tokens, half of what it costs. The rest came from shortening other sentences, and what a record should say moved to templates.
 
 What is well supported is the part that needs no goodwill: sizes, records, links and citations that a check holds to rules. What `context` adds for agents that search well is open, and the next evidence has to come from another repository. That is why v1.0.0 waits.
+
+## Patch 0.4.1, 2026-12-27: a block that Prettier leaves alone
+
+- **Built**: the block in AGENTS.md has a blank line inside each mark, so that Prettier and `init` no longer undo each other (B-015), and `init` says when only blank lines were changed (D-054). The user asked for it.
+- **Evidence**: Prettier 3.10.3 passes on the block, on new records and on the CLAUDE.md that `init` creates, but not on every imported record (E-197). The existing test `a_block_without_both_marks_stops_everything` changed, only in its line numbers.
+- **Learnt**: the review found that the first release notes promised too much to whoever ran Prettier first (E-199).
