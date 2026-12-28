@@ -8,7 +8,7 @@ If 0.4.2 is not on crates.io and the releases page, or `after-release.yml` was n
 
 There is no next part. v1.0.0 waits until the user has used Loadline in another repository. Then plan a phase from what that showed, starting with the two criteria that are not shown: whether `context` finds what agents would have missed, and whether entry files stop growing.
 
-Until then, only bugs, and changes that the user asks for. Do not invent more work. Two bugs are open: B-014, of low severity, and B-016, a test that can stop a release on a slow runner.
+Until then, only bugs, and changes that the user asks for. Do not invent more work. Two bugs are open, B-014 and B-017, both of low severity, and B-016 is the part below.
 
 The explanation of records in the README, which the user asked for after 0.4.0, is done (D-053). crates.io shows it from 0.4.1.
 
@@ -17,8 +17,9 @@ The explanation of records in the README, which the user asked for after 0.4.0, 
 The user asked for this on 2026-12-28. It changes no version, so merging it releases nothing. The branch starts from the one of 0.4.2.
 
 - **Goal**: `hostile_logs_are_read_quickly` no longer fails on a slow runner, and still fails if reading a hostile log becomes slow.
-- **Changes**: to be chosen from the diagnosis: which of its 16 logs take the time, why, and whether that is in Loadline, in `pulldown-cmark` or in the test. Making the code quicker is best, then making the test do less for nothing. A longer bound for all is not a fix.
-- **Tests**: the test still has every kind of log, and catches a reader whose time grows with the square of the length.
+- **Diagnosis**: no fault in the reader. The test gives one clock to 16 reads by a build without optimisation, and the runner is about 7 times slower than a cloud session.
+- **Changes**: only `tests/import.rs`, as D-056 says: a time for each log, in one helper, for the three tests of hostile logs, and half as many links in one log. No code of Loadline changes.
+- **Tests**: that a reader which starts again for each link, each line or each ID makes them fail, by mutation in a copy.
 - **Acceptance criteria**: much more room below the bound than before, shown by measuring, and green CI on macOS.
-- **Existing tests affected**: this one, and the reason goes into a decision if what it checks changes.
-- **Status**: in progress, diagnosis.
+- **Existing tests affected**: the three in D-056.
+- **Status**: in progress, attempt 1 of 3.
