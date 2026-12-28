@@ -57,6 +57,6 @@ What is well supported is the part that needs no goodwill: sizes, records, links
 
 ## Patch 0.4.2, 2026-12-28: imported records that pass Prettier
 
-- **Built**: if a log passes Prettier, so do the records that `import` makes from it, apart from the rare cases in E-200. Only white space differs from the log (D-055). The user asked for it, and agreed to change D-040.
+- **Built**: if a log passes Prettier, so do the records that `import` makes from it, apart from the rare cases in E-200. Only blank lines and the alignment of tables differ from the log (D-055). The user asked for it, and agreed to change D-040.
 - **Evidence**: random logs, formatted with Prettier 3.10.3 and imported. Of 10,601 records without the known exceptions, 10 differed. `import` is as quick as before.
 - **Learnt**: reading the rules in Prettier's source, and then comparing thousands of random texts with it, found cases that no list of examples had. The Release run of 0.4.1 failed at first, because of a test with too tight a bound (B-016).
